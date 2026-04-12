@@ -1,0 +1,267 @@
+import AppKit
+import ScreenCaptureKit
+
+final class ColorPickerOverlay {
+    private static var instance: ColorPickerOverlay?
+
+    private var windows: [NSWindow] = []
+    private var loupeWindow: NSWindow?
+    private var timer: Timer?
+    private var screenSnapshot: NSImage?
+    private var screenCGImage: CGImage?
+    private var screenFrame: CGRect = .zero
+
+    static func start() {
+        let picker = ColorPickerOverlay()
+        instance = picker
+        picker.beginPicking()
+    }
+
+    private func beginPicking() {
+        Task {
+            await captureScreen()
+            await MainActor.run { showOverlay() }
+        }
+    }
+
+    private func captureScreen() async {
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            guard let display = content.displays.first else { return }
+
+            screenFrame = CGRect(x: 0, y: 0, width: display.width, height: display.height)
+
+            let filter = SCContentFilter(display: display, excludingWindows: [])
+            let config = SCStreamConfiguration()
+            config.width = display.width * 2
+            config.height = display.height * 2
+            config.capturesAudio = false
+            config.showsCursor = false
+
+            let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+            await MainActor.run {
+                self.screenCGImage = cgImage
+                self.screenSnapshot = NSImage(cgImage: cgImage, size: NSSize(width: display.width, height: display.height))
+            }
+        } catch {
+            print("Screen capture for color picker failed: \(error)")
+        }
+    }
+
+    private func showOverlay() {
+        NSApp.activate(ignoringOtherApps: true)
+        for screen in NSScreen.screens {
+            let window = KeyableOverlayWindow(
+                contentRect: screen.frame,
+                styleMask: .borderless,
+                backing: .buffered,
+                defer: false,
+                screen: screen
+            )
+            window.level = .screenSaver
+            window.isOpaque = false
+            window.backgroundColor = NSColor.clear.withAlphaComponent(0.001) // Nearly transparent but captures events
+            window.ignoresMouseEvents = false
+            window.acceptsMouseMovedEvents = true
+            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+
+            let view = ColorPickerEventView(frame: screen.frame)
+            view.onPick = { [weak self] in
+                guard let self else { return }
+                let color = self.colorAtCursor()
+                if let color { self.copyColor(color) }
+                self.close()
+            }
+            view.onCancel = { [weak self] in self?.close() }
+            window.contentView = view
+            window.makeKeyAndOrderFront(nil)
+            windows.append(window)
+        }
+
+        createLoupeWindow()
+        startTracking()
+        NSCursor.crosshair.push()
+    }
+
+    private func createLoupeWindow() {
+        let size: CGFloat = 140
+        let totalHeight = size + 30
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: size, height: totalHeight),
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        window.level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()) + 1)
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.ignoresMouseEvents = true
+
+        let loupeView = LoupeView(frame: NSRect(x: 0, y: 0, width: size, height: totalHeight))
+        window.contentView = loupeView
+        window.orderFront(nil)
+        loupeWindow = window
+    }
+
+    private func startTracking() {
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            self?.updateLoupe()
+        }
+    }
+
+    private func updateLoupe() {
+        guard let cgImage = screenCGImage, let loupeView = loupeWindow?.contentView as? LoupeView else { return }
+
+        let mouseLocation = NSEvent.mouseLocation
+        loupeWindow?.setFrameOrigin(NSPoint(x: mouseLocation.x + 20, y: mouseLocation.y - 190))
+
+        guard let mainScreen = NSScreen.screens.first else { return }
+        let scale = CGFloat(cgImage.width) / mainScreen.frame.width
+
+        // Get the region around cursor in image coordinates
+        let imgX = mouseLocation.x * scale
+        let imgY = (mainScreen.frame.height - mouseLocation.y) * scale
+        let capturePixels: CGFloat = 11
+        let halfCapture = capturePixels * scale / 2
+
+        let cropRect = CGRect(
+            x: max(0, imgX - halfCapture),
+            y: max(0, imgY - halfCapture),
+            width: capturePixels * scale,
+            height: capturePixels * scale
+        ).intersection(CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
+
+        if let cropped = cgImage.cropping(to: cropRect) {
+            loupeView.capturedImage = NSImage(cgImage: cropped, size: NSSize(width: capturePixels, height: capturePixels))
+        }
+
+        // Get center pixel color
+        let centerCropRect = CGRect(x: imgX - scale / 2, y: imgY - scale / 2, width: scale, height: scale)
+            .intersection(CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
+
+        if centerCropRect.width > 0, centerCropRect.height > 0,
+           let pixel = cgImage.cropping(to: centerCropRect) {
+            let bitmapRep = NSBitmapImageRep(cgImage: pixel)
+            if let color = bitmapRep.colorAt(x: 0, y: 0) {
+                loupeView.currentColor = color
+            }
+        }
+
+        loupeView.needsDisplay = true
+    }
+
+    private func colorAtCursor() -> NSColor? {
+        guard let cgImage = screenCGImage, let mainScreen = NSScreen.screens.first else { return nil }
+        let mouseLocation = NSEvent.mouseLocation
+        let scale = CGFloat(cgImage.width) / mainScreen.frame.width
+        let imgX = mouseLocation.x * scale
+        let imgY = (mainScreen.frame.height - mouseLocation.y) * scale
+        let rect = CGRect(x: imgX - scale / 2, y: imgY - scale / 2, width: scale, height: scale)
+            .intersection(CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
+        guard rect.width > 0, rect.height > 0, let pixel = cgImage.cropping(to: rect) else { return nil }
+        let bitmapRep = NSBitmapImageRep(cgImage: pixel)
+        return bitmapRep.colorAt(x: 0, y: 0)
+    }
+
+    private func copyColor(_ color: NSColor) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(color.hexString, forType: .string)
+    }
+
+    private func close() {
+        NSCursor.pop()
+        timer?.invalidate()
+        timer = nil
+        loupeWindow?.orderOut(nil)
+        loupeWindow = nil
+        for window in windows {
+            window.orderOut(nil)
+        }
+        windows.removeAll()
+        screenSnapshot = nil
+        screenCGImage = nil
+        ColorPickerOverlay.instance = nil
+    }
+}
+
+private final class ColorPickerEventView: NSView {
+    var onPick: (() -> Void)?
+    var onCancel: (() -> Void)?
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        window?.makeFirstResponder(self)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onPick?()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 {
+            onCancel?()
+        }
+    }
+}
+
+private final class LoupeView: NSView {
+    var capturedImage: NSImage?
+    var currentColor: NSColor = .clear
+
+    override func draw(_ dirtyRect: NSRect) {
+        let loupeSize: CGFloat = 140
+        let loupeRect = NSRect(x: 0, y: 30, width: loupeSize, height: loupeSize)
+
+        let bg = NSBezierPath(roundedRect: bounds, xRadius: 10, yRadius: 10)
+        NSColor.black.withAlphaComponent(0.85).setFill()
+        bg.fill()
+
+        if let image = capturedImage {
+            NSGraphicsContext.current?.imageInterpolation = .none
+            image.draw(in: loupeRect.insetBy(dx: 2, dy: 2))
+        }
+
+        // Center pixel highlight
+        let pixelSize = (loupeSize - 4) / 11
+        let centerX = loupeRect.midX
+        let centerY = loupeRect.midY
+        NSColor.white.setStroke()
+        let cross = NSBezierPath(rect: NSRect(
+            x: centerX - pixelSize / 2,
+            y: centerY - pixelSize / 2,
+            width: pixelSize,
+            height: pixelSize
+        ))
+        cross.lineWidth = 1.5
+        cross.stroke()
+
+        let hex = currentColor.hexString
+
+        currentColor.setFill()
+        let swatch = NSBezierPath(roundedRect: NSRect(x: 6, y: 6, width: 18, height: 18), xRadius: 3, yRadius: 3)
+        swatch.fill()
+        NSColor.white.withAlphaComponent(0.3).setStroke()
+        swatch.lineWidth = 0.5
+        swatch.stroke()
+
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .medium),
+            .foregroundColor: NSColor.white,
+        ]
+        (hex as NSString).draw(at: NSPoint(x: 30, y: 7), withAttributes: attrs)
+    }
+}
+
+extension NSColor {
+    var hexString: String {
+        let rgb = usingColorSpace(.sRGB) ?? self
+        return String(
+            format: "#%02X%02X%02X",
+            Int(rgb.redComponent * 255),
+            Int(rgb.greenComponent * 255),
+            Int(rgb.blueComponent * 255)
+        )
+    }
+}

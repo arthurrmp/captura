@@ -1,0 +1,184 @@
+import AppKit
+import ScreenCaptureKit
+
+final class WindowPickerOverlay {
+    private var windows: [NSWindow] = []
+    private let completion: (CGWindowID?) -> Void
+    private var windowInfos: [WindowInfo] = []
+
+    struct WindowInfo {
+        let windowID: CGWindowID
+        let frame: CGRect
+        let title: String
+        let appName: String
+    }
+
+    init(completion: @escaping (CGWindowID?) -> Void) {
+        self.completion = completion
+    }
+
+    func beginSelection() {
+        Task {
+            await loadWindows()
+            await MainActor.run { showOverlay() }
+        }
+    }
+
+    private func loadWindows() async {
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+            windowInfos = content.windows
+                .filter { $0.frame.width > 50 && $0.frame.height > 50 }
+                .map { WindowInfo(
+                    windowID: $0.windowID,
+                    frame: $0.frame,
+                    title: $0.title ?? "",
+                    appName: $0.owningApplication?.applicationName ?? ""
+                )}
+        } catch {
+            print("Failed to load windows: \(error)")
+        }
+    }
+
+    private func showOverlay() {
+        NSApp.activate(ignoringOtherApps: true)
+        for screen in NSScreen.screens {
+            let window = KeyableOverlayWindow(
+                contentRect: screen.frame,
+                styleMask: .borderless,
+                backing: .buffered,
+                defer: false,
+                screen: screen
+            )
+            window.level = .screenSaver
+            window.isOpaque = false
+            window.backgroundColor = .clear
+            window.ignoresMouseEvents = false
+            window.acceptsMouseMovedEvents = true
+            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+
+            let view = WindowPickerView(frame: screen.frame, windowInfos: windowInfos, screen: screen)
+            view.onSelect = { [weak self] windowID in
+                self?.completion(windowID)
+            }
+            view.onCancel = { [weak self] in
+                self?.completion(nil)
+            }
+            window.contentView = view
+            window.makeKeyAndOrderFront(nil)
+            windows.append(window)
+        }
+        NSCursor.pointingHand.push()
+    }
+
+    func close() {
+        NSCursor.pop()
+        for window in windows {
+            window.orderOut(nil)
+        }
+        windows.removeAll()
+    }
+}
+
+private final class WindowPickerView: NSView {
+    var onSelect: ((CGWindowID) -> Void)?
+    var onCancel: (() -> Void)?
+
+    private let windowInfos: [WindowPickerOverlay.WindowInfo]
+    private let screen: NSScreen
+    private var hoveredWindow: WindowPickerOverlay.WindowInfo?
+
+    override var acceptsFirstResponder: Bool { true }
+
+    init(frame: NSRect, windowInfos: [WindowPickerOverlay.WindowInfo], screen: NSScreen) {
+        self.windowInfos = windowInfos
+        self.screen = screen
+        super.init(frame: frame)
+
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        window?.makeFirstResponder(self)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.black.withAlphaComponent(0.3).setFill()
+        bounds.fill()
+
+        if let hovered = hoveredWindow {
+            let screenFrame = screen.frame
+            let windowRect = NSRect(
+                x: hovered.frame.origin.x - screenFrame.origin.x,
+                y: screenFrame.height - (hovered.frame.origin.y - screenFrame.origin.y) - hovered.frame.height,
+                width: hovered.frame.width,
+                height: hovered.frame.height
+            )
+
+            NSColor.white.withAlphaComponent(0.15).setFill()
+            windowRect.fill()
+
+            NSColor.controlAccentColor.setStroke()
+            let border = NSBezierPath(rect: windowRect)
+            border.lineWidth = 2
+            border.stroke()
+
+            let text = hovered.appName.isEmpty ? hovered.title : hovered.appName
+            if !text.isEmpty {
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: 13, weight: .medium),
+                    .foregroundColor: NSColor.white,
+                ]
+                let size = (text as NSString).size(withAttributes: attrs)
+                let labelRect = NSRect(
+                    x: windowRect.midX - size.width / 2 - 8,
+                    y: windowRect.midY - size.height / 2 - 4,
+                    width: size.width + 16,
+                    height: size.height + 8
+                )
+                let bg = NSBezierPath(roundedRect: labelRect, xRadius: 6, yRadius: 6)
+                NSColor.black.withAlphaComponent(0.8).setFill()
+                bg.fill()
+                (text as NSString).draw(
+                    at: NSPoint(x: labelRect.origin.x + 8, y: labelRect.origin.y + 4),
+                    withAttributes: attrs
+                )
+            }
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let screenPoint = NSPoint(
+            x: point.x + screen.frame.origin.x,
+            y: screen.frame.maxY - point.y
+        )
+
+        hoveredWindow = windowInfos.first { info in
+            info.frame.contains(screenPoint)
+        }
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if let hovered = hoveredWindow {
+            onSelect?(hovered.windowID)
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 {
+            onCancel?()
+        }
+    }
+}
