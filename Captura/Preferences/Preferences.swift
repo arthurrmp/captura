@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import ServiceManagement
 
 struct HotkeyCombo: Equatable {
     var keyCode: UInt32
@@ -69,7 +70,10 @@ final class Preferences: ObservableObject {
         didSet { save() }
     }
     @Published var launchAtLogin: Bool {
-        didSet { save() }
+        didSet {
+            save()
+            applyLaunchAtLogin()
+        }
     }
 
     enum ImageFormat: String, CaseIterable {
@@ -109,7 +113,19 @@ final class Preferences: ObservableObject {
         self.includeWindowShadow = defaults.object(forKey: "includeWindowShadow") as? Bool ?? true
         self.roundedAreaCorners = defaults.object(forKey: "roundedAreaCorners") as? Bool ?? false
         self.copyToClipboardAfterCapture = defaults.object(forKey: "copyToClipboardAfterCapture") as? Bool ?? true
-        self.launchAtLogin = defaults.bool(forKey: "launchAtLogin")
+        self.launchAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    private func applyLaunchAtLogin() {
+        do {
+            if launchAtLogin {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            print("Failed to update launch at login: \(error)")
+        }
     }
 
     private func save() {

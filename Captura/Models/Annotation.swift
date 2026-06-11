@@ -3,6 +3,8 @@ import AppKit
 enum ResizeHandle: CaseIterable {
     case topLeft, topRight, bottomLeft, bottomRight
     case topCenter, bottomCenter, leftCenter, rightCenter
+    // Point handles for line-based annotations
+    case lineStart, lineEnd, curveMid
 
     var cursor: NSCursor {
         switch self {
@@ -10,6 +12,7 @@ enum ResizeHandle: CaseIterable {
         case .topRight, .bottomLeft: return .crosshair
         case .topCenter, .bottomCenter: return .resizeUpDown
         case .leftCenter, .rightCenter: return .resizeLeftRight
+        case .lineStart, .lineEnd, .curveMid: return .crosshair
         }
     }
 }
@@ -49,6 +52,9 @@ protocol Annotation: AnyObject {
     func handleAtPoint(_ point: CGPoint) -> ResizeHandle?
     func drawHandles(in ctx: CGContext)
     func move(by delta: CGSize)
+    func applyResize(handle: ResizeHandle, delta: CGSize)
+    /// Snapshot of the geometry; invoking the returned closure restores it.
+    func captureGeometry() -> () -> Void
 }
 
 extension Annotation {
@@ -116,8 +122,16 @@ extension Annotation {
             b.origin.x += delta.width; b.size.width -= delta.width
         case .rightCenter:
             b.size.width += delta.width
+        case .lineStart, .lineEnd, .curveMid:
+            break
         }
-        bounds = b
+        // Keep size positive when a handle is dragged past the opposite edge.
+        bounds = b.standardized
+    }
+
+    func captureGeometry() -> () -> Void {
+        let saved = bounds
+        return { [weak self] in self?.bounds = saved }
     }
 }
 
@@ -131,58 +145,185 @@ final class ArrowAnnotation: Annotation {
     var isSelected = false
     var startPoint: CGPoint
     var endPoint: CGPoint
+    /// On-curve midpoint the arrow bends through; nil = straight.
+    var midPoint: CGPoint?
+    var headLength: CGFloat
 
-    init(start: CGPoint, end: CGPoint, color: NSColor, strokeWidth: CGFloat) {
+    init(start: CGPoint, end: CGPoint, color: NSColor, strokeWidth: CGFloat, headLength: CGFloat = 18) {
         self.startPoint = start
         self.endPoint = end
         self.color = color
         self.strokeWidth = strokeWidth
-        self.bounds = CGRect(
-            x: min(start.x, end.x), y: min(start.y, end.y),
-            width: abs(end.x - start.x), height: abs(end.y - start.y)
+        self.headLength = headLength
+        self.bounds = .zero
+        updateBounds()
+    }
+
+    private var midHandlePoint: CGPoint {
+        midPoint ?? CGPoint(x: (startPoint.x + endPoint.x) / 2, y: (startPoint.y + endPoint.y) / 2)
+    }
+
+    /// The end handle sits past the tip along the tangent so it never covers
+    /// the arrowhead.
+    private var endHandlePoint: CGPoint {
+        let from = controlPoint ?? startPoint
+        let dx = endPoint.x - from.x
+        let dy = endPoint.y - from.y
+        let length = max(hypot(dx, dy), 0.001)
+        let offset = headLength * 0.75 + 10
+        return CGPoint(x: endPoint.x + dx / length * offset, y: endPoint.y + dy / length * offset)
+    }
+
+    /// Quadratic Bézier control point that makes the curve pass through midPoint.
+    private var controlPoint: CGPoint? {
+        guard let mid = midPoint else { return nil }
+        return CGPoint(
+            x: 2 * mid.x - (startPoint.x + endPoint.x) / 2,
+            y: 2 * mid.y - (startPoint.y + endPoint.y) / 2
         )
+    }
+
+    /// Points along the (possibly curved) shaft, used for hit testing and bounds.
+    private func shaftSamples() -> [CGPoint] {
+        guard let control = controlPoint else { return [startPoint, endPoint] }
+        return stride(from: 0.0, through: 1.0, by: 1.0 / 24).map { t in
+            let u = 1 - t
+            return CGPoint(
+                x: u * u * startPoint.x + 2 * u * t * control.x + t * t * endPoint.x,
+                y: u * u * startPoint.y + 2 * u * t * control.y + t * t * endPoint.y
+            )
+        }
+    }
+
+    private func updateBounds() {
+        let points = shaftSamples()
+        let xs = points.map(\.x)
+        let ys = points.map(\.y)
+        let minX = xs.min() ?? 0
+        let maxX = xs.max() ?? 0
+        let minY = ys.min() ?? 0
+        let maxY = ys.max() ?? 0
+        bounds = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
     }
 
     func move(by delta: CGSize) {
-        bounds.origin.x += delta.width
-        bounds.origin.y += delta.height
         startPoint.x += delta.width; startPoint.y += delta.height
         endPoint.x += delta.width; endPoint.y += delta.height
+        if let mid = midPoint {
+            midPoint = CGPoint(x: mid.x + delta.width, y: mid.y + delta.height)
+        }
+        updateBounds()
+    }
+
+    func applyResize(handle: ResizeHandle, delta: CGSize) {
+        switch handle {
+        case .lineStart:
+            startPoint.x += delta.width; startPoint.y += delta.height
+        case .lineEnd:
+            endPoint.x += delta.width; endPoint.y += delta.height
+        case .curveMid:
+            let current = midHandlePoint
+            let proposed = CGPoint(x: current.x + delta.width, y: current.y + delta.height)
+            // Snap back to a straight arrow when dragged onto the line.
+            if distanceFromPointToLine(point: proposed, lineStart: startPoint, lineEnd: endPoint) < 3 {
+                midPoint = nil
+            } else {
+                midPoint = proposed
+            }
+        default:
+            break
+        }
+        updateBounds()
+    }
+
+    // Arrow handles are always live (no selection required).
+    func handleAtPoint(_ point: CGPoint) -> ResizeHandle? {
+        let grabRadius: CGFloat = 9
+        let handles: [(ResizeHandle, CGPoint)] = [
+            (.lineStart, startPoint), (.lineEnd, endHandlePoint), (.curveMid, midHandlePoint),
+        ]
+        for (handle, p) in handles where hypot(point.x - p.x, point.y - p.y) <= grabRadius {
+            return handle
+        }
+        return nil
+    }
+
+    func drawHandles(in ctx: CGContext) {
+        ctx.setLineWidth(1.5)
+        for (handle, p) in [(ResizeHandle.lineStart, startPoint), (.lineEnd, endHandlePoint), (.curveMid, midHandlePoint)] {
+            let rect = CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8)
+            // The curve handle reads as secondary: accent fill, white ring.
+            if handle == .curveMid {
+                ctx.setFillColor(NSColor.controlAccentColor.cgColor)
+                ctx.setStrokeColor(NSColor.white.cgColor)
+            } else {
+                ctx.setFillColor(NSColor.white.cgColor)
+                ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
+            }
+            ctx.fillEllipse(in: rect)
+            ctx.strokeEllipse(in: rect)
+        }
+    }
+
+    func captureGeometry() -> () -> Void {
+        let start = startPoint, end = endPoint, mid = midPoint, head = headLength
+        return { [weak self] in
+            guard let self else { return }
+            startPoint = start
+            endPoint = end
+            midPoint = mid
+            headLength = head
+            updateBounds()
+        }
     }
 
     func draw(in ctx: CGContext, imageSize: CGSize) {
-        ctx.setStrokeColor(color.cgColor)
-        ctx.setFillColor(color.cgColor)
-        ctx.setLineWidth(strokeWidth)
-        ctx.setLineCap(.round)
+        ctx.withAnnotationShadow {
+            ctx.setStrokeColor(color.cgColor)
+            ctx.setFillColor(color.cgColor)
+            ctx.setLineWidth(strokeWidth)
+            ctx.setLineCap(.round)
 
-        ctx.move(to: startPoint)
-        ctx.addLine(to: endPoint)
-        ctx.strokePath()
+            ctx.move(to: startPoint)
+            if let control = controlPoint {
+                ctx.addQuadCurve(to: endPoint, control: control)
+            } else {
+                ctx.addLine(to: endPoint)
+            }
+            ctx.strokePath()
 
-        let angle = atan2(endPoint.y - startPoint.y, endPoint.x - startPoint.x)
-        let headLength: CGFloat = max(12, strokeWidth * 4)
-        let headAngle: CGFloat = .pi / 6
+            // Head follows the tangent at the tip.
+            let tangentFrom = controlPoint ?? startPoint
+            let angle = atan2(endPoint.y - tangentFrom.y, endPoint.x - tangentFrom.x)
+            let length = max(headLength, strokeWidth * 2.5)
+            let headAngle: CGFloat = .pi / 6
 
-        let p1 = CGPoint(
-            x: endPoint.x - headLength * cos(angle - headAngle),
-            y: endPoint.y - headLength * sin(angle - headAngle)
-        )
-        let p2 = CGPoint(
-            x: endPoint.x - headLength * cos(angle + headAngle),
-            y: endPoint.y - headLength * sin(angle + headAngle)
-        )
+            let p1 = CGPoint(
+                x: endPoint.x - length * cos(angle - headAngle),
+                y: endPoint.y - length * sin(angle - headAngle)
+            )
+            let p2 = CGPoint(
+                x: endPoint.x - length * cos(angle + headAngle),
+                y: endPoint.y - length * sin(angle + headAngle)
+            )
 
-        ctx.move(to: endPoint)
-        ctx.addLine(to: p1)
-        ctx.addLine(to: p2)
-        ctx.closePath()
-        ctx.fillPath()
+            ctx.move(to: endPoint)
+            ctx.addLine(to: p1)
+            ctx.addLine(to: p2)
+            ctx.closePath()
+            ctx.fillPath()
+        }
     }
 
     func hitTest(_ point: CGPoint) -> Bool {
-        let lineThreshold: CGFloat = max(8, strokeWidth * 2)
-        return distanceFromPointToLine(point: point, lineStart: startPoint, lineEnd: endPoint) < lineThreshold
+        let threshold: CGFloat = max(8, strokeWidth * 2)
+        let samples = shaftSamples()
+        for i in 0..<(samples.count - 1) {
+            if distanceFromPointToLine(point: point, lineStart: samples[i], lineEnd: samples[i + 1]) < threshold {
+                return true
+            }
+        }
+        return false
     }
 }
 
@@ -202,26 +343,73 @@ final class LineAnnotation: Annotation {
         self.endPoint = end
         self.color = color
         self.strokeWidth = strokeWidth
-        self.bounds = CGRect(
-            x: min(start.x, end.x), y: min(start.y, end.y),
-            width: abs(end.x - start.x), height: abs(end.y - start.y)
+        self.bounds = .zero
+        updateBounds()
+    }
+
+    private func updateBounds() {
+        bounds = CGRect(
+            x: min(startPoint.x, endPoint.x), y: min(startPoint.y, endPoint.y),
+            width: abs(endPoint.x - startPoint.x), height: abs(endPoint.y - startPoint.y)
         )
     }
 
     func move(by delta: CGSize) {
-        bounds.origin.x += delta.width
-        bounds.origin.y += delta.height
         startPoint.x += delta.width; startPoint.y += delta.height
         endPoint.x += delta.width; endPoint.y += delta.height
+        updateBounds()
+    }
+
+    func applyResize(handle: ResizeHandle, delta: CGSize) {
+        switch handle {
+        case .lineStart:
+            startPoint.x += delta.width; startPoint.y += delta.height
+        case .lineEnd:
+            endPoint.x += delta.width; endPoint.y += delta.height
+        default:
+            break
+        }
+        updateBounds()
+    }
+
+    // Line handles are always live (no selection required).
+    func handleAtPoint(_ point: CGPoint) -> ResizeHandle? {
+        let grabRadius: CGFloat = 9
+        if hypot(point.x - startPoint.x, point.y - startPoint.y) <= grabRadius { return .lineStart }
+        if hypot(point.x - endPoint.x, point.y - endPoint.y) <= grabRadius { return .lineEnd }
+        return nil
+    }
+
+    func drawHandles(in ctx: CGContext) {
+        ctx.setFillColor(NSColor.white.cgColor)
+        ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
+        ctx.setLineWidth(1.5)
+        for p in [startPoint, endPoint] {
+            let rect = CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8)
+            ctx.fillEllipse(in: rect)
+            ctx.strokeEllipse(in: rect)
+        }
+    }
+
+    func captureGeometry() -> () -> Void {
+        let start = startPoint, end = endPoint
+        return { [weak self] in
+            guard let self else { return }
+            startPoint = start
+            endPoint = end
+            updateBounds()
+        }
     }
 
     func draw(in ctx: CGContext, imageSize: CGSize) {
-        ctx.setStrokeColor(color.cgColor)
-        ctx.setLineWidth(strokeWidth)
-        ctx.setLineCap(.round)
-        ctx.move(to: startPoint)
-        ctx.addLine(to: endPoint)
-        ctx.strokePath()
+        ctx.withAnnotationShadow {
+            ctx.setStrokeColor(color.cgColor)
+            ctx.setLineWidth(strokeWidth)
+            ctx.setLineCap(.round)
+            ctx.move(to: startPoint)
+            ctx.addLine(to: endPoint)
+            ctx.strokePath()
+        }
     }
 
     func hitTest(_ point: CGPoint) -> Bool {
@@ -252,9 +440,11 @@ final class RectangleAnnotation: Annotation {
             ctx.setFillColor(color.withAlphaComponent(0.3).cgColor)
             ctx.fill(bounds)
         }
-        ctx.setStrokeColor(color.cgColor)
-        ctx.setLineWidth(strokeWidth)
-        ctx.stroke(bounds)
+        ctx.withAnnotationShadow {
+            ctx.setStrokeColor(color.cgColor)
+            ctx.setLineWidth(strokeWidth)
+            ctx.stroke(bounds)
+        }
     }
 
     func hitTest(_ point: CGPoint) -> Bool {
@@ -280,9 +470,11 @@ final class EllipseAnnotation: Annotation {
     }
 
     func draw(in ctx: CGContext, imageSize: CGSize) {
-        ctx.setStrokeColor(color.cgColor)
-        ctx.setLineWidth(strokeWidth)
-        ctx.strokeEllipse(in: bounds)
+        ctx.withAnnotationShadow {
+            ctx.setStrokeColor(color.cgColor)
+            ctx.setLineWidth(strokeWidth)
+            ctx.strokeEllipse(in: bounds)
+        }
     }
 
     func hitTest(_ point: CGPoint) -> Bool {
@@ -316,7 +508,9 @@ final class TextAnnotation: Annotation {
         let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
         NSGraphicsContext.current = nsCtx
         let attrs = Self.attributes(color: color, fontSize: fontSize)
-        (text as NSString).draw(at: bounds.origin, withAttributes: attrs)
+        ctx.withAnnotationShadow {
+            (text as NSString).draw(at: bounds.origin, withAttributes: attrs)
+        }
     }
 
     func hitTest(_ point: CGPoint) -> Bool {
@@ -413,8 +607,10 @@ final class NumberAnnotation: Annotation {
     }
 
     func draw(in ctx: CGContext, imageSize: CGSize) {
-        ctx.setFillColor(color.cgColor)
-        ctx.fillEllipse(in: bounds)
+        ctx.withAnnotationShadow {
+            ctx.setFillColor(color.cgColor)
+            ctx.fillEllipse(in: bounds)
+        }
 
         let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
         NSGraphicsContext.current = nsCtx
@@ -440,6 +636,20 @@ final class NumberAnnotation: Annotation {
 }
 
 // MARK: - Utilities
+
+extension CGContext {
+    /// Draws with a soft drop shadow so annotations read on any background.
+    func withAnnotationShadow(_ body: () -> Void) {
+        saveGState()
+        setShadow(
+            offset: CGSize(width: 0, height: -1.5),
+            blur: 4,
+            color: NSColor.black.withAlphaComponent(0.35).cgColor
+        )
+        body()
+        restoreGState()
+    }
+}
 
 private func distanceFromPointToLine(point: CGPoint, lineStart: CGPoint, lineEnd: CGPoint) -> CGFloat {
     let dx = lineEnd.x - lineStart.x

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MenuBarView: View {
     @EnvironmentObject var appState: AppState
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(spacing: 0) {
@@ -16,12 +17,15 @@ struct MenuBarView: View {
         .frame(width: 220)
     }
 
+    private static let version =
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+
     private var headerSection: some View {
         HStack {
             Text("Captura")
                 .font(.headline)
             Spacer()
-            Text("v1.0")
+            Text("v\(Self.version)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -29,16 +33,22 @@ struct MenuBarView: View {
         .padding(.vertical, 10)
     }
 
+    /// Closes the menu bar panel before starting a capture so it isn't in the way.
+    private func capture(_ start: @escaping () -> Void) {
+        dismiss()
+        DispatchQueue.main.async(execute: start)
+    }
+
     private var captureSection: some View {
         VStack(spacing: 2) {
             MenuButton(title: "Area Capture", shortcut: appState.preferences.areaHotkey?.displayString ?? "", icon: "rectangle.dashed") {
-                appState.startAreaCapture()
+                capture(appState.startAreaCapture)
             }
             MenuButton(title: "Window Capture", shortcut: appState.preferences.windowHotkey?.displayString ?? "", icon: "macwindow") {
-                appState.startWindowCapture()
+                capture(appState.startWindowCapture)
             }
             MenuButton(title: "Fullscreen", shortcut: appState.preferences.fullscreenHotkey?.displayString ?? "", icon: "desktopcomputer") {
-                appState.startFullscreenCapture()
+                capture(appState.startFullscreenCapture)
             }
         }
         .padding(.vertical, 4)
@@ -47,7 +57,7 @@ struct MenuBarView: View {
     private var toolsSection: some View {
         VStack(spacing: 2) {
             MenuButton(title: "Color Picker", shortcut: appState.preferences.colorPickerHotkey?.displayString ?? "", icon: "eyedropper") {
-                appState.startColorPicker()
+                capture(appState.startColorPicker)
             }
         }
         .padding(.vertical, 4)
@@ -55,7 +65,8 @@ struct MenuBarView: View {
 
     private var footerSection: some View {
         VStack(spacing: 2) {
-            MenuButton(title: "Preferences...", shortcut: "\u{2318},", icon: "gearshape") {
+            MenuButton(title: "Preferences…", shortcut: "\u{2318},", icon: "gearshape") {
+                dismiss()
                 appState.showPreferences()
             }
             MenuButton(title: "Quit Captura", shortcut: "\u{2318}Q", icon: "xmark.circle") {

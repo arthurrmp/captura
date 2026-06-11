@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 @main
 struct CapturaApp: App {
@@ -12,15 +13,6 @@ struct CapturaApp: App {
             Image(systemName: "camera.viewfinder")
         }
         .menuBarExtraStyle(.window)
-
-        Window("Welcome", id: "onboarding") {
-            OnboardingWindow(preferences: appState.preferences) {
-                appState.dismissOnboarding()
-            }
-        }
-        .windowStyle(.hiddenTitleBar)
-        .windowResizability(.contentSize)
-        .defaultPosition(.center)
     }
 }
 
@@ -34,6 +26,7 @@ final class AppState: ObservableObject {
 
     private var onboardingWindow: NSWindow?
     private var preferencesWindow: NSWindow?
+    private var cancellables = Set<AnyCancellable>()
 
     init() {
         hotkeyService.onAreaCapture = { [weak self] in self?.startAreaCapture() }
@@ -42,11 +35,46 @@ final class AppState: ObservableObject {
         hotkeyService.onColorPicker = { [weak self] in self?.startColorPicker() }
         hotkeyService.register(preferences: preferences)
 
+        // Re-register global hotkeys whenever any preference changes so edits
+        // in the Preferences window take effect immediately.
+        preferences.objectWillChange
+            .debounce(for: .milliseconds(200), scheduler: RunLoop.main)
+            .sink { [weak self] in
+                guard let self else { return }
+                hotkeyService.register(preferences: preferences)
+            }
+            .store(in: &cancellables)
+
         if !UserDefaults.standard.bool(forKey: "onboardingCompleted") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 self.showOnboarding()
             }
         }
+
+        if ProcessInfo.processInfo.arguments.contains("--preview-editor") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                self.openEditor(with: Self.previewImage())
+            }
+        }
+    }
+
+    private static func previewImage() -> NSImage {
+        let size = NSSize(width: 1200, height: 760)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        let gradient = NSGradient(colors: [
+            NSColor(calibratedRed: 0.16, green: 0.31, blue: 0.65, alpha: 1),
+            NSColor(calibratedRed: 0.55, green: 0.23, blue: 0.58, alpha: 1),
+            NSColor(calibratedRed: 0.90, green: 0.45, blue: 0.30, alpha: 1),
+        ])
+        gradient?.draw(in: NSRect(origin: .zero, size: size), angle: 35)
+        let text = "Sample Capture" as NSString
+        text.draw(at: NSPoint(x: 80, y: 600), withAttributes: [
+            .font: NSFont.systemFont(ofSize: 48, weight: .bold),
+            .foregroundColor: NSColor.white,
+        ])
+        image.unlockFocus()
+        return image
     }
 
     func showOnboarding() {
@@ -80,7 +108,7 @@ final class AppState: ObservableObject {
         }
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 450, height: 300),
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 380),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false

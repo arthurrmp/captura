@@ -13,7 +13,7 @@ struct PreferencesView: View {
                 .environmentObject(appState)
                 .tabItem { Label("Hotkeys", systemImage: "keyboard") }
         }
-        .frame(width: 450, height: 300)
+        .frame(width: 480, height: 380)
     }
 }
 

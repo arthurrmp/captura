@@ -8,7 +8,7 @@ final class CaptureService {
 
     func startAreaSelection(roundedCorners: Bool, completion: @escaping (NSImage?) -> Void) {
         selectionOverlay = SelectionOverlayWindow { [weak self] rect, screenID in
-            self?.selectionOverlay?.close()
+            self?.selectionOverlay?.close(afterFlash: rect != nil)
             self?.selectionOverlay = nil
 
             guard let rect else {
@@ -56,16 +56,19 @@ final class CaptureService {
                 return nil
             }
 
-            let filter = SCContentFilter(display: display, excludingWindows: [])
-            let config = SCStreamConfiguration()
+            let filter = SCContentFilter(
+                display: display,
+                excludingApplications: Self.ownApplications(in: content),
+                exceptingWindows: []
+            )
+            let scale = CGFloat(filter.pointPixelScale)
+            let config = Self.screenshotConfiguration()
             config.sourceRect = rect
-            config.width = Int(rect.width * 2)
-            config.height = Int(rect.height * 2)
-            config.capturesAudio = false
-            config.showsCursor = false
+            config.width = Int(rect.width * scale)
+            config.height = Int(rect.height * scale)
 
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-            let final = roundedCorners ? Self.applyRoundedCorners(to: image, pointRadius: 10) ?? image : image
+            let final = roundedCorners ? Self.applyRoundedCorners(to: image, pointRadius: 10, pixelScale: scale) ?? image : image
             return NSImage(cgImage: final, size: NSSize(width: rect.width, height: rect.height))
         } catch {
             print("Area capture failed: \(error)")
@@ -76,22 +79,21 @@ final class CaptureService {
     private func captureWindow(windowID: CGWindowID, shadow: Bool) async -> NSImage? {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            guard let window = content.windows.first(where: { $0.windowID == windowID }),
-                  let display = content.displays.first else {
+            guard let window = content.windows.first(where: { $0.windowID == windowID }) else {
                 return nil
             }
 
-            let filter = SCContentFilter(display: display, including: [window])
-            let config = SCStreamConfiguration()
+            // Desktop-independent filter captures just this window, regardless
+            // of which display it's on or what overlaps it.
+            let filter = SCContentFilter(desktopIndependentWindow: window)
+            let scale = CGFloat(filter.pointPixelScale)
             let frame = window.frame
-            config.sourceRect = frame
-            config.width = Int(frame.width * 2)
-            config.height = Int(frame.height * 2)
-            config.capturesAudio = false
-            config.showsCursor = false
+            let config = Self.screenshotConfiguration()
+            config.width = Int(frame.width * scale)
+            config.height = Int(frame.height * scale)
 
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-            if shadow, let padded = Self.applyShadowBackdrop(to: image, pointPadding: 40) {
+            if shadow, let padded = Self.applyShadowBackdrop(to: image, pointPadding: 40, pixelScale: scale) {
                 let size = NSSize(width: frame.width + 80, height: frame.height + 80)
                 return NSImage(cgImage: padded, size: size)
             }
@@ -102,9 +104,49 @@ final class CaptureService {
         }
     }
 
-    private static let pixelScale: CGFloat = 2
+    private func captureFullscreenImage() async -> NSImage? {
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
 
-    private static func applyRoundedCorners(to image: CGImage, pointRadius: CGFloat) -> CGImage? {
+            // Capture the display the cursor is on.
+            let mouse = NSEvent.mouseLocation
+            let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
+            guard let display = content.displays.first(where: { $0.displayID == screen?.displayID }) ?? content.displays.first else {
+                return nil
+            }
+
+            let filter = SCContentFilter(display: display, excludingWindows: [])
+            let scale = CGFloat(filter.pointPixelScale)
+            let config = Self.screenshotConfiguration()
+            config.width = Int(CGFloat(display.width) * scale)
+            config.height = Int(CGFloat(display.height) * scale)
+
+            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+            return NSImage(cgImage: image, size: NSSize(width: display.width, height: display.height))
+        } catch {
+            print("Fullscreen capture failed: \(error)")
+            return nil
+        }
+    }
+
+    // MARK: - Helpers
+
+    private static func screenshotConfiguration() -> SCStreamConfiguration {
+        let config = SCStreamConfiguration()
+        config.capturesAudio = false
+        config.showsCursor = false
+        config.captureResolution = .best
+        return config
+    }
+
+    /// Captura's own windows (selection overlays, the menu bar panel) should
+    /// never appear in a capture.
+    private static func ownApplications(in content: SCShareableContent) -> [SCRunningApplication] {
+        guard let bundleID = Bundle.main.bundleIdentifier else { return [] }
+        return content.applications.filter { $0.bundleIdentifier == bundleID }
+    }
+
+    private static func applyRoundedCorners(to image: CGImage, pointRadius: CGFloat, pixelScale: CGFloat) -> CGImage? {
         let width = image.width
         let height = image.height
         let pixelRadius = pointRadius * pixelScale
@@ -128,7 +170,7 @@ final class CaptureService {
         return context.makeImage()
     }
 
-    private static func applyShadowBackdrop(to image: CGImage, pointPadding: CGFloat) -> CGImage? {
+    private static func applyShadowBackdrop(to image: CGImage, pointPadding: CGFloat, pixelScale: CGFloat) -> CGImage? {
         let pad = pointPadding * pixelScale
         let newWidth = image.width + Int(pad * 2)
         let newHeight = image.height + Int(pad * 2)
@@ -154,25 +196,5 @@ final class CaptureService {
         let drawRect = CGRect(x: pad, y: pad, width: CGFloat(image.width), height: CGFloat(image.height))
         context.draw(image, in: drawRect)
         return context.makeImage()
-    }
-
-    private func captureFullscreenImage() async -> NSImage? {
-        do {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            guard let display = content.displays.first else { return nil }
-
-            let filter = SCContentFilter(display: display, excludingWindows: [])
-            let config = SCStreamConfiguration()
-            config.width = Int(CGFloat(display.width) * 2)
-            config.height = Int(CGFloat(display.height) * 2)
-            config.capturesAudio = false
-            config.showsCursor = false
-
-            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-            return NSImage(cgImage: image, size: NSSize(width: display.width, height: display.height))
-        } catch {
-            print("Fullscreen capture failed: \(error)")
-            return nil
-        }
     }
 }

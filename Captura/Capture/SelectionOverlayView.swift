@@ -17,6 +17,13 @@ final class SelectionOverlayView: NSView {
     private var animationTargetRect: NSRect?
     private let animationDuration: CFTimeInterval = 0.12
 
+    // Post-selection capture flash
+    private var flashRect: NSRect?
+    private var flashStart: CFTimeInterval?
+    private var flashTimer: Timer?
+    private let flashDuration: CFTimeInterval = 0.32
+    private var selectionLocked = false
+
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -37,11 +44,17 @@ final class SelectionOverlayView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        if selectionLocked {
+            drawFlash()
+            return
+        }
+
         NSColor.black.withAlphaComponent(0.3).setFill()
         bounds.fill()
 
         guard let rect = currentRect else {
             drawCrosshair()
+            drawHint()
             return
         }
 
@@ -55,6 +68,77 @@ final class SelectionOverlayView: NSView {
 
         drawDimensions(for: rect)
         drawSelectionGuides(for: rect)
+    }
+
+    private func drawFlash() {
+        guard let rect = flashRect, let start = flashStart else { return }
+        let t = CGFloat(min(1, (CACurrentMediaTime() - start) / flashDuration))
+        let easeOut = 1 - pow(1 - t, 3)
+
+        // The surrounding dim dissolves together with the flash, so the
+        // screen returns to normal instead of fighting a dark frame.
+        NSColor.black.withAlphaComponent(0.3 * (1 - easeOut)).setFill()
+        bounds.fill()
+        NSColor.clear.setFill()
+        rect.fill(using: .copy)
+
+        // Brief bright pop inside the capture — gone within the first 40%.
+        let pop = max(0, 1 - t / 0.4)
+        if pop > 0 {
+            NSColor.white.withAlphaComponent(0.5 * pop * pop).setFill()
+            rect.fill()
+        }
+
+        // Hairline ring rippling outward from the selection edge.
+        let expansion = 12 * easeOut
+        let ripple = rect.insetBy(dx: -expansion, dy: -expansion)
+        let ring = NSBezierPath(
+            roundedRect: ripple,
+            xRadius: 2 + expansion / 2,
+            yRadius: 2 + expansion / 2
+        )
+        ring.lineWidth = 1.5
+        NSColor.white.withAlphaComponent(0.9 * pow(1 - t, 2)).setStroke()
+        ring.stroke()
+    }
+
+    private func drawHint() {
+        guard mouseLocation != nil, startPoint == nil else { return }
+        let text = "Drag to select an area  ·  Esc to cancel"
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 13, weight: .medium),
+            .foregroundColor: NSColor.white.withAlphaComponent(0.9),
+        ]
+        let size = (text as NSString).size(withAttributes: attrs)
+        let labelRect = NSRect(
+            x: bounds.midX - size.width / 2 - 14,
+            y: bounds.maxY - 96,
+            width: size.width + 28,
+            height: size.height + 12
+        )
+        let bg = NSBezierPath(roundedRect: labelRect, xRadius: labelRect.height / 2, yRadius: labelRect.height / 2)
+        NSColor.black.withAlphaComponent(0.55).setFill()
+        bg.fill()
+        (text as NSString).draw(
+            at: NSPoint(x: labelRect.origin.x + 14, y: labelRect.origin.y + 6),
+            withAttributes: attrs
+        )
+    }
+
+    private func beginFlash(for rect: NSRect) {
+        selectionLocked = true
+        Haptics.tap()
+        flashRect = rect
+        flashStart = CACurrentMediaTime()
+        flashTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            needsDisplay = true
+            if let start = flashStart, CACurrentMediaTime() - start > flashDuration {
+                timer.invalidate()
+                flashTimer = nil
+            }
+        }
+        needsDisplay = true
     }
 
     private func drawCrosshair() {
@@ -119,11 +203,13 @@ final class SelectionOverlayView: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
+        guard !selectionLocked else { return }
         mouseLocation = convert(event.locationInWindow, from: nil)
         needsDisplay = true
     }
 
     override func mouseDown(with event: NSEvent) {
+        guard !selectionLocked else { return }
         let point = convert(event.locationInWindow, from: nil)
         startPoint = point
         lastDragPoint = point
@@ -133,7 +219,7 @@ final class SelectionOverlayView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let start = startPoint else { return }
+        guard !selectionLocked, let start = startPoint else { return }
         let current = convert(event.locationInWindow, from: nil)
         lastDragPoint = current
         updateOptionAnchor(modifiers: event.modifierFlags)
@@ -265,6 +351,7 @@ final class SelectionOverlayView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        guard !selectionLocked else { return }
         defer {
             startPoint = nil
             lastDragPoint = nil
@@ -278,6 +365,7 @@ final class SelectionOverlayView: NSView {
             needsDisplay = true
             return
         }
+        beginFlash(for: rect)
         onSelection?(rect)
     }
 

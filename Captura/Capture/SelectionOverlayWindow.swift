@@ -58,13 +58,23 @@ final class SelectionOverlayWindow {
         NSCursor.crosshair.push()
     }
 
-    func close() {
+    /// Closes the overlay. With `afterFlash`, the windows linger briefly so the
+    /// capture flash can play (the capture itself excludes Captura's windows).
+    func close(afterFlash: Bool = false) {
         NSCursor.pop()
-        for window in windows {
-            window.orderOut(nil)
-        }
+        let closing = windows
         windows.removeAll()
         overlayViews.removeAll()
+
+        for window in closing {
+            window.ignoresMouseEvents = true
+        }
+        let delay: TimeInterval = afterFlash ? 0.38 : 0
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            for window in closing {
+                window.orderOut(nil)
+            }
+        }
     }
 }
 

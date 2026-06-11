@@ -4,12 +4,16 @@ import ScreenCaptureKit
 final class ColorPickerOverlay {
     private static var instance: ColorPickerOverlay?
 
+    private struct DisplaySnapshot {
+        /// Screen frame in global AppKit coordinates (bottom-left origin).
+        let frame: NSRect
+        let image: CGImage
+    }
+
     private var windows: [NSWindow] = []
     private var loupeWindow: NSWindow?
     private var timer: Timer?
-    private var screenSnapshot: NSImage?
-    private var screenCGImage: CGImage?
-    private var screenFrame: CGRect = .zero
+    private var snapshots: [DisplaySnapshot] = []
 
     static func start() {
         let picker = ColorPickerOverlay()
@@ -19,33 +23,40 @@ final class ColorPickerOverlay {
 
     private func beginPicking() {
         Task {
-            await captureScreen()
+            await captureScreens()
             await MainActor.run { showOverlay() }
         }
     }
 
-    private func captureScreen() async {
+    @MainActor
+    private func captureScreens() async {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            guard let display = content.displays.first else { return }
+            var captured: [DisplaySnapshot] = []
 
-            screenFrame = CGRect(x: 0, y: 0, width: display.width, height: display.height)
+            for screen in NSScreen.screens {
+                guard let display = content.displays.first(where: { $0.displayID == screen.displayID }) else { continue }
 
-            let filter = SCContentFilter(display: display, excludingWindows: [])
-            let config = SCStreamConfiguration()
-            config.width = display.width * 2
-            config.height = display.height * 2
-            config.capturesAudio = false
-            config.showsCursor = false
+                let filter = SCContentFilter(display: display, excludingWindows: [])
+                let scale = CGFloat(filter.pointPixelScale)
+                let config = SCStreamConfiguration()
+                config.width = Int(CGFloat(display.width) * scale)
+                config.height = Int(CGFloat(display.height) * scale)
+                config.capturesAudio = false
+                config.showsCursor = false
 
-            let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-            await MainActor.run {
-                self.screenCGImage = cgImage
-                self.screenSnapshot = NSImage(cgImage: cgImage, size: NSSize(width: display.width, height: display.height))
+                let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+                captured.append(DisplaySnapshot(frame: screen.frame, image: cgImage))
             }
+
+            snapshots = captured
         } catch {
             print("Screen capture for color picker failed: \(error)")
         }
+    }
+
+    private func snapshot(under point: NSPoint) -> DisplaySnapshot? {
+        snapshots.first { NSMouseInRect(point, $0.frame, false) } ?? snapshots.first
     }
 
     private func showOverlay() {
@@ -110,17 +121,19 @@ final class ColorPickerOverlay {
     }
 
     private func updateLoupe() {
-        guard let cgImage = screenCGImage, let loupeView = loupeWindow?.contentView as? LoupeView else { return }
+        guard let loupeView = loupeWindow?.contentView as? LoupeView else { return }
 
         let mouseLocation = NSEvent.mouseLocation
-        loupeWindow?.setFrameOrigin(NSPoint(x: mouseLocation.x + 20, y: mouseLocation.y - 190))
+        guard let snapshot = snapshot(under: mouseLocation) else { return }
+        let cgImage = snapshot.image
 
-        guard let mainScreen = NSScreen.screens.first else { return }
-        let scale = CGFloat(cgImage.width) / mainScreen.frame.width
+        positionLoupe(near: mouseLocation, on: snapshot.frame)
+
+        let scale = CGFloat(cgImage.width) / snapshot.frame.width
 
         // Get the region around cursor in image coordinates
-        let imgX = mouseLocation.x * scale
-        let imgY = (mainScreen.frame.height - mouseLocation.y) * scale
+        let imgX = (mouseLocation.x - snapshot.frame.minX) * scale
+        let imgY = (snapshot.frame.maxY - mouseLocation.y) * scale
         let capturePixels: CGFloat = 11
         let halfCapture = capturePixels * scale / 2
 
@@ -150,12 +163,27 @@ final class ColorPickerOverlay {
         loupeView.needsDisplay = true
     }
 
+    /// Places the loupe beside the cursor, flipping sides near screen edges.
+    private func positionLoupe(near mouse: NSPoint, on screenFrame: NSRect) {
+        guard let loupeWindow else { return }
+        let size = loupeWindow.frame.size
+        var origin = NSPoint(x: mouse.x + 20, y: mouse.y - size.height - 20)
+        if origin.x + size.width > screenFrame.maxX {
+            origin.x = mouse.x - size.width - 20
+        }
+        if origin.y < screenFrame.minY {
+            origin.y = mouse.y + 20
+        }
+        loupeWindow.setFrameOrigin(origin)
+    }
+
     private func colorAtCursor() -> NSColor? {
-        guard let cgImage = screenCGImage, let mainScreen = NSScreen.screens.first else { return nil }
         let mouseLocation = NSEvent.mouseLocation
-        let scale = CGFloat(cgImage.width) / mainScreen.frame.width
-        let imgX = mouseLocation.x * scale
-        let imgY = (mainScreen.frame.height - mouseLocation.y) * scale
+        guard let snapshot = snapshot(under: mouseLocation) else { return nil }
+        let cgImage = snapshot.image
+        let scale = CGFloat(cgImage.width) / snapshot.frame.width
+        let imgX = (mouseLocation.x - snapshot.frame.minX) * scale
+        let imgY = (snapshot.frame.maxY - mouseLocation.y) * scale
         let rect = CGRect(x: imgX - scale / 2, y: imgY - scale / 2, width: scale, height: scale)
             .intersection(CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
         guard rect.width > 0, rect.height > 0, let pixel = cgImage.cropping(to: rect) else { return nil }
@@ -178,8 +206,7 @@ final class ColorPickerOverlay {
             window.orderOut(nil)
         }
         windows.removeAll()
-        screenSnapshot = nil
-        screenCGImage = nil
+        snapshots.removeAll()
         ColorPickerOverlay.instance = nil
     }
 }
