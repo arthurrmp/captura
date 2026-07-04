@@ -544,6 +544,7 @@ private struct ActionBar: View {
                         label: "Undo",
                         shortcut: "⌘Z",
                         isDisabled: !state.canUndo,
+                        tooltipEdge: .bottom,
                         action: actions.undo
                     )
                     PaletteButton(
@@ -551,6 +552,7 @@ private struct ActionBar: View {
                         label: "Redo",
                         shortcut: "⇧⌘Z",
                         isDisabled: !state.canRedo,
+                        tooltipEdge: .bottom,
                         action: actions.redo
                     )
                 }
@@ -562,6 +564,7 @@ private struct ActionBar: View {
                         icon: "text.viewfinder",
                         label: "Select Text",
                         shortcut: "⌘R",
+                        tooltipEdge: .bottom,
                         action: actions.ocr
                     )
                     PaletteButton(
@@ -569,24 +572,28 @@ private struct ActionBar: View {
                         label: state.isSubjectLifted ? "Restore Background" : "Remove Background",
                         shortcut: "U",
                         isSelected: state.isSubjectLifted,
+                        tooltipEdge: .bottom,
                         action: actions.liftSubject
                     )
                     PaletteButton(
                         icon: "pin",
                         label: "Pin to Screen",
                         shortcut: "P",
+                        tooltipEdge: .bottom,
                         action: actions.pin
                     )
                     PaletteButton(
                         icon: "face.dashed",
                         label: "Blur Faces",
                         shortcut: "F",
+                        tooltipEdge: .bottom,
                         action: actions.blurFaces
                     )
                     PaletteButton(
                         icon: "translate",
                         label: "Translate Text",
                         shortcut: "\u{2318}T",
+                        tooltipEdge: .bottom,
                         action: actions.translate
                     )
                     if state.qrPayload != nil {
@@ -594,7 +601,8 @@ private struct ActionBar: View {
                             icon: "qrcode",
                             label: "Open QR Code",
                             shortcut: "Q",
-                            action: actions.openQR
+                            tooltipEdge: .bottom,
+                        action: actions.openQR
                         )
                     }
                 }
@@ -606,18 +614,21 @@ private struct ActionBar: View {
                         icon: "doc.on.doc",
                         label: "Copy",
                         shortcut: "⌘C",
+                        tooltipEdge: .bottom,
                         action: actions.copy
                     )
                     PaletteButton(
                         icon: "square.and.arrow.down",
                         label: "Save",
                         shortcut: "⌘S",
+                        tooltipEdge: .bottom,
                         action: actions.save
                     )
                     PaletteButton(
                         icon: "square.and.arrow.up",
                         label: "Share",
                         shortcut: nil,
+                        tooltipEdge: .bottom,
                         action: { actions.share(shareAnchor) }
                     )
                     .background(AnchorProvider(view: $shareAnchor))
@@ -637,9 +648,12 @@ private struct PaletteButton: View {
     var shortcut: String?
     var isSelected = false
     var isDisabled = false
+    /// Where the hover tooltip appears relative to the button.
+    var tooltipEdge: VerticalEdge = .top
     let action: () -> Void
 
     @State private var isHovered = false
+    @State private var showTooltip = false
 
     var body: some View {
         Button(action: action) {
@@ -663,12 +677,57 @@ private struct PaletteButton: View {
         .onHover { isHovered = $0 }
         .animation(.easeOut(duration: 0.12), value: isHovered)
         .animation(.easeInOut(duration: 0.15), value: isSelected)
-        .help(shortcut.map { "\(label) (\($0))" } ?? label)
+        .task(id: isHovered) {
+            guard isHovered, !isDisabled else {
+                showTooltip = false
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, isHovered else { return }
+            withAnimation(.easeOut(duration: 0.15)) { showTooltip = true }
+        }
+        .overlay(alignment: tooltipEdge == .top ? .top : .bottom) {
+            if showTooltip {
+                TooltipChip(label: label, shortcut: shortcut)
+                    .offset(y: tooltipEdge == .top ? -34 : 34)
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                    .allowsHitTesting(false)
+            }
+        }
         .accessibilityLabel(label)
     }
 
     private var selectionIndicator: some View {
         Circle().fill(Color.accentColor.gradient)
+    }
+}
+
+/// Small floating name + shortcut chip shown when hovering a tool.
+private struct TooltipChip: View {
+    let label: String
+    var shortcut: String?
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white)
+            if let shortcut {
+                Text(shortcut)
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(.white.opacity(0.14)))
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 7).fill(.black.opacity(0.88)))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.white.opacity(0.12), lineWidth: 1))
+        .fixedSize()
+        .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
+        .zIndex(10)
     }
 }
 

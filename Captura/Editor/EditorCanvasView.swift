@@ -314,11 +314,19 @@ final class EditorCanvasView: NSView {
         cursor(at: point).set()
     }
 
+    private var wasOverChrome = false
+
     override func mouseMoved(with event: NSEvent) {
         guard !pointerIsOverChrome(locationInWindow: event.locationInWindow) else {
-            NSCursor.arrow.set()
+            // Set the arrow once on entry; re-setting it every move would
+            // keep resetting tooltip idle timers in the chrome.
+            if !wasOverChrome {
+                wasOverChrome = true
+                NSCursor.arrow.set()
+            }
             return
         }
+        wasOverChrome = false
         let point = convert(event.locationInWindow, from: nil)
 
         if isPickingActive, let targets = pickTargets {
