@@ -135,6 +135,8 @@ final class EditorState: ObservableObject {
     @Published var backdropImage: NSImage?
     /// Payload of a QR code detected in the capture, if any.
     @Published var qrPayload: String?
+    /// True while the capture currently shows a lifted subject (toggle state).
+    @Published var isSubjectLifted = false
     @Published private(set) var toast: Toast?
 
     struct Toast: Equatable {
@@ -535,8 +537,9 @@ private struct ActionBar: View {
                     )
                     PaletteButton(
                         icon: "person.and.background.dotted",
-                        label: "Remove Background",
+                        label: state.isSubjectLifted ? "Restore Background" : "Remove Background",
                         shortcut: "U",
+                        isSelected: state.isSubjectLifted,
                         action: actions.liftSubject
                     )
                     PaletteButton(

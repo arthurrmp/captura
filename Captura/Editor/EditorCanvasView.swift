@@ -48,12 +48,12 @@ final class EditorCanvasView: NSView {
 
     /// Enters pick mode. Single mode commits on click; multiple mode toggles
     /// on click and commits on Return (via `commitPicking`).
-    func enterPicking(_ targets: [PickTarget], allowsMultiple: Bool, commit: @escaping ([Int]) -> Void) {
+    func enterPicking(_ targets: [PickTarget], allowsMultiple: Bool, initialSelection: [Int] = [], commit: @escaping ([Int]) -> Void) {
         exitTextSelection()
         deselectAll()
         pickTargets = targets
         pickAllowsMultiple = allowsMultiple
-        pickedIndices = []
+        pickedIndices = Set(initialSelection.filter { targets.indices.contains($0) })
         hoveredPickIndex = nil
         onPickCommit = commit
         needsDisplay = true
@@ -1026,10 +1026,20 @@ final class EditorCanvasView: NSView {
     }
 
     /// Replaces the base image in place (same size, annotations untouched)
-    /// as a single undoable step. Used by subject lift.
+    /// as a single undoable step.
     func applyImageEdit(_ newImage: NSImage) {
-        undoActions.append(.crop(previous: image, current: newImage, origin: .zero))
+        applyImageTransition(to: newImage, shiftingAnnotationsBy: .zero)
+    }
+
+    /// Replaces the image AND shifts annotations by -origin (crop semantics)
+    /// in one undoable step. Subject lift uses it for its auto-trim and for
+    /// restoring the untrimmed original.
+    func applyImageTransition(to newImage: NSImage, shiftingAnnotationsBy origin: CGPoint) {
+        undoActions.append(.crop(previous: image, current: newImage, origin: origin))
         redoActions.removeAll()
+        for annotation in annotations {
+            annotation.move(by: CGSize(width: -origin.x, height: -origin.y))
+        }
         replaceImage(with: newImage)
         onAnnotationsChanged?()
     }

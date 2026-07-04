@@ -93,6 +93,7 @@ final class EditorWindowController: NSWindowController {
             if !canvasView.imageHasTransparency {
                 state.backdropImage = image
             }
+            state.isSubjectLifted = image === liftSession?.lifted
         }
         canvasView.onSelectionChanged = { [weak self] in
             self?.syncStateFromSelection()
@@ -361,27 +362,62 @@ final class EditorWindowController: NSWindowController {
         canvasView.needsDisplay = true
     }
 
-    /// Cuts subjects out of the capture (Vision foreground instance
-    /// masking, on-device). One subject applies immediately; several enter
-    /// pick mode: hover highlights each silhouette, click toggles, Return
-    /// applies the chosen set on a transparent background.
+    /// One computed lift per source image: detection results plus the
+    /// applied output, so U toggles between original and lifted instantly.
+    private struct LiftSession {
+        struct SubjectHit {
+            let instance: Int
+            let mask: CGImage
+            let rect: CGRect
+        }
+        let original: NSImage
+        let observation: VNInstanceMaskObservation
+        let handler: VNImageRequestHandler
+        let hits: [SubjectHit]
+        var lifted: NSImage?
+        var trimOrigin: CGPoint = .zero
+        var chosen: [Int] = []
+    }
+    private var liftSession: LiftSession?
+
+    /// Toggle: cuts the chosen subjects onto a transparent background,
+    /// auto-trimmed to their bounds (with breathing room), or restores the
+    /// original untrimmed capture. Several subjects enter pick mode.
     func liftSubject() {
         if canvasView.isPickingActive {
             canvasView.exitPicking()
             return
         }
+
+        // Toggle off: currently showing the lifted result.
+        if let session = liftSession, let lifted = session.lifted, canvasView.image === lifted {
+            canvasView.applyImageTransition(
+                to: session.original,
+                shiftingAnnotationsBy: CGPoint(x: -session.trimOrigin.x, y: -session.trimOrigin.y)
+            )
+            Haptics.tap()
+            state.showToast(icon: "person.and.background.dotted", "Background restored")
+            return
+        }
+
+        // Same source as the cached session: reuse detection.
+        if let session = liftSession, canvasView.image === session.original {
+            if session.hits.count == 1 {
+                applyLift(chosen: [0])
+            } else {
+                enterSubjectPicking(session)
+            }
+            return
+        }
+
+        // Fresh detection for the current image.
+        liftSession = nil
         state.showToast(icon: "person.and.background.dotted", "Detecting subjects\u{2026}")
         let original = canvasView.image
         guard let cgImage = original.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
 
         Task { [weak self] in
-            struct SubjectHit {
-                let instance: Int
-                let mask: CGImage
-                let rect: CGRect  // canvas points, bottom-left origin
-            }
-
-            let result = await Task.detached(priority: .userInitiated) { () -> (VNInstanceMaskObservation, VNImageRequestHandler, [SubjectHit])? in
+            let result = await Task.detached(priority: .userInitiated) { () -> (VNInstanceMaskObservation, VNImageRequestHandler, [LiftSession.SubjectHit])? in
                 let request = VNGenerateForegroundInstanceMaskRequest()
                 let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
                 do {
@@ -391,14 +427,14 @@ final class EditorWindowController: NSWindowController {
                 }
                 guard let observation = request.results?.first, !observation.allInstances.isEmpty else { return nil }
 
-                var hits: [SubjectHit] = []
+                var hits: [LiftSession.SubjectHit] = []
                 for instance in observation.allInstances {
                     guard let buffer = try? observation.generateScaledMaskForImage(forInstances: [instance], from: handler) else { continue }
                     let ciImage = CIImage(cvPixelBuffer: buffer)
                     let gray = CGColorSpaceCreateDeviceGray()
                     guard let mask = CIContext().createCGImage(ciImage, from: ciImage.extent, format: .L8, colorSpace: gray) else { continue }
                     guard let rect = Self.maskBounds(mask, imageSize: original.size) else { continue }
-                    hits.append(SubjectHit(instance: instance, mask: mask, rect: rect))
+                    hits.append(LiftSession.SubjectHit(instance: instance, mask: mask, rect: rect))
                 }
                 guard !hits.isEmpty else { return nil }
                 return (observation, handler, hits)
@@ -409,37 +445,72 @@ final class EditorWindowController: NSWindowController {
                 state.showToast(icon: "person.slash", "No subject found")
                 return
             }
-
-            func apply(_ instances: IndexSet) {
-                Task { @MainActor [weak self] in
-                    let lifted = await Task.detached(priority: .userInitiated) { () -> CGImage? in
-                        guard let buffer = try? observation.generateMaskedImage(
-                            ofInstances: instances,
-                            from: handler,
-                            croppedToInstancesExtent: false
-                        ) else { return nil }
-                        let ciImage = CIImage(cvPixelBuffer: buffer)
-                        return CIContext().createCGImage(ciImage, from: ciImage.extent)
-                    }.value
-                    guard let self, let lifted else { return }
-                    canvasView.applyImageEdit(NSImage(cgImage: lifted, size: original.size))
-                    Haptics.tap()
-                    state.showToast(icon: "person.and.background.dotted", "Background removed. \u{2318}Z restores")
-                }
-            }
+            liftSession = LiftSession(original: original, observation: observation, handler: handler, hits: hits)
 
             if hits.count == 1 {
-                apply(IndexSet(hits.map(\.instance)))
-                return
+                applyLift(chosen: [0])
+            } else {
+                enterSubjectPicking(liftSession!)
+                state.showToast(icon: "person.2", "\(hits.count) subjects. Click to choose, Return applies")
             }
+        }
+    }
 
-            let targets = hits.enumerated().map { index, hit in
-                EditorCanvasView.PickTarget(rect: hit.rect, mask: hit.mask, label: "Subject \(index + 1)")
-            }
-            canvasView.enterPicking(targets, allowsMultiple: true) { chosen in
-                apply(IndexSet(chosen.map { hits[$0].instance }))
-            }
-            state.showToast(icon: "person.2", "\(hits.count) subjects. Click to choose, Return applies")
+    private func enterSubjectPicking(_ session: LiftSession) {
+        let targets = session.hits.enumerated().map { index, hit in
+            EditorCanvasView.PickTarget(rect: hit.rect, mask: hit.mask, label: "Subject \(index + 1)")
+        }
+        canvasView.enterPicking(targets, allowsMultiple: true, initialSelection: session.chosen) { [weak self] chosen in
+            self?.applyLift(chosen: chosen)
+        }
+    }
+
+    private func applyLift(chosen: [Int]) {
+        guard let session = liftSession else { return }
+        let instances = IndexSet(chosen.map { session.hits[$0].instance })
+        let imageSize = session.original.size
+
+        // Trim to the chosen subjects plus breathing room, unless they
+        // already fill (nearly) the whole frame.
+        var union = chosen.map { session.hits[$0].rect }.reduce(CGRect.null) { $0.union($1) }
+        union = union.insetBy(dx: -20, dy: -20)
+            .intersection(CGRect(origin: .zero, size: imageSize))
+            .integral
+        let nearlyFull = union.width >= imageSize.width * 0.92 && union.height >= imageSize.height * 0.92
+        let trimRect: CGRect? = (union.isNull || nearlyFull) ? nil : union
+
+        Task { @MainActor [weak self] in
+            let lifted = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+                guard let buffer = try? session.observation.generateMaskedImage(
+                    ofInstances: instances,
+                    from: session.handler,
+                    croppedToInstancesExtent: false
+                ) else { return nil }
+                let ciImage = CIImage(cvPixelBuffer: buffer)
+                guard let full = CIContext().createCGImage(ciImage, from: ciImage.extent) else { return nil }
+                guard let trimRect else { return full }
+                // Canvas points (bottom-left) to image pixels (top-left).
+                let sx = CGFloat(full.width) / imageSize.width
+                let sy = CGFloat(full.height) / imageSize.height
+                let pixelRect = CGRect(
+                    x: trimRect.minX * sx,
+                    y: (imageSize.height - trimRect.maxY) * sy,
+                    width: trimRect.width * sx,
+                    height: trimRect.height * sy
+                )
+                return full.cropping(to: pixelRect) ?? full
+            }.value
+
+            guard let self, let lifted else { return }
+            let size = trimRect?.size ?? imageSize
+            let image = NSImage(cgImage: lifted, size: size)
+            let origin = trimRect?.origin ?? .zero
+            liftSession?.lifted = image
+            liftSession?.trimOrigin = origin
+            liftSession?.chosen = chosen
+            canvasView.applyImageTransition(to: image, shiftingAnnotationsBy: origin)
+            Haptics.tap()
+            state.showToast(icon: "person.and.background.dotted", "Background removed. U restores")
         }
     }
 
