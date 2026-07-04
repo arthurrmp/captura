@@ -543,6 +543,12 @@ final class AppState: ObservableObject {
             controller.showWindow(nil)
             controller.addPreviewOverhangAnnotations()
         }
+        if arguments.contains("--preview-translate") {
+            let controller = openEditor(with: Self.translatePreviewImage())
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                controller.translateInPlace { texts in texts.map { $0.uppercased() } }
+            }
+        }
         if arguments.contains("--preview-qr") {
             let controller = openEditor(with: Self.qrPreviewImage())
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
@@ -697,6 +703,37 @@ final class AppState: ObservableObject {
             let name = "window-\(index)-\(Int(view.bounds.width))x\(Int(view.bounds.height)).png"
             try? data.write(to: url.appendingPathComponent(name))
         }
+    }
+
+    /// A capture-like image with text paragraphs on varied backgrounds
+    /// (dev hook for in-place translation).
+    private static func translatePreviewImage() -> NSImage {
+        let size = NSSize(width: 900, height: 640)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        NSColor(calibratedWhite: 0.96, alpha: 1).setFill()
+        NSRect(origin: .zero, size: size).fill()
+
+        let dark: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 20, weight: .regular),
+            .foregroundColor: NSColor(calibratedWhite: 0.15, alpha: 1),
+        ]
+        ("Bem-vindo ao Captura, a melhor ferramenta de captura" as NSString).draw(at: NSPoint(x: 60, y: 540), withAttributes: dark)
+        ("de tela para o seu Mac. Rapida, bonita e privada." as NSString).draw(at: NSPoint(x: 60, y: 512), withAttributes: dark)
+
+        ("Todas as traducoes acontecem no seu computador." as NSString).draw(at: NSPoint(x: 60, y: 420), withAttributes: dark)
+
+        NSColor(calibratedRed: 0.13, green: 0.15, blue: 0.32, alpha: 1).setFill()
+        NSRect(x: 60, y: 160, width: 780, height: 180).fill()
+        let light: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 22, weight: .medium),
+            .foregroundColor: NSColor(calibratedWhite: 0.95, alpha: 1),
+        ]
+        ("Nenhum dado sai da sua maquina." as NSString).draw(at: NSPoint(x: 90, y: 280), withAttributes: light)
+        ("A privacidade vem em primeiro lugar." as NSString).draw(at: NSPoint(x: 90, y: 246), withAttributes: light)
+
+        image.unlockFocus()
+        return image
     }
 
     /// A capture-like image containing a scannable QR code (dev hook).

@@ -517,19 +517,188 @@ final class EditorWindowController: NSWindowController {
         }
     }
 
-    /// OCRs the capture and hands the text to the Translation framework
-    /// (on-device); the translated text lands on the clipboard.
+    /// Toggle: translates the capture IN PLACE. Paragraphs are grouped from
+    /// OCR lines, translated on-device, and painted over the original text
+    /// in the sampled background color with auto-fitted type. Pressing
+    /// cmd+T again removes the patches.
+    private var translationPatchIds: Set<UUID> = []
+
     func translateCapture() {
+        translateInPlace(transform: nil)
+    }
+
+    /// `transform` overrides the translation step (dev previews use it to
+    /// bypass the Translation framework).
+    func translateInPlace(transform: (([String]) -> [String])?) {
+        // Toggle off: patches still present.
+        let existing = translationPatchIds.filter { id in canvasView.annotations.contains { $0.id == id } }
+        if !existing.isEmpty {
+            canvasView.removeAnnotations(ids: existing)
+            translationPatchIds = []
+            Haptics.tap()
+            state.showToast(icon: "translate", "Original text restored")
+            return
+        }
+
         state.showToast(icon: "translate", "Reading text\u{2026}")
+        let image = canvasView.image
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+
         Task { [weak self] in
             guard let self else { return }
-            let text = await ocrService.recognizeAllText(in: canvasView.image)
-            guard !text.isEmpty else {
+            let blocks = await ocrService.recognizeText(in: image)
+            guard !blocks.isEmpty else {
                 state.showToast(icon: "text.magnifyingglass", "No text found")
                 return
             }
-            state.requestTranslation(text)
+
+            let paragraphs = Self.groupIntoParagraphs(blocks, imageSize: image.size, pixelSize: CGSize(width: cgImage.width, height: cgImage.height))
+            let texts = paragraphs.map(\.text)
+
+            let apply: ([String]?) -> Void = { [weak self] translated in
+                guard let self else { return }
+                guard let translated else {
+                    state.showToast(icon: "translate", "Translation unavailable for this text")
+                    return
+                }
+                var patches: [TranslationPatchAnnotation] = []
+                for (paragraph, text) in zip(paragraphs, translated) {
+                    let colors = Self.sampleColors(in: cgImage, canvasRect: paragraph.rect, imageSize: image.size)
+                    patches.append(TranslationPatchAnnotation(
+                        bounds: paragraph.rect,
+                        text: text,
+                        textColor: colors.text,
+                        backgroundColor: colors.background
+                    ))
+                }
+                canvasView.addAnnotations(patches)
+                translationPatchIds = Set(patches.map(\.id))
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(translated.joined(separator: "\n\n"), forType: .string)
+                Haptics.tap()
+                state.showToast(icon: "translate", "Translated in place. \u{2318}T restores")
+            }
+
+            if let transform {
+                apply(transform(texts))
+            } else {
+                state.requestTranslation(texts, completion: apply)
+            }
         }
+    }
+
+    struct Paragraph {
+        var rect: CGRect
+        var text: String
+    }
+
+    /// Groups OCR lines (pixel coords, top-left origin) into paragraphs in
+    /// canvas coordinates: adjacent baselines with overlapping x-ranges.
+    nonisolated static func groupIntoParagraphs(_ blocks: [RecognizedTextBlock], imageSize: CGSize, pixelSize: CGSize) -> [Paragraph] {
+        let sx = imageSize.width / max(pixelSize.width, 1)
+        let sy = imageSize.height / max(pixelSize.height, 1)
+
+        struct Line {
+            let rect: CGRect
+            let text: String
+        }
+        let lines = blocks.map { block in
+            Line(
+                rect: CGRect(
+                    x: block.bounds.minX * sx,
+                    y: imageSize.height - (block.bounds.minY + block.bounds.height) * sy,
+                    width: block.bounds.width * sx,
+                    height: block.bounds.height * sy
+                ),
+                text: block.text
+            )
+        }.sorted { $0.rect.maxY > $1.rect.maxY } // top to bottom
+
+        var paragraphs: [(rect: CGRect, texts: [String], lastLine: CGRect)] = []
+        for line in lines {
+            if var last = paragraphs.last {
+                let gap = last.lastLine.minY - line.rect.maxY
+                let overlap = min(last.rect.maxX, line.rect.maxX) - max(last.rect.minX, line.rect.minX)
+                let joins = gap < line.rect.height * 0.85 && gap > -line.rect.height * 0.5
+                    && overlap > min(last.rect.width, line.rect.width) * 0.3
+                if joins {
+                    last.rect = last.rect.union(line.rect)
+                    last.texts.append(line.text)
+                    last.lastLine = line.rect
+                    paragraphs[paragraphs.count - 1] = last
+                    continue
+                }
+            }
+            paragraphs.append((line.rect, [line.text], line.rect))
+        }
+        return paragraphs.map { Paragraph(rect: $0.rect, text: $0.texts.joined(separator: " ")) }
+    }
+
+    /// Dominant background color of a region plus the highest-contrast text
+    /// color found within it.
+    nonisolated static func sampleColors(in cgImage: CGImage, canvasRect: CGRect, imageSize: CGSize) -> (background: NSColor, text: NSColor) {
+        let sx = CGFloat(cgImage.width) / imageSize.width
+        let sy = CGFloat(cgImage.height) / imageSize.height
+        let pixelRect = CGRect(
+            x: canvasRect.minX * sx,
+            y: (imageSize.height - canvasRect.maxY) * sy,
+            width: canvasRect.width * sx,
+            height: canvasRect.height * sy
+        ).integral.intersection(CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
+
+        guard pixelRect.width > 1, pixelRect.height > 1,
+              let crop = cgImage.cropping(to: pixelRect) else {
+            return (.white, .black)
+        }
+
+        let w = 32, h = 16
+        var buffer = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(
+            data: &buffer, width: w, height: h,
+            bitsPerComponent: 8, bytesPerRow: w * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return (.white, .black) }
+        ctx.interpolationQuality = .low
+        ctx.draw(crop, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        var histogram: [UInt32: (count: Int, r: Int, g: Int, b: Int)] = [:]
+        for i in stride(from: 0, to: buffer.count, by: 4) {
+            let r = Int(buffer[i]), g = Int(buffer[i + 1]), b = Int(buffer[i + 2])
+            let key = UInt32((r >> 4) << 8 | (g >> 4) << 4 | (b >> 4))
+            var entry = histogram[key] ?? (0, 0, 0, 0)
+            entry = (entry.count + 1, entry.r + r, entry.g + g, entry.b + b)
+            histogram[key] = entry
+        }
+        guard let bg = histogram.values.max(by: { $0.count < $1.count }), bg.count > 0 else {
+            return (.white, .black)
+        }
+        let bgR = CGFloat(bg.r) / CGFloat(bg.count) / 255
+        let bgG = CGFloat(bg.g) / CGFloat(bg.count) / 255
+        let bgB = CGFloat(bg.b) / CGFloat(bg.count) / 255
+        let background = NSColor(red: bgR, green: bgG, blue: bgB, alpha: 1)
+
+        // Text color: the most common bucket far from the background.
+        func distance(_ e: (count: Int, r: Int, g: Int, b: Int)) -> CGFloat {
+            let r = CGFloat(e.r) / CGFloat(e.count) / 255
+            let g = CGFloat(e.g) / CGFloat(e.count) / 255
+            let b = CGFloat(e.b) / CGFloat(e.count) / 255
+            return abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
+        }
+        let textEntry = histogram.values
+            .filter { distance($0) > 0.55 }
+            .max { $0.count < $1.count }
+        if let textEntry {
+            return (background, NSColor(
+                red: CGFloat(textEntry.r) / CGFloat(textEntry.count) / 255,
+                green: CGFloat(textEntry.g) / CGFloat(textEntry.count) / 255,
+                blue: CGFloat(textEntry.b) / CGFloat(textEntry.count) / 255,
+                alpha: 1
+            ))
+        }
+        // Fallback by luminance contrast.
+        let luminance = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB
+        return (background, luminance > 0.5 ? .black : .white)
     }
 
     private func enterSubjectPicking(_ session: LiftSession) {

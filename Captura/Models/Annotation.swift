@@ -803,6 +803,85 @@ final class HighlightAnnotation: Annotation {
     }
 }
 
+// MARK: - Translation patch
+
+/// A translated paragraph painted over the original text: background fill in
+/// the sampled surrounding color, translated text auto-fitted to the region.
+final class TranslationPatchAnnotation: Annotation {
+    let id = UUID()
+    var bounds: CGRect
+    var color: NSColor          // text color
+    var strokeWidth: CGFloat = 0
+    var isSelected = false
+    var text: String
+    var backgroundColor: NSColor
+
+    init(bounds: CGRect, text: String, textColor: NSColor, backgroundColor: NSColor) {
+        self.bounds = bounds
+        self.text = text
+        self.color = textColor
+        self.backgroundColor = backgroundColor
+    }
+
+    func duplicated() -> Annotation {
+        TranslationPatchAnnotation(bounds: bounds, text: text, textColor: color, backgroundColor: backgroundColor)
+    }
+
+    /// Largest font that fits the box when word-wrapped.
+    private func fittedAttributes() -> [NSAttributedString.Key: Any] {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byWordWrapping
+        func attributes(_ size: CGFloat) -> [NSAttributedString.Key: Any] {
+            [
+                .font: NSFont.systemFont(ofSize: size, weight: .regular),
+                .foregroundColor: color,
+                .paragraphStyle: paragraph,
+            ]
+        }
+        var low: CGFloat = 6
+        var high: CGFloat = max(10, bounds.height)
+        while high - low > 0.5 {
+            let mid = (low + high) / 2
+            let measured = (text as NSString).boundingRect(
+                with: NSSize(width: bounds.width, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin],
+                attributes: attributes(mid)
+            )
+            if measured.height <= bounds.height && measured.width <= bounds.width + 1 {
+                low = mid
+            } else {
+                high = mid
+            }
+        }
+        return attributes(low)
+    }
+
+    func draw(in ctx: CGContext, imageSize: CGSize) {
+        ctx.setFillColor(backgroundColor.cgColor)
+        ctx.fill(bounds.insetBy(dx: -3, dy: -2))
+
+        let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
+        NSGraphicsContext.current = nsCtx
+        let attrs = fittedAttributes()
+        let measured = (text as NSString).boundingRect(
+            with: NSSize(width: bounds.width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin],
+            attributes: attrs
+        )
+        let target = NSRect(
+            x: bounds.minX,
+            y: bounds.minY + max(0, (bounds.height - measured.height) / 2),
+            width: bounds.width,
+            height: min(bounds.height, measured.height)
+        )
+        (text as NSString).draw(in: target, withAttributes: attrs)
+    }
+
+    func hitTest(_ point: CGPoint) -> Bool {
+        bounds.insetBy(dx: -4, dy: -4).contains(point)
+    }
+}
+
 // MARK: - Number
 
 final class NumberAnnotation: Annotation {

@@ -138,13 +138,16 @@ final class EditorState: ObservableObject {
     @Published var qrPayload: String?
     /// True while the capture currently shows a lifted subject (toggle state).
     @Published var isSubjectLifted = false
-    /// Text pending translation plus the session trigger (Translation
-    /// framework sessions live on a SwiftUI task modifier).
+    /// Paragraphs pending translation plus the session trigger (Translation
+    /// framework sessions live on a SwiftUI task modifier). Results come
+    /// back in order via the completion; nil means the framework declined.
     @Published var translationConfig: TranslationSession.Configuration?
-    var translationText = ""
+    var translationTexts: [String] = []
+    var onTranslationResults: (([String]?) -> Void)?
 
-    func requestTranslation(_ text: String) {
-        translationText = text
+    func requestTranslation(_ texts: [String], completion: @escaping ([String]?) -> Void) {
+        translationTexts = texts
+        onTranslationResults = completion
         if translationConfig == nil {
             translationConfig = TranslationSession.Configuration()
         } else {
@@ -245,16 +248,22 @@ struct EditorRootView: View {
             .padding(.top, 8)
         }
         .translationTask(state.translationConfig) { session in
-            let text = state.translationText
-            guard !text.isEmpty else { return }
+            let texts = state.translationTexts
+            guard !texts.isEmpty else { return }
+            let requests = texts.enumerated().map { index, text in
+                TranslationSession.Request(sourceText: text, clientIdentifier: "\(index)")
+            }
             do {
-                let response = try await session.translate(text)
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(response.targetText, forType: .string)
-                let snippet = response.targetText.prefix(48).replacingOccurrences(of: "\n", with: " ")
-                state.showToast(icon: "translate", "Copied: \(snippet)\u{2026}")
+                let responses = try await session.translations(from: requests)
+                var ordered = texts
+                for response in responses {
+                    if let id = response.clientIdentifier, let index = Int(id), ordered.indices.contains(index) {
+                        ordered[index] = response.targetText
+                    }
+                }
+                state.onTranslationResults?(ordered)
             } catch {
-                state.showToast(icon: "translate", "Translation unavailable for this text")
+                state.onTranslationResults?(nil)
             }
         }
     }
