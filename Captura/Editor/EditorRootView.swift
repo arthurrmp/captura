@@ -145,14 +145,17 @@ final class EditorState: ObservableObject {
     var translationTexts: [String] = []
     var onTranslationResults: (([String]?) -> Void)?
 
-    func requestTranslation(_ texts: [String], completion: @escaping ([String]?) -> Void) {
+    private var lastTranslationTarget: Locale.Language?
+
+    func requestTranslation(_ texts: [String], target: Locale.Language?, completion: @escaping ([String]?) -> Void) {
         translationTexts = texts
         onTranslationResults = completion
-        if translationConfig == nil {
-            translationConfig = TranslationSession.Configuration()
-        } else {
+        if translationConfig != nil, target == lastTranslationTarget {
             translationConfig?.invalidate()
+        } else {
+            translationConfig = TranslationSession.Configuration(source: nil, target: target)
         }
+        lastTranslationTarget = target
     }
     @Published private(set) var toast: Toast?
 

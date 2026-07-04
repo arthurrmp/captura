@@ -558,7 +558,7 @@ final class EditorWindowController: NSWindowController {
             let apply: ([String]?) -> Void = { [weak self] translated in
                 guard let self else { return }
                 guard let translated else {
-                    state.showToast(icon: "translate", "Translation unavailable for this text")
+                    state.showToast(icon: "translate", "Translation unavailable. Check the target language in Settings")
                     return
                 }
                 var patches: [TranslationPatchAnnotation] = []
@@ -568,7 +568,9 @@ final class EditorWindowController: NSWindowController {
                         bounds: paragraph.rect,
                         text: text,
                         textColor: colors.text,
-                        backgroundColor: colors.background
+                        backgroundColor: colors.background,
+                        preferredPointSize: paragraph.lineHeight * 0.8,
+                        weight: colors.weight
                     ))
                 }
                 canvasView.addAnnotations(patches)
@@ -582,14 +584,26 @@ final class EditorWindowController: NSWindowController {
             if let transform {
                 apply(transform(texts))
             } else {
-                state.requestTranslation(texts, completion: apply)
+                state.requestTranslation(texts, target: translationTargetLanguage(), completion: apply)
             }
         }
+    }
+
+    /// Explicit target beats the framework's guess against the preferred
+    /// languages list, which happily lands on unexpected languages.
+    private func translationTargetLanguage() -> Locale.Language? {
+        let setting = preferences.translationTarget
+        if setting != "auto" {
+            return Locale.Language(identifier: setting)
+        }
+        guard let primary = Locale.preferredLanguages.first else { return nil }
+        return Locale.Language(identifier: primary)
     }
 
     struct Paragraph {
         var rect: CGRect
         var text: String
+        var lineHeight: CGFloat
     }
 
     /// Groups OCR lines (pixel coords, top-left origin) into paragraphs in
@@ -614,7 +628,7 @@ final class EditorWindowController: NSWindowController {
             )
         }.sorted { $0.rect.maxY > $1.rect.maxY } // top to bottom
 
-        var paragraphs: [(rect: CGRect, texts: [String], lastLine: CGRect)] = []
+        var paragraphs: [(rect: CGRect, texts: [String], lastLine: CGRect, heights: [CGFloat])] = []
         for line in lines {
             if var last = paragraphs.last {
                 let gap = last.lastLine.minY - line.rect.maxY
@@ -625,18 +639,23 @@ final class EditorWindowController: NSWindowController {
                     last.rect = last.rect.union(line.rect)
                     last.texts.append(line.text)
                     last.lastLine = line.rect
+                    last.heights.append(line.rect.height)
                     paragraphs[paragraphs.count - 1] = last
                     continue
                 }
             }
-            paragraphs.append((line.rect, [line.text], line.rect))
+            paragraphs.append((line.rect, [line.text], line.rect, [line.rect.height]))
         }
-        return paragraphs.map { Paragraph(rect: $0.rect, text: $0.texts.joined(separator: " ")) }
+        return paragraphs.map { paragraph in
+            let sorted = paragraph.heights.sorted()
+            let median = sorted[sorted.count / 2]
+            return Paragraph(rect: paragraph.rect, text: paragraph.texts.joined(separator: " "), lineHeight: median)
+        }
     }
 
     /// Dominant background color of a region plus the highest-contrast text
     /// color found within it.
-    nonisolated static func sampleColors(in cgImage: CGImage, canvasRect: CGRect, imageSize: CGSize) -> (background: NSColor, text: NSColor) {
+    nonisolated static func sampleColors(in cgImage: CGImage, canvasRect: CGRect, imageSize: CGSize) -> (background: NSColor, text: NSColor, weight: NSFont.Weight) {
         let sx = CGFloat(cgImage.width) / imageSize.width
         let sy = CGFloat(cgImage.height) / imageSize.height
         let pixelRect = CGRect(
@@ -648,7 +667,7 @@ final class EditorWindowController: NSWindowController {
 
         guard pixelRect.width > 1, pixelRect.height > 1,
               let crop = cgImage.cropping(to: pixelRect) else {
-            return (.white, .black)
+            return (.white, .black, .regular)
         }
 
         let w = 32, h = 16
@@ -658,7 +677,7 @@ final class EditorWindowController: NSWindowController {
             bitsPerComponent: 8, bytesPerRow: w * 4,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return (.white, .black) }
+        ) else { return (.white, .black, .regular) }
         ctx.interpolationQuality = .low
         ctx.draw(crop, in: CGRect(x: 0, y: 0, width: w, height: h))
 
@@ -671,7 +690,7 @@ final class EditorWindowController: NSWindowController {
             histogram[key] = entry
         }
         guard let bg = histogram.values.max(by: { $0.count < $1.count }), bg.count > 0 else {
-            return (.white, .black)
+            return (.white, .black, .regular)
         }
         let bgR = CGFloat(bg.r) / CGFloat(bg.count) / 255
         let bgG = CGFloat(bg.g) / CGFloat(bg.count) / 255
@@ -685,6 +704,16 @@ final class EditorWindowController: NSWindowController {
             let b = CGFloat(e.b) / CGFloat(e.count) / 255
             return abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
         }
+        // Ink coverage estimates the original weight: bolder faces put more
+        // non-background pixels in the same box.
+        let total = histogram.values.reduce(0) { $0 + $1.count }
+        let ink = histogram.values.filter { distance($0) > 0.35 }.reduce(0) { $0 + $1.count }
+        let coverage = total > 0 ? CGFloat(ink) / CGFloat(total) : 0
+        let weight: NSFont.Weight = coverage < 0.17 ? .regular
+            : coverage < 0.24 ? .medium
+            : coverage < 0.31 ? .semibold
+            : .bold
+
         let textEntry = histogram.values
             .filter { distance($0) > 0.55 }
             .max { $0.count < $1.count }
@@ -694,11 +723,11 @@ final class EditorWindowController: NSWindowController {
                 green: CGFloat(textEntry.g) / CGFloat(textEntry.count) / 255,
                 blue: CGFloat(textEntry.b) / CGFloat(textEntry.count) / 255,
                 alpha: 1
-            ))
+            ), weight)
         }
         // Fallback by luminance contrast.
         let luminance = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB
-        return (background, luminance > 0.5 ? .black : .white)
+        return (background, luminance > 0.5 ? .black : .white, weight)
     }
 
     private func enterSubjectPicking(_ session: LiftSession) {

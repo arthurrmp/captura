@@ -100,6 +100,10 @@ final class Preferences: ObservableObject {
     @Published var censorSensitiveCaptures: Bool {
         didSet { save() }
     }
+    /// BCP-47 identifier or "auto" (primary system language).
+    @Published var translationTarget: String {
+        didSet { save() }
+    }
     @Published var launchAtLogin: Bool {
         didSet {
             save()
@@ -159,6 +163,7 @@ final class Preferences: ObservableObject {
         self.autoSaveToFolder = defaults.object(forKey: "autoSaveToFolder") as? Bool ?? false
         self.showMenuBarIcon = defaults.object(forKey: "showMenuBarIcon") as? Bool ?? true
         self.censorSensitiveCaptures = defaults.object(forKey: "censorSensitiveCaptures") as? Bool ?? true
+        self.translationTarget = defaults.string(forKey: "translationTarget") ?? "auto"
         self.launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 
@@ -192,6 +197,7 @@ final class Preferences: ObservableObject {
         defaults.set(autoSaveToFolder, forKey: "autoSaveToFolder")
         defaults.set(showMenuBarIcon, forKey: "showMenuBarIcon")
         defaults.set(censorSensitiveCaptures, forKey: "censorSensitiveCaptures")
+        defaults.set(translationTarget, forKey: "translationTarget")
         defaults.set(launchAtLogin, forKey: "launchAtLogin")
     }
 

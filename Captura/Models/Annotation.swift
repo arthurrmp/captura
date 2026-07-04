@@ -815,43 +815,56 @@ final class TranslationPatchAnnotation: Annotation {
     var isSelected = false
     var text: String
     var backgroundColor: NSColor
+    /// The original text's point size and estimated weight: the translation
+    /// mimics them instead of ballooning to fill the box.
+    var preferredPointSize: CGFloat
+    var weight: NSFont.Weight
 
-    init(bounds: CGRect, text: String, textColor: NSColor, backgroundColor: NSColor) {
+    init(bounds: CGRect, text: String, textColor: NSColor, backgroundColor: NSColor,
+         preferredPointSize: CGFloat = 14, weight: NSFont.Weight = .regular) {
         self.bounds = bounds
         self.text = text
         self.color = textColor
         self.backgroundColor = backgroundColor
+        self.preferredPointSize = preferredPointSize
+        self.weight = weight
     }
 
     func duplicated() -> Annotation {
-        TranslationPatchAnnotation(bounds: bounds, text: text, textColor: color, backgroundColor: backgroundColor)
+        TranslationPatchAnnotation(
+            bounds: bounds, text: text, textColor: color, backgroundColor: backgroundColor,
+            preferredPointSize: preferredPointSize, weight: weight
+        )
     }
 
-    /// Largest font that fits the box when word-wrapped.
+    /// The original size when it fits; shrinks only on overflow.
     private func fittedAttributes() -> [NSAttributedString.Key: Any] {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byWordWrapping
         func attributes(_ size: CGFloat) -> [NSAttributedString.Key: Any] {
             [
-                .font: NSFont.systemFont(ofSize: size, weight: .regular),
+                .font: NSFont.systemFont(ofSize: size, weight: weight),
                 .foregroundColor: color,
                 .paragraphStyle: paragraph,
             ]
         }
-        var low: CGFloat = 6
-        var high: CGFloat = max(10, bounds.height)
-        while high - low > 0.5 {
-            let mid = (low + high) / 2
+        func fits(_ size: CGFloat) -> Bool {
             let measured = (text as NSString).boundingRect(
                 with: NSSize(width: bounds.width, height: .greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin],
-                attributes: attributes(mid)
+                attributes: attributes(size)
             )
-            if measured.height <= bounds.height && measured.width <= bounds.width + 1 {
-                low = mid
-            } else {
-                high = mid
-            }
+            return measured.height <= bounds.height + 2 && measured.width <= bounds.width + 1
+        }
+
+        if fits(preferredPointSize) {
+            return attributes(preferredPointSize)
+        }
+        var low: CGFloat = 6
+        var high = preferredPointSize
+        while high - low > 0.5 {
+            let mid = (low + high) / 2
+            if fits(mid) { low = mid } else { high = mid }
         }
         return attributes(low)
     }

@@ -36,6 +36,19 @@ private struct GeneralTab: View {
                 Toggle("Rounded area capture corners", isOn: $appState.preferences.roundedAreaCorners)
                 Toggle("Copy to clipboard after capture", isOn: $appState.preferences.copyToClipboardAfterCapture)
                 Toggle("Auto-save captures to folder", isOn: $appState.preferences.autoSaveToFolder)
+                Picker("Translate to", selection: $appState.preferences.translationTarget) {
+                    Text("System language").tag("auto")
+                    Divider()
+                    Text("English").tag("en")
+                    Text("Portugu\u{00EA}s (Brasil)").tag("pt-BR")
+                    Text("Espa\u{00F1}ol").tag("es")
+                    Text("Fran\u{00E7}ais").tag("fr")
+                    Text("Deutsch").tag("de")
+                    Text("Italiano").tag("it")
+                    Text("\u{65E5}\u{672C}\u{8A9E}").tag("ja")
+                    Text("\u{D55C}\u{AD6D}\u{C5B4}").tag("ko")
+                    Text("\u{4E2D}\u{6587}").tag("zh-Hans")
+                }
                 Toggle(isOn: $appState.preferences.censorSensitiveCaptures) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Blur sensitive captures in Recents \u{1F648}")
