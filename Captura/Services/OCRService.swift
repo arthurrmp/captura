@@ -13,7 +13,15 @@ final class OCRService {
             return []
         }
 
-        return await withCheckedContinuation { continuation in
+        // Vision performs the request synchronously on the calling thread;
+        // keep that work off the main actor.
+        return await Task.detached(priority: .userInitiated) {
+            await Self.recognize(cgImage: cgImage)
+        }.value
+    }
+
+    private static func recognize(cgImage: CGImage) async -> [RecognizedTextBlock] {
+        await withCheckedContinuation { continuation in
             let request = VNRecognizeTextRequest { request, _ in
                 guard let observations = request.results as? [VNRecognizedTextObservation] else {
                     continuation.resume(returning: [])
@@ -38,7 +46,12 @@ final class OCRService {
             request.usesLanguageCorrection = true
 
             let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-            try? handler.perform([request])
+            do {
+                try handler.perform([request])
+            } catch {
+                // The completion handler is not called when perform throws.
+                continuation.resume(returning: [])
+            }
         }
     }
 

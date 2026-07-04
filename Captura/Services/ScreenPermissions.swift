@@ -1,12 +1,51 @@
+import AppKit
 import ScreenCaptureKit
 
 enum ScreenPermissions {
-    static func ensureAccess() async -> Bool {
+    /// Non-prompting TCC check, safe to poll.
+    static var hasAccess: Bool {
+        CGPreflightScreenCaptureAccess()
+    }
+
+    /// Shows the system permission dialog (at most once per launch, repeated
+    /// requests just re-present the dialog and read as a bug).
+    private static var requested = false
+    static func request() {
+        guard !requested else { return }
+        requested = true
+        CGRequestScreenCaptureAccess()
+    }
+
+    /// True when ScreenCaptureKit actually works. A fresh grant only applies
+    /// after the app relaunches, so this can be false while `hasAccess` is
+    /// true, that's the "relaunch needed" state.
+    static func verifyWorks() async -> Bool {
+        guard hasAccess else { return false }
         do {
             _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             return true
         } catch {
             return false
+        }
+    }
+
+    /// Jumps straight to the Screen Recording pane in System Settings.
+    static func openSystemSettings() {
+        let pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+        if let url = URL(string: pane) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// Relaunches the app (needed for a Screen Recording grant to apply).
+    @MainActor
+    static func relaunch() {
+        let url = Bundle.main.bundleURL
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, _ in }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            NSApp.terminate(nil)
         }
     }
 }

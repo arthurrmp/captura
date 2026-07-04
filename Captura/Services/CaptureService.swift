@@ -1,45 +1,80 @@
 import AppKit
 import ScreenCaptureKit
 
+/// A user-selected screen region in both coordinate spaces the app needs.
+struct SelectedRegion: Codable, Equatable {
+    /// Display-local rect, top-left origin, what SCK's sourceRect wants.
+    var rect: CGRect
+    var displayID: CGDirectDisplayID
+    /// Global Cocoa rect (bottom-left origin), for placing overlay windows.
+    var cocoaRect: CGRect
+}
+
 @MainActor
 final class CaptureService {
     private var selectionOverlay: SelectionOverlayWindow?
     private var windowPicker: WindowPickerOverlay?
 
-    func startAreaSelection(roundedCorners: Bool, completion: @escaping (NSImage?) -> Void) {
-        selectionOverlay = SelectionOverlayWindow { [weak self] rect, screenID in
-            self?.selectionOverlay?.close(afterFlash: rect != nil)
+    /// The most recent area selection, kept for "repeat last capture".
+    var lastRegion: SelectedRegion? {
+        didSet {
+            guard let lastRegion, let data = try? JSONEncoder().encode(lastRegion) else { return }
+            UserDefaults.standard.set(data, forKey: "lastCaptureRegion")
+        }
+    }
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: "lastCaptureRegion"),
+           let region = try? JSONDecoder().decode(SelectedRegion.self, from: data) {
+            lastRegion = region
+        }
+    }
+
+    /// Runs the crosshair area-selection UI without capturing anything.
+    /// `afterFlash` plays the capture flash before dismissing (set false when
+    /// the selection leads to another UI, like scrolling capture).
+    func selectRegion(afterFlash: Bool = true, completion: @escaping (SelectedRegion?) -> Void) {
+        selectionOverlay = SelectionOverlayWindow { [weak self] region in
+            self?.selectionOverlay?.close(afterFlash: afterFlash && region != nil)
             self?.selectionOverlay = nil
-
-            guard let rect else {
-                completion(nil)
-                return
-            }
-
-            Task {
-                let image = await self?.captureArea(rect: rect, screenID: screenID, roundedCorners: roundedCorners)
-                await MainActor.run { completion(image) }
-            }
+            completion(region)
         }
         selectionOverlay?.beginSelection()
     }
 
-    func startWindowCapture(shadow: Bool, completion: @escaping (NSImage?) -> Void) {
+    /// Re-captures the last selected area instantly (no selection UI).
+    func repeatLastCapture(roundedCorners: Bool, completion: @escaping (NSImage?) -> Void) {
+        guard let region = lastRegion else {
+            completion(nil)
+            return
+        }
+        Task {
+            let image = await captureRegion(region, roundedCorners: roundedCorners)
+            await MainActor.run { completion(image) }
+        }
+    }
+
+    /// Runs the window-picker UI without capturing anything.
+    func selectWindow(completion: @escaping (CGWindowID?) -> Void) {
         windowPicker = WindowPickerOverlay { [weak self] windowID in
             self?.windowPicker?.close()
             self?.windowPicker = nil
+            completion(windowID)
+        }
+        windowPicker?.beginSelection()
+    }
 
-            guard let windowID else {
+    func startWindowCapture(shadow: Bool, completion: @escaping (NSImage?) -> Void) {
+        selectWindow { [weak self] windowID in
+            guard let self, let windowID else {
                 completion(nil)
                 return
             }
-
             Task {
-                let image = await self?.captureWindow(windowID: windowID, shadow: shadow)
+                let image = await self.captureWindowImage(windowID: windowID, shadow: shadow)
                 await MainActor.run { completion(image) }
             }
         }
-        windowPicker?.beginSelection()
     }
 
     func captureFullscreen(completion: @escaping (NSImage?) -> Void) {
@@ -49,10 +84,10 @@ final class CaptureService {
         }
     }
 
-    private func captureArea(rect: CGRect, screenID: CGDirectDisplayID, roundedCorners: Bool) async -> NSImage? {
+    func captureRegion(_ region: SelectedRegion, roundedCorners: Bool) async -> NSImage? {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            guard let display = content.displays.first(where: { $0.displayID == screenID }) ?? content.displays.first else {
+            guard let display = content.displays.first(where: { $0.displayID == region.displayID }) ?? content.displays.first else {
                 return nil
             }
 
@@ -61,6 +96,7 @@ final class CaptureService {
                 excludingApplications: Self.ownApplications(in: content),
                 exceptingWindows: []
             )
+            let rect = region.rect
             let scale = CGFloat(filter.pointPixelScale)
             let config = Self.screenshotConfiguration()
             config.sourceRect = rect
@@ -76,7 +112,7 @@ final class CaptureService {
         }
     }
 
-    private func captureWindow(windowID: CGWindowID, shadow: Bool) async -> NSImage? {
+    func captureWindowImage(windowID: CGWindowID, shadow: Bool) async -> NSImage? {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
             guard let window = content.windows.first(where: { $0.windowID == windowID }) else {
@@ -115,7 +151,11 @@ final class CaptureService {
                 return nil
             }
 
-            let filter = SCContentFilter(display: display, excludingWindows: [])
+            let filter = SCContentFilter(
+                display: display,
+                excludingApplications: Self.ownApplications(in: content),
+                exceptingWindows: []
+            )
             let scale = CGFloat(filter.pointPixelScale)
             let config = Self.screenshotConfiguration()
             config.width = Int(CGFloat(display.width) * scale)
@@ -131,7 +171,7 @@ final class CaptureService {
 
     // MARK: - Helpers
 
-    private static func screenshotConfiguration() -> SCStreamConfiguration {
+    static func screenshotConfiguration() -> SCStreamConfiguration {
         let config = SCStreamConfiguration()
         config.capturesAudio = false
         config.showsCursor = false
@@ -139,9 +179,9 @@ final class CaptureService {
         return config
     }
 
-    /// Captura's own windows (selection overlays, the menu bar panel) should
-    /// never appear in a capture.
-    private static func ownApplications(in content: SCShareableContent) -> [SCRunningApplication] {
+    /// Captura's own windows (selection overlays, HUDs, the menu bar panel)
+    /// should never appear in a capture.
+    static func ownApplications(in content: SCShareableContent) -> [SCRunningApplication] {
         guard let bundleID = Bundle.main.bundleIdentifier else { return [] }
         return content.applications.filter { $0.bundleIdentifier == bundleID }
     }

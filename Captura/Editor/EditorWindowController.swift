@@ -91,8 +91,12 @@ final class EditorWindowController: NSWindowController {
         canvasView.onSelectionChanged = { [weak self] in
             self?.syncStateFromSelection()
         }
-        canvasView.onRequestSelectMode = { [weak self] in
-            self?.state.tool = .select
+        canvasView.onAdjustStrokeWidth = { [weak self] delta in
+            guard let self else { return }
+            let newWidth = min(12, max(1, state.strokeWidth + delta))
+            guard newWidth != state.strokeWidth else { return }
+            state.strokeWidth = newWidth
+            state.showToast(icon: "lineweight", "Stroke \(Int(newWidth)) pt")
         }
         canvasView.onTextSelected = { [weak self] text in
             guard let self else { return }
@@ -212,13 +216,17 @@ final class EditorWindowController: NSWindowController {
             switch key {
             case "z":
                 mods.contains(.shift) ? canvasView.performRedo() : canvasView.performUndo()
+            case "a":
+                canvasView.selectAll()
             case "c":
                 copyToClipboard()
             case "s":
                 saveToFile()
             case "r":
                 performOCR()
-            case "w":
+            case "w", "q":
+                // ⌘Q here almost always means "close the editor", not "kill
+                // Captura's hotkeys", quitting stays available in the panel.
                 window?.close()
             case "=", "+":
                 canvasView.zoomIn()
@@ -238,7 +246,17 @@ final class EditorWindowController: NSWindowController {
         case 51, 117: // Delete, Forward Delete
             canvasView.deleteSelected()
             return true
-        case 36, 76: // Return, Enter — apply pending crop
+        case 123, 124, 125, 126: // Arrow keys nudge the selection
+            guard canvasView.hasSelection else { return false }
+            let step: CGFloat = mods.contains(.shift) ? 10 : 1
+            switch event.keyCode {
+            case 123: canvasView.nudgeSelection(dx: -step, dy: 0)
+            case 124: canvasView.nudgeSelection(dx: step, dy: 0)
+            case 125: canvasView.nudgeSelection(dx: 0, dy: -step) // down (unflipped canvas)
+            default: canvasView.nudgeSelection(dx: 0, dy: step)
+            }
+            return true
+        case 36, 76: // Return, Enter, apply pending crop
             if case .crop = canvasView.mode, canvasView.hasCropSelection {
                 applyCrop()
                 return true
@@ -262,9 +280,6 @@ final class EditorWindowController: NSWindowController {
         }
 
         switch key {
-        case "v":
-            state.tool = .select
-            return true
         case "c":
             state.tool = .crop
             return true
@@ -280,16 +295,54 @@ final class EditorWindowController: NSWindowController {
         }
     }
 
+    /// Dev hook (--preview-overhang): seeds annotations that overhang the
+    /// image so canvas growth can be verified in snapshots.
+    func addPreviewOverhangAnnotations() {
+        let size = canvasView.image.size
+        canvasView.addAnnotation(ArrowAnnotation(
+            start: CGPoint(x: size.width - 300, y: 200),
+            end: CGPoint(x: size.width + 120, y: -90),
+            color: .systemRed, strokeWidth: 4
+        ))
+        let rect = RectangleAnnotation(
+            bounds: CGRect(x: -140, y: size.height - 200, width: 260, height: 120),
+            color: .systemYellow, strokeWidth: 3
+        )
+        rect.isSelected = true
+        canvasView.addAnnotation(rect)
+        // Fully-visible thick arrow: the tip is where shaft-overshoot bugs show.
+        canvasView.addAnnotation(ArrowAnnotation(
+            start: CGPoint(x: 380, y: 420),
+            end: CGPoint(x: 700, y: 300),
+            color: .white, strokeWidth: 10, headLength: 30
+        ))
+        // Tiny arrow: the head must scale down instead of floating tailless.
+        canvasView.addAnnotation(ArrowAnnotation(
+            start: CGPoint(x: 820, y: 420),
+            end: CGPoint(x: 840, y: 405),
+            color: .white, strokeWidth: 4, headLength: 18
+        ))
+        // Number balloon with its always-on pointer.
+        let badge = NumberAnnotation(
+            target: CGPoint(x: 1050, y: 380),
+            badgeCenter: CGPoint(x: 950, y: 450),
+            number: 1,
+            color: .systemRed
+        )
+        canvasView.addAnnotation(badge)
+        canvasView.needsDisplay = true
+    }
+
     func pinToScreen() {
         PinnedCapture.pin(finalImage(), near: window)
         Haptics.tap()
-        state.showToast(icon: "pin.fill", "Pinned — drag to move, double-click to dismiss")
+        state.showToast(icon: "pin.fill", "Pinned. Drag to move, double-click to dismiss")
     }
 
     private func applyCrop() {
         guard canvasView.applyCrop() else { return }
         Haptics.tap()
-        state.tool = .select
+        state.tool = .annotate(.arrow)
         let size = canvasView.image.size
         state.showToast(icon: "crop", "Cropped to \(Int(size.width)) × \(Int(size.height))")
     }
@@ -319,13 +372,16 @@ final class EditorWindowController: NSWindowController {
         )
     }
 
+    /// User-invoked copy confirms via the global HUD and dismisses the editor
+    /// (copy is the "I'm done" action). The silent variant runs on open.
     func copyToClipboard(showToast: Bool = true) {
         let image = finalImage()
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.writeObjects([image])
         if showToast {
-            state.showToast(icon: "doc.on.doc.fill", "Copied to Clipboard")
+            HUD.show(icon: "doc.on.doc.fill", "Copied to Clipboard")
+            window?.close()
         }
     }
 
@@ -486,6 +542,7 @@ private struct PinnedCaptureView: View {
                 withAnimation(.easeOut(duration: 0.15)) { isHovered = hovering }
             }
             .onTapGesture(count: 2, perform: onClose)
+            .pointerStyle(.grabIdle)
             .help("Drag to move · Double-click to dismiss")
     }
 }

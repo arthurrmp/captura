@@ -8,9 +8,9 @@ final class KeyableOverlayWindow: NSWindow {
 final class SelectionOverlayWindow {
     private var windows: [NSWindow] = []
     private var overlayViews: [SelectionOverlayView] = []
-    private let completion: (CGRect?, CGDirectDisplayID) -> Void
+    private let completion: (SelectedRegion?) -> Void
 
-    init(completion: @escaping (CGRect?, CGDirectDisplayID) -> Void) {
+    init(completion: @escaping (SelectedRegion?) -> Void) {
         self.completion = completion
     }
 
@@ -33,19 +33,19 @@ final class SelectionOverlayWindow {
             let overlayView = SelectionOverlayView(frame: screen.frame)
             overlayView.onSelection = { [weak self] rect in
                 guard let self else { return }
-                let displayID = screen.displayID
-                // Convert from screen coordinates to display coordinates
-                let flippedY = screen.frame.maxY - rect.maxY
+                // `rect` is local to this screen's overlay (bottom-left origin);
+                // SCK wants display-local coordinates with a top-left origin.
                 let captureRect = CGRect(
-                    x: rect.origin.x - screen.frame.origin.x,
-                    y: flippedY - screen.frame.origin.y,
+                    x: rect.origin.x,
+                    y: screen.frame.height - rect.maxY,
                     width: rect.width,
                     height: rect.height
                 )
-                self.completion(captureRect, displayID)
+                let cocoaRect = rect.offsetBy(dx: screen.frame.origin.x, dy: screen.frame.origin.y)
+                self.completion(SelectedRegion(rect: captureRect, displayID: screen.displayID, cocoaRect: cocoaRect))
             }
             overlayView.onCancel = { [weak self] in
-                self?.completion(nil, 0)
+                self?.completion(nil)
             }
 
             window.contentView = overlayView

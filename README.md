@@ -5,7 +5,7 @@
 <h1 align="center">Captura</h1>
 
 <p align="center">
-  A fast, native screenshot tool for macOS — capture, annotate, and share without leaving the keyboard.
+  A fast, native screenshot tool for macOS, capture, annotate, and share without leaving the keyboard.
 </p>
 
 <p align="center">
@@ -21,21 +21,31 @@
 ## Features
 
 ### Capture
-- **Area capture** with crosshair, live dimensions, edge guides, and a refined capture flash — hold <kbd>⌥</kbd> to expand from center, <kbd>⇧</kbd> for a square
+- **Area capture** with crosshair, live dimensions, edge guides, and a refined capture flash, hold <kbd>⌥</kbd> to expand from center, <kbd>⇧</kbd> for a square
 - **Window capture** with optional drop-shadow backdrop, works across displays
 - **Fullscreen capture** of the display under the cursor
-- **Color picker** with a magnifying loupe — copies the hex value, multi-display aware
+- **Scrolling capture**, select a region, scroll through the content, and Captura stitches it into one tall image. Detects sticky headers/footers so they appear exactly once
+- **Repeat last area**, instantly re-capture the previous selection, no UI
+- **Capture Text (OCR)**, select any area and its text lands straight on the clipboard
+- **Self-timer** (3s / 10s) with a click-to-cancel countdown, timing starts *after* you pick the area or window, so menus and hover states can be staged
+- **Color picker** with a magnifying loupe, copies the hex value with a confirmation HUD, multi-display aware
 - Captures render at the display's native pixel scale and never include Captura's own windows
+
+### After the capture
+- **History**, every capture is kept (last 30) and browsable from the menu bar panel: click to re-edit, drag out to export, right-click for Finder
+- **Auto-save**, optionally write every capture to your save folder as it happens
+- Copy-to-clipboard on capture (on by default)
 
 ### Editor
 A full-bleed canvas under floating Liquid Glass palettes:
 
-- **Annotations**: arrow, line, rectangle, ellipse, text, blur, highlight, and numbered badges — all with soft drop shadows
+- **Annotations**: arrow, line, rectangle, ellipse, text, blur, highlight, and numbered badges, all with soft drop shadows
 - **Everything stays editable**: handles are always visible; click any annotation with any tool to edit it
 - **Curved arrows**: drag an arrow's midpoint to bend it (the head follows the tangent); drag it back to snap straight. Adjustable arrowhead size
-- **Crop** with rule-of-thirds grid — <kbd>⏎</kbd> applies, fully undoable
+- **Expandable canvas**: drag annotations past the image edges and the capture grows to fit them, filled with the screenshot's own dominant border color, so the growth looks like the page simply continues
+- **Crop** with rule-of-thirds grid, <kbd>⏎</kbd> applies, fully undoable
 - **Live Text (OCR)**: <kbd>⌘R</kbd> highlights recognized text in place; drag across exactly what you want copied
-- **Export backgrounds**: wrap the capture in a flat color or gradient with padding, rounded corners, and a soft shadow — ready for posting
+- **Export backgrounds**: wrap the capture in a flat color or gradient with padding, rounded corners, and a soft shadow, ready for posting
 - **Pin to screen**: float any capture as an always-on-top window across Spaces
 - **Drag-out chip**: drag the thumbnail straight into Finder, Slack, or Mail as a PNG
 - Full undo/redo across annotations, edits, and crops; toast feedback; haptic ticks on tool changes
@@ -54,6 +64,9 @@ A full-bleed canvas under floating Liquid Glass palettes:
 | <kbd>⇧⌘1</kbd> | Area capture |
 | <kbd>⇧⌘2</kbd> | Window capture |
 | <kbd>⇧⌘3</kbd> | Fullscreen |
+| <kbd>⌥⇧⌘S</kbd> | Scrolling capture |
+| <kbd>⌥⇧⌘R</kbd> | Repeat last area |
+| <kbd>⌥⇧⌘O</kbd> | Capture text (OCR) |
 | <kbd>⌥⇧⌘C</kbd> | Color picker |
 
 All rebindable in Preferences.
@@ -62,19 +75,21 @@ All rebindable in Preferences.
 
 | Shortcut | Action |
 |---|---|
-| <kbd>V</kbd> | Select tool |
 | <kbd>A</kbd> <kbd>L</kbd> <kbd>R</kbd> <kbd>O</kbd> <kbd>T</kbd> <kbd>B</kbd> <kbd>H</kbd> <kbd>N</kbd> | Arrow · Line · Rectangle · Ellipse · Text · Blur · Highlight · Number |
+| <kbd>⇧</kbd> while drawing | 45° lock for arrows/lines, squares/circles for shapes, axis-locked moves |
 | <kbd>C</kbd> | Crop (<kbd>⏎</kbd> applies) |
 | <kbd>P</kbd> | Pin to screen |
 | <kbd>⌘R</kbd> | Live Text selection |
 | <kbd>⌘C</kbd> / <kbd>⌘S</kbd> | Copy / Save |
 | <kbd>⌘Z</kbd> / <kbd>⇧⌘Z</kbd> | Undo / Redo |
+| <kbd>⌘A</kbd> | Select all annotations |
+| <kbd>←↑↓→</kbd> | Nudge selection (<kbd>⇧</kbd> for 10 pt) |
 | <kbd>⌘+</kbd> / <kbd>⌘−</kbd> / <kbd>⌘0</kbd> | Zoom in / out / 100% |
 | <kbd>Esc</kbd> | Deselect → cancel crop/OCR → close |
 
 ## Building
 
-Requires **Xcode 26** and **macOS 26 (Tahoe)** — the UI uses the Liquid Glass APIs (`glassEffect`, `GlassEffectContainer`).
+Requires **Xcode 26** and **macOS 26 (Tahoe)**, the UI uses the Liquid Glass APIs (`glassEffect`, `GlassEffectContainer`).
 
 ```sh
 git clone https://github.com/arthurrmp/captura.git
@@ -82,13 +97,16 @@ cd captura
 xcodebuild -scheme Captura -configuration Release build
 ```
 
-Or open `Captura.xcodeproj` and hit Run. Launch with `--preview-editor` to open the editor with a sample image (handy for UI work).
+Or open `Captura.xcodeproj` and hit Run. Without Xcode, `scripts/build.sh` builds a full `Captura.app` using just the Command Line Tools (signs with the "Captura Dev Signing" identity when present so TCC permissions survive rebuilds).
 
-> Captura needs the **Screen Recording** permission (System Settings → Privacy & Security) — the onboarding flow walks you through it.
+Dev hooks: launch with `--preview-editor`, `--preview-selection`, `--preview-scroll`, `--preview-prefs`, `--preview-onboarding`, or `--preview-hud` to open a UI surface directly; add `--snapshot-dir <path>` to render every window to PNG and quit (no Screen Recording permission needed). `--test-stitch` runs the scroll-stitcher's synthetic image tests.
+
+> Captura needs the **Screen Recording** permission (System Settings → Privacy & Security), the onboarding flow walks you through it.
 
 ## Tech notes
 
 - Captures via **ScreenCaptureKit** (`SCScreenshotManager`), window capture uses desktop-independent filters
+- Scrolling capture stitches frames by matching per-row grayscale signatures (exact-offset search with anti-aliasing-safe candidate confirmation), detects fixed chrome, and reconstructs pixel-exactly
 - OCR via **Vision** (`VNRecognizeTextRequest`)
 - Editor canvas is AppKit (`NSScrollView` + custom centering clip view) hosted under SwiftUI chrome; state flows through a shared `ObservableObject`
-- Keyboard shortcuts are dispatched by a local `NSEvent` monitor — the app has no main menu
+- Keyboard shortcuts are dispatched by a local `NSEvent` monitor, the app has no main menu

@@ -17,8 +17,6 @@ final class EditorCanvasView: NSView {
     var onAnnotationsChanged: (() -> Void)?
     var onImageChanged: ((NSImage) -> Void)?
     var onSelectionChanged: (() -> Void)?
-    /// Asks the owner to switch the UI to the Select tool (click-through selection).
-    var onRequestSelectMode: (() -> Void)?
     /// Fired when the user selects recognized text (already joined with newlines).
     var onTextSelected: ((String) -> Void)?
 
@@ -45,7 +43,7 @@ final class EditorCanvasView: NSView {
                 cropRect = nil
             }
             needsDisplay = true
-            window?.invalidateCursorRects(for: self)
+            refreshCursor()
         }
     }
 
@@ -59,6 +57,8 @@ final class EditorCanvasView: NSView {
     private var activeHandle: ResizeHandle?
     private var dragOffset: CGSize = .zero
     private var tempAnnotation: Annotation?
+    /// Number badge being placed; dragging pulls out its leader-line tail.
+    private var pendingNumber: NumberAnnotation?
     private var pendingGeometryRestore: (() -> Void)?
     private var didDragSelection = false
 
@@ -69,9 +69,91 @@ final class EditorCanvasView: NSView {
     // Blur
     private let ciContext = CIContext()
 
+    /// Working margin around the image: annotations may overhang the capture
+    /// (the export grows to include them) but can never escape the canvas.
+    static let contentMargin: CGFloat = 200
+
     init(image: NSImage) {
         self.image = image
-        super.init(frame: NSRect(origin: .zero, size: image.size))
+        let margin = Self.contentMargin
+        super.init(frame: NSRect(
+            x: 0, y: 0,
+            width: image.size.width + margin * 2,
+            height: image.size.height + margin * 2
+        ))
+        // Shift coordinates so (0,0) stays the image's bottom-left corner -
+        // all annotation math remains in image space.
+        setBoundsOrigin(NSPoint(x: -margin, y: -margin))
+    }
+
+    /// The image's rect in canvas coordinates.
+    var imageRect: CGRect {
+        CGRect(origin: .zero, size: image.size)
+    }
+
+    /// Fill for canvas area exposed by overhanging annotations, the
+    /// dominant color of the image's border, so the growth looks like the
+    /// screenshot simply continues (a white page grows white).
+    private lazy var edgeFillColor: NSColor = Self.dominantEdgeColor(of: image)
+
+    /// The rect the export will cover: the image plus any overhanging
+    /// annotations (with padding for strokes, arrowheads, and shadows).
+    func expandedContentRect(includeTemp: Bool = false) -> CGRect {
+        var contentRect = imageRect
+        var all = annotations
+        if includeTemp, let temp = tempAnnotation {
+            all.append(temp)
+        }
+        for annotation in all {
+            var pad = max(12, annotation.strokeWidth * 2)
+            if let arrow = annotation as? ArrowAnnotation {
+                pad = max(pad, arrow.headLength)
+            }
+            contentRect = contentRect.union(annotation.bounds.insetBy(dx: -pad, dy: -pad))
+        }
+        return contentRect.intersection(bounds).integral
+    }
+
+    /// Dominant border color: histogram of a quantized 1-ring of edge pixels
+    /// from a downscaled copy; the mode wins, refined by averaging its bucket.
+    static func dominantEdgeColor(of image: NSImage) -> NSColor {
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return .white }
+        let side = 64
+        var buffer = [UInt8](repeating: 0, count: side * side * 4)
+        guard let ctx = CGContext(
+            data: &buffer, width: side, height: side,
+            bitsPerComponent: 8, bytesPerRow: side * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return .white }
+        ctx.interpolationQuality = .low
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+
+        var histogram: [UInt32: (count: Int, r: Int, g: Int, b: Int)] = [:]
+        func sample(_ x: Int, _ y: Int) {
+            let i = (y * side + x) * 4
+            let r = Int(buffer[i]), g = Int(buffer[i + 1]), b = Int(buffer[i + 2]), a = Int(buffer[i + 3])
+            guard a > 200 else { return }
+            // 4 bits per channel buckets similar colors together.
+            let key = UInt32((r >> 4) << 8 | (g >> 4) << 4 | (b >> 4))
+            var entry = histogram[key] ?? (0, 0, 0, 0)
+            entry = (entry.count + 1, entry.r + r, entry.g + g, entry.b + b)
+            histogram[key] = entry
+        }
+        for x in 0..<side {
+            sample(x, 0); sample(x, side - 1)
+        }
+        for y in 1..<(side - 1) {
+            sample(0, y); sample(side - 1, y)
+        }
+
+        guard let best = histogram.values.max(by: { $0.count < $1.count }), best.count > 0 else { return .white }
+        return NSColor(
+            red: CGFloat(best.r) / CGFloat(best.count) / 255,
+            green: CGFloat(best.g) / CGFloat(best.count) / 255,
+            blue: CGFloat(best.b) / CGFloat(best.count) / 255,
+            alpha: 1
+        )
     }
 
     @available(*, unavailable)
@@ -80,23 +162,111 @@ final class EditorCanvasView: NSView {
     override var isFlipped: Bool { false }
     override var acceptsFirstResponder: Bool { true }
 
-    override func resetCursorRects() {
-        if isTextSelectionActive {
-            addCursorRect(bounds, cursor: .iBeam)
-            return
+    // MARK: - Cursor
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas {
+            removeTrackingArea(area)
         }
+        addTrackingArea(NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInActiveApp, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        ))
+    }
+
+    /// The cursor that makes sense for whatever is under the pointer.
+    private func cursor(at point: CGPoint) -> NSCursor {
+        if isTextSelectionActive { return .iBeam }
+
+        if let field = textField, field.frame.insetBy(dx: -2, dy: -2).contains(point) {
+            return .iBeam
+        }
+
+        if case .crop = mode { return .crosshair }
+
+        // Grabbable geometry wins in every mode (click-through editing):
+        // handles show directional resize, bodies show a hand.
+        for annotation in annotations.reversed() {
+            if let handle = annotation.handleAtPoint(point) {
+                return handle.cursor
+            }
+        }
+        if annotations.last(where: { $0.hitTest(point) }) != nil {
+            return .openHand
+        }
+
         switch mode {
         case .select:
-            addCursorRect(bounds, cursor: .arrow)
-        case .tool, .crop:
-            addCursorRect(bounds, cursor: .crosshair)
+            return .arrow
+        case .tool(.text):
+            return .iBeam
+        case .tool:
+            return .crosshair
+        case .crop:
+            return .crosshair
         }
+    }
+
+    /// Re-evaluates the cursor for the current pointer position, used when
+    /// state changes without a mouse move (tool switch, drag end, OCR mode).
+    func refreshCursor() {
+        guard let window else { return }
+        let locationInWindow = window.mouseLocationOutsideOfEventStream
+        guard !pointerIsOverChrome(locationInWindow: locationInWindow) else { return }
+        let point = convert(locationInWindow, from: nil)
+        guard bounds.contains(point), visibleRect.contains(point) else { return }
+        cursor(at: point).set()
+    }
+
+    /// True when the pointer is over the floating chrome (palettes, action
+    /// bar) that overlays the canvas, the canvas must not manage the cursor
+    /// there, or it stomps the chrome's own cursor and hover treatment.
+    private func pointerIsOverChrome(locationInWindow: NSPoint) -> Bool {
+        guard let contentView = window?.contentView, let container = contentView.superview else { return false }
+        // hitTest expects the SUPERVIEW's coordinate space. The hosting
+        // content view is flipped, so converting into it first would mirror Y
+        // and probe the wrong edge of the window.
+        let hit = contentView.hitTest(container.convert(locationInWindow, from: nil))
+        guard let hit else { return false }
+        return hit !== self && !hit.isDescendant(of: self)
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        guard !pointerIsOverChrome(locationInWindow: event.locationInWindow) else {
+            NSCursor.arrow.set()
+            return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        cursor(at: point).set()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard !pointerIsOverChrome(locationInWindow: event.locationInWindow) else {
+            NSCursor.arrow.set()
+            return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        cursor(at: point).set()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        NSCursor.arrow.set()
     }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
 
-        image.draw(in: bounds)
+        // Live preview of the grown canvas: overhanging annotations extend
+        // the image with its own border color, Shottr-style.
+        let content = expandedContentRect(includeTemp: true)
+        if content != imageRect {
+            ctx.setFillColor(edgeFillColor.cgColor)
+            ctx.fill(content)
+        }
+        image.draw(in: imageRect)
         renderAnnotations(in: ctx)
 
         if let temp = tempAnnotation {
@@ -121,6 +291,25 @@ final class EditorCanvasView: NSView {
         if isTextSelectionActive {
             drawTextSelectionOverlay(in: ctx)
         }
+
+        if activeHandle == .strokeControl, let annotation = activeAnnotation {
+            drawStrokeWidthLabel(for: annotation)
+        }
+    }
+
+    private func drawStrokeWidthLabel(for annotation: Annotation) {
+        let text = "\(Int(annotation.strokeWidth)) pt"
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .medium),
+            .foregroundColor: NSColor.white,
+        ]
+        let size = (text as NSString).size(withAttributes: attrs)
+        let dot = annotation.strokeControlPoint
+        let labelRect = NSRect(x: dot.x + 12, y: dot.y - size.height / 2 - 3, width: size.width + 12, height: size.height + 6)
+        let bg = NSBezierPath(roundedRect: labelRect, xRadius: 5, yRadius: 5)
+        NSColor.black.withAlphaComponent(0.75).setFill()
+        bg.fill()
+        (text as NSString).draw(at: NSPoint(x: labelRect.origin.x + 6, y: labelRect.origin.y + 3), withAttributes: attrs)
     }
 
     private func drawCropOverlay(_ rect: CGRect, in ctx: CGContext) {
@@ -150,7 +339,7 @@ final class EditorCanvasView: NSView {
         ctx.restoreGState()
 
         // Size + hint label.
-        let text = "\(Int(rect.width)) × \(Int(rect.height))  —  ⏎ to crop"
+        let text = "\(Int(rect.width)) × \(Int(rect.height))  ·  ⏎ to crop"
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .medium),
             .foregroundColor: NSColor.white,
@@ -253,13 +442,19 @@ final class EditorCanvasView: NSView {
             return
         }
 
-        switch mode {
-        case .select:
-            handleSelectionMouseDrag(to: point)
-        case .tool:
-            handleToolMouseDrag(to: point)
-        case .crop:
-            handleCropMouseDrag(to: point)
+        // A grabbed annotation moves/resizes the same way from every tool.
+        let modifiers = event.modifierFlags
+        if activeAnnotation != nil {
+            handleSelectionMouseDrag(to: point, modifiers: modifiers)
+        } else {
+            switch mode {
+            case .select:
+                handleSelectionMouseDrag(to: point, modifiers: modifiers)
+            case .tool:
+                handleToolMouseDrag(to: point, modifiers: modifiers)
+            case .crop:
+                handleCropMouseDrag(to: point, modifiers: modifiers)
+            }
         }
 
         needsDisplay = true
@@ -277,6 +472,9 @@ final class EditorCanvasView: NSView {
         case .select:
             handleSelectionMouseUp()
         case .tool(let tool):
+            if activeAnnotation != nil {
+                handleSelectionMouseUp()
+            }
             handleToolMouseUp(tool: tool, at: point)
         case .crop:
             if let rect = cropRect, rect.width < 4 || rect.height < 4 {
@@ -287,6 +485,7 @@ final class EditorCanvasView: NSView {
         dragStart = nil
         activeHandle = nil
         needsDisplay = true
+        refreshCursor()
     }
 
     // MARK: - Selection Mode
@@ -317,6 +516,7 @@ final class EditorCanvasView: NSView {
                 activeAnnotation = annotation
                 dragStart = point
                 beginGeometryEdit(of: annotation)
+                handle.cursor.set()
                 needsDisplay = true
                 onSelectionChanged?()
                 return true
@@ -329,6 +529,7 @@ final class EditorCanvasView: NSView {
             activeAnnotation = hit
             dragStart = point
             beginGeometryEdit(of: hit)
+            NSCursor.closedHand.set()
             needsDisplay = true
             onSelectionChanged?()
             return true
@@ -341,17 +542,92 @@ final class EditorCanvasView: NSView {
         didDragSelection = false
     }
 
-    private func handleSelectionMouseDrag(to point: CGPoint) {
-        guard let annotation = activeAnnotation, let start = dragStart else { return }
+    /// Keeps drag targets on the canvas so annotations can never be pushed
+    /// fully outside it (where they'd become unclickable).
+    private func clamped(_ point: CGPoint) -> CGPoint {
+        CGPoint(
+            x: min(max(point.x, bounds.minX), bounds.maxX),
+            y: min(max(point.y, bounds.minY), bounds.maxY)
+        )
+    }
 
-        let delta = CGSize(width: point.x - start.x, height: point.y - start.y)
+    /// Restricts a move delta so `rect` stays inside the canvas. Axes where
+    /// the rect is larger than the canvas are left free (clamping would
+    /// invert and force movement).
+    private func clampedMoveDelta(_ delta: CGSize, for rect: CGRect) -> CGSize {
+        var dx = delta.width
+        var dy = delta.height
+        if rect.width <= bounds.width {
+            dx = min(max(dx, bounds.minX - rect.minX), bounds.maxX - rect.maxX)
+        }
+        if rect.height <= bounds.height {
+            dy = min(max(dy, bounds.minY - rect.minY), bounds.maxY - rect.maxY)
+        }
+        return CGSize(width: dx, height: dy)
+    }
+
+    private func handleSelectionMouseDrag(to point: CGPoint, modifiers: NSEvent.ModifierFlags = []) {
+        guard let annotation = activeAnnotation, let start = dragStart else { return }
+        let shift = modifiers.contains(.shift)
+
         if let handle = activeHandle {
+            // Handles follow the cursor, but never past the canvas edge.
+            let target = clamped(point)
+
+            // Shift on a line/arrow endpoint locks it to 45-degree steps
+            // around the opposite endpoint.
+            if shift, handle == .lineStart || handle == .lineEnd {
+                var anchor: CGPoint?
+                var current: CGPoint?
+                if let line = annotation as? LineAnnotation {
+                    anchor = handle == .lineStart ? line.endPoint : line.startPoint
+                    current = handle == .lineStart ? line.startPoint : line.endPoint
+                } else if let arrow = annotation as? ArrowAnnotation {
+                    anchor = handle == .lineStart ? arrow.endPoint : arrow.startPoint
+                    current = handle == .lineStart ? arrow.startPoint : arrow.endPoint
+                }
+                if let anchor, let current {
+                    let desired = Self.snapped45(from: anchor, to: target)
+                    annotation.applyResize(handle: handle, delta: CGSize(
+                        width: desired.x - current.x,
+                        height: desired.y - current.y
+                    ))
+                    dragStart = target
+                    didDragSelection = true
+                    return
+                }
+            }
+
+            let delta = CGSize(width: target.x - start.x, height: target.y - start.y)
             annotation.applyResize(handle: handle, delta: delta)
+            dragStart = target
         } else {
+            var raw = CGSize(width: point.x - start.x, height: point.y - start.y)
+            if shift {
+                // Axis-locked move.
+                if abs(raw.width) >= abs(raw.height) {
+                    raw.height = 0
+                } else {
+                    raw.width = 0
+                }
+            }
+            let delta = clampedMoveDelta(raw, for: annotation.bounds)
             annotation.move(by: delta)
+            // Advance the reference by what was actually applied, so the
+            // annotation unsticks exactly when the cursor comes back.
+            dragStart = CGPoint(x: start.x + delta.width, y: start.y + delta.height)
         }
         didDragSelection = true
-        dragStart = point
+    }
+
+    /// Locks `point` to the nearest 45-degree direction around `anchor`.
+    static func snapped45(from anchor: CGPoint, to point: CGPoint) -> CGPoint {
+        let dx = point.x - anchor.x
+        let dy = point.y - anchor.y
+        let step = CGFloat.pi / 4
+        let angle = round(atan2(dy, dx) / step) * step
+        let length = hypot(dx, dy)
+        return CGPoint(x: anchor.x + cos(angle) * length, y: anchor.y + sin(angle) * length)
     }
 
     private func handleSelectionMouseUp() {
@@ -359,11 +635,51 @@ final class EditorCanvasView: NSView {
             undoActions.append(.edit(revert: restore, reapply: annotation.captureGeometry()))
             redoActions.removeAll()
             onAnnotationsChanged?()
+            // Stroke-dot edits become the default for the next annotations.
+            if activeHandle == .strokeControl {
+                onSelectionChanged?()
+            }
         }
         pendingGeometryRestore = nil
         didDragSelection = false
         activeAnnotation = nil
         activeHandle = nil
+    }
+
+    /// Picks a badge spot near the target with room: inside the image and
+    /// clear of other number badges, preferring up-right.
+    private func numberBadgeCenter(for target: CGPoint) -> CGPoint {
+        let radius: CGFloat = 14
+        let offsets: [CGSize] = [
+            CGSize(width: 32, height: 32), CGSize(width: -32, height: 32),
+            CGSize(width: 32, height: -32), CGSize(width: -32, height: -32),
+            CGSize(width: 0, height: 44), CGSize(width: 44, height: 0),
+            CGSize(width: 0, height: -44), CGSize(width: -44, height: 0),
+        ]
+        let others = annotations.compactMap { ($0 as? NumberAnnotation)?.badgeRect }
+        let room = imageRect.insetBy(dx: radius + 2, dy: radius + 2)
+
+        func badgeRect(_ center: CGPoint) -> CGRect {
+            CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+        }
+
+        for offset in offsets {
+            let center = CGPoint(x: target.x + offset.width, y: target.y + offset.height)
+            guard room.contains(center) else { continue }
+            if !others.contains(where: { $0.insetBy(dx: -4, dy: -4).intersects(badgeRect(center)) }) {
+                return center
+            }
+        }
+        // No overlap-free spot: settle for any in-image spot.
+        for offset in offsets {
+            let center = CGPoint(x: target.x + offset.width, y: target.y + offset.height)
+            if room.contains(center) { return center }
+        }
+        // Target is at a corner: clamp the preferred spot into the image.
+        return CGPoint(
+            x: min(max(target.x + 32, room.minX), room.maxX),
+            y: min(max(target.y + 32, room.minY), room.maxY)
+        )
     }
 
     // MARK: - OCR text selection
@@ -389,7 +705,7 @@ final class EditorCanvasView: NSView {
         textSelectionRect = nil
         selectedTextIndices = []
         needsDisplay = true
-        window?.invalidateCursorRects(for: self)
+        refreshCursor()
     }
 
     func exitTextSelection() {
@@ -398,7 +714,7 @@ final class EditorCanvasView: NSView {
         textSelectionRect = nil
         selectedTextIndices = []
         needsDisplay = true
-        window?.invalidateCursorRects(for: self)
+        refreshCursor()
     }
 
     private func finishTextSelection(at point: CGPoint) {
@@ -458,15 +774,26 @@ final class EditorCanvasView: NSView {
 
     // MARK: - Crop
 
-    private func handleCropMouseDrag(to point: CGPoint) {
+    private func handleCropMouseDrag(to rawPoint: CGPoint, modifiers: NSEvent.ModifierFlags = []) {
         guard let start = dragStart else { return }
+        var point = rawPoint
+        if modifiers.contains(.shift) {
+            let w = point.x - start.x
+            let h = point.y - start.y
+            let side = max(abs(w), abs(h))
+            point = CGPoint(
+                x: start.x + (w < 0 ? -side : side),
+                y: start.y + (h < 0 ? -side : side)
+            )
+        }
         let rect = CGRect(
             x: min(start.x, point.x),
             y: min(start.y, point.y),
             width: abs(point.x - start.x),
             height: abs(point.y - start.y)
         )
-        cropRect = rect.intersection(bounds)
+        // Cropping only makes sense within the image itself.
+        cropRect = rect.intersection(imageRect)
     }
 
     var hasCropSelection: Bool {
@@ -482,7 +809,7 @@ final class EditorCanvasView: NSView {
     /// Returns true when a crop was applied.
     @discardableResult
     func applyCrop() -> Bool {
-        guard let rect = cropRect?.intersection(bounds).integral,
+        guard let rect = cropRect?.intersection(imageRect).integral,
               rect.width >= 4, rect.height >= 4,
               let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
         else { return false }
@@ -515,7 +842,13 @@ final class EditorCanvasView: NSView {
 
     private func replaceImage(with newImage: NSImage) {
         image = newImage
-        setFrameSize(newImage.size)
+        edgeFillColor = Self.dominantEdgeColor(of: newImage)
+        let margin = Self.contentMargin
+        setFrameSize(NSSize(
+            width: newImage.size.width + margin * 2,
+            height: newImage.size.height + margin * 2
+        ))
+        setBoundsOrigin(NSPoint(x: -margin, y: -margin))
         needsDisplay = true
         onImageChanged?(newImage)
     }
@@ -525,10 +858,9 @@ final class EditorCanvasView: NSView {
     private func handleToolMouseDown(tool: AnnotationTool, at point: CGPoint) {
         // Click-through: clicking an existing annotation (or one of its
         // always-visible handles) edits it instead of drawing a new one on
-        // top. Drawing over an annotation still works by starting the drag
-        // from empty space.
+        // top, without leaving the current tool. Drawing over an annotation
+        // still works by starting the drag from empty space.
         if grabAnnotation(at: point) {
-            onRequestSelectMode?()
             return
         }
 
@@ -538,17 +870,41 @@ final class EditorCanvasView: NSView {
         case .text:
             beginTextEditing(at: point)
         case .number:
-            let annotation = NumberAnnotation(center: point, number: numberCounter, color: currentColor)
+            let annotation = NumberAnnotation(
+                target: point,
+                badgeCenter: numberBadgeCenter(for: point),
+                number: numberCounter,
+                color: currentColor
+            )
             numberCounter += 1
             addAnnotation(annotation)
+            pendingNumber = annotation
             needsDisplay = true
         default:
             break
         }
     }
 
-    private func handleToolMouseDrag(to point: CGPoint) {
+    private func handleToolMouseDrag(to rawPoint: CGPoint, modifiers: NSEvent.ModifierFlags = []) {
         guard let start = dragStart, case .tool(let tool) = mode else { return }
+        let shift = modifiers.contains(.shift)
+        var point = clamped(rawPoint)
+
+        // Shift: 45-degree lock for line-based tools, squares for box tools.
+        if shift {
+            switch tool {
+            case .arrow, .line:
+                point = clamped(Self.snapped45(from: start, to: point))
+            default:
+                let w = point.x - start.x
+                let h = point.y - start.y
+                let side = max(abs(w), abs(h))
+                point = clamped(CGPoint(
+                    x: start.x + (w < 0 ? -side : side),
+                    y: start.y + (h < 0 ? -side : side)
+                ))
+            }
+        }
 
         let rect = CGRect(
             x: min(start.x, point.x),
@@ -574,12 +930,15 @@ final class EditorCanvasView: NSView {
             tempAnnotation = BlurAnnotation(bounds: rect)
         case .highlight:
             tempAnnotation = HighlightAnnotation(bounds: rect, color: currentColor)
-        case .text, .number:
+        case .number:
+            pendingNumber?.moveBadge(to: point)
+        case .text:
             break
         }
     }
 
     private func handleToolMouseUp(tool: AnnotationTool, at point: CGPoint) {
+        pendingNumber = nil
         guard let temp = tempAnnotation else { return }
         defer { tempAnnotation = nil }
 
@@ -587,9 +946,9 @@ final class EditorCanvasView: NSView {
         let keep: Bool
         switch temp {
         case let arrow as ArrowAnnotation:
-            keep = hypot(arrow.endPoint.x - arrow.startPoint.x, arrow.endPoint.y - arrow.startPoint.y) > 5
+            keep = hypot(arrow.endPoint.x - arrow.startPoint.x, arrow.endPoint.y - arrow.startPoint.y) > 8
         case let line as LineAnnotation:
-            keep = hypot(line.endPoint.x - line.startPoint.x, line.endPoint.y - line.startPoint.y) > 5
+            keep = hypot(line.endPoint.x - line.startPoint.x, line.endPoint.y - line.startPoint.y) > 8
         default:
             keep = temp.bounds.width > 3 || temp.bounds.height > 3
         }
@@ -601,20 +960,32 @@ final class EditorCanvasView: NSView {
     // MARK: - Text Editing
 
     private func beginTextEditing(at point: CGPoint, existing: TextAnnotation? = nil) {
-        let origin = existing?.bounds.origin ?? CGPoint(x: point.x, y: point.y - 24)
+        let fontSize = existing?.fontSize ?? 16
+        let fieldHeight = max(24, fontSize * 1.4)
+        let origin = existing?.bounds.origin ?? CGPoint(x: point.x, y: point.y - fieldHeight)
         let width = max(200, (existing?.bounds.width ?? 0) + 40)
-        let field = NSTextField(frame: NSRect(x: origin.x, y: origin.y, width: width, height: 24))
+        let field = NSTextField(frame: NSRect(x: origin.x, y: origin.y, width: width, height: fieldHeight))
         field.isEditable = true
         field.isBordered = false
-        field.backgroundColor = NSColor.white.withAlphaComponent(0.9)
-        field.font = NSFont.systemFont(ofSize: existing?.fontSize ?? 16, weight: .medium)
+        field.drawsBackground = false
+        field.font = NSFont.systemFont(ofSize: fontSize, weight: .medium)
         field.textColor = existing?.color ?? currentColor
         field.stringValue = existing?.text ?? ""
         field.focusRingType = .none
         field.target = self
         field.action = #selector(textFieldAction)
+        // A hairline accent frame marks the edit area without covering the image.
+        field.wantsLayer = true
+        field.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.7).cgColor
+        field.layer?.borderWidth = 1
+        field.layer?.cornerRadius = 4
         addSubview(field)
         field.becomeFirstResponder()
+        // The field editor would otherwise paint its own white background.
+        if let editor = field.currentEditor() as? NSTextView {
+            editor.drawsBackground = false
+            editor.insertionPointColor = existing?.color ?? currentColor
+        }
         textField = field
 
         if let existing {
@@ -681,6 +1052,36 @@ final class EditorCanvasView: NSView {
 
     func deselectAll() {
         for a in annotations { a.isSelected = false }
+    }
+
+    func selectAll() {
+        guard !annotations.isEmpty else { return }
+        for a in annotations { a.isSelected = true }
+        needsDisplay = true
+        onSelectionChanged?()
+    }
+
+    /// Moves the selection by a keyboard step, as a single undoable edit.
+    /// The step shrinks as needed so nothing leaves the canvas.
+    func nudgeSelection(dx: CGFloat, dy: CGFloat) {
+        let selected = selectedAnnotations
+        guard !selected.isEmpty else { return }
+        var delta = CGSize(width: dx, height: dy)
+        for annotation in selected {
+            delta = clampedMoveDelta(delta, for: annotation.bounds)
+        }
+        let restores = selected.map { $0.captureGeometry() }
+        for annotation in selected {
+            annotation.move(by: delta)
+        }
+        let reapplies = selected.map { $0.captureGeometry() }
+        undoActions.append(.edit(
+            revert: { for restore in restores { restore() } },
+            reapply: { for reapply in reapplies { reapply() } }
+        ))
+        redoActions.removeAll()
+        onAnnotationsChanged?()
+        needsDisplay = true
     }
 
     var selectedAnnotations: [Annotation] {
@@ -765,6 +1166,17 @@ final class EditorCanvasView: NSView {
 
     // MARK: - Zoom
 
+    /// Option+scroll adjusts stroke width in place (+1 / -1 per tick).
+    var onAdjustStrokeWidth: ((Double) -> Void)?
+
+    override func scrollWheel(with event: NSEvent) {
+        if event.modifierFlags.contains(.option), abs(event.scrollingDeltaY) > 0.5 {
+            onAdjustStrokeWidth?(event.scrollingDeltaY > 0 ? 1 : -1)
+            return
+        }
+        super.scrollWheel(with: event)
+    }
+
     var hasSelection: Bool {
         annotations.contains(where: \.isSelected)
     }
@@ -792,38 +1204,46 @@ final class EditorCanvasView: NSView {
 
     /// Renders the image with annotations at the full pixel resolution of the
     /// source capture (annotations are in point coordinates, so the context is
-    /// scaled up to preserve retina detail).
+    /// scaled up to preserve retina detail). The output grows beyond the
+    /// capture when annotations overhang its edges.
     func renderFinalImage() -> NSImage {
         commitTextEditing()
         deselectAll()
 
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
-              let ctx = CGContext(
-                  data: nil,
-                  width: cgImage.width,
-                  height: cgImage.height,
-                  bitsPerComponent: 8,
-                  bytesPerRow: 0,
-                  space: CGColorSpaceCreateDeviceRGB(),
-                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-              )
-        else { return image }
+        let contentRect = expandedContentRect()
 
-        let scaleX = CGFloat(cgImage.width) / image.size.width
-        let scaleY = CGFloat(cgImage.height) / image.size.height
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return image }
+        let scaleX = CGFloat(cgImage.width) / max(image.size.width, 1)
+        let scaleY = CGFloat(cgImage.height) / max(image.size.height, 1)
+
+        guard let ctx = CGContext(
+            data: nil,
+            width: Int(contentRect.width * scaleX),
+            height: Int(contentRect.height * scaleY),
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return image }
+
         ctx.scaleBy(x: scaleX, y: scaleY)
+        ctx.translateBy(x: -contentRect.minX, y: -contentRect.minY)
 
         let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = nsCtx
 
-        image.draw(in: NSRect(origin: .zero, size: image.size))
+        if contentRect != imageRect {
+            ctx.setFillColor(edgeFillColor.cgColor)
+            ctx.fill(contentRect)
+        }
+        image.draw(in: imageRect)
         renderAnnotations(in: ctx)
 
         NSGraphicsContext.restoreGraphicsState()
 
         guard let output = ctx.makeImage() else { return image }
-        return NSImage(cgImage: output, size: image.size)
+        return NSImage(cgImage: output, size: contentRect.size)
     }
 }
 

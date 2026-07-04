@@ -1,12 +1,22 @@
 import SwiftUI
-import ScreenCaptureKit
 
 struct OnboardingWindow: View {
-    @State private var step = 0
-    @State private var screenRecordingGranted = false
-    @State private var checkingScreenRecording = false
+    @State private var step: Int
+    @State private var permissionState: PermissionState = .notGranted
     @ObservedObject var preferences: Preferences
     var onComplete: () -> Void
+
+    enum PermissionState {
+        case notGranted
+        case needsRelaunch  // granted, but the app must restart to use it
+        case granted
+    }
+
+    init(preferences: Preferences, initialStep: Int = 0, onComplete: @escaping () -> Void) {
+        _step = State(initialValue: initialStep)
+        _preferences = ObservedObject(wrappedValue: preferences)
+        self.onComplete = onComplete
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -58,13 +68,19 @@ struct OnboardingWindow: View {
             icon: "rectangle.dashed.badge.record",
             title: "Screen Recording",
             description: "Captura needs screen recording access to capture your screen. This is required for all capture modes.",
-            granted: screenRecordingGranted,
-            checking: checkingScreenRecording,
+            state: permissionState,
             onGrant: { requestScreenRecording() },
+            onRelaunch: { ScreenPermissions.relaunch() },
             onBack: { withAnimation { step = 0 } },
             onContinue: { withAnimation { step = 2 } }
         )
-        .task { await checkScreenRecordingPermission() }
+        .task { await refreshPermissionState() }
+        // No polling: re-check when the user comes back from System Settings
+        // (the app becomes active again). If they toggled the checkbox while
+        // Captura was running, macOS itself offers "Quit & Reopen".
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await refreshPermissionState() }
+        }
     }
 
     // MARK: - Ready
@@ -96,6 +112,10 @@ struct OnboardingWindow: View {
                 .font(.caption)
                 .foregroundStyle(.tertiary)
 
+            Toggle("Launch Captura at login", isOn: $preferences.launchAtLogin)
+                .toggleStyle(.checkbox)
+                .padding(.top, 4)
+
             Spacer()
 
             Button("Start Using Captura") {
@@ -108,45 +128,23 @@ struct OnboardingWindow: View {
         }
     }
 
-    // MARK: - Screen Recording Permission
+    // MARK: - Permission flow
 
-    private func checkScreenRecordingPermission() async {
-        do {
-            _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            await MainActor.run { screenRecordingGranted = true }
-        } catch {
-            await MainActor.run { screenRecordingGranted = false }
+    /// Non-prompting: figures out the current state when the step appears.
+    private func refreshPermissionState() async {
+        if !ScreenPermissions.hasAccess {
+            permissionState = .notGranted
+            return
         }
+        permissionState = await ScreenPermissions.verifyWorks() ? .granted : .needsRelaunch
     }
 
+    /// Shows the system dialog (once per launch) and takes the user straight
+    /// to the Screen Recording pane; state refreshes when they come back.
     private func requestScreenRecording() {
-        checkingScreenRecording = true
-        Task {
-            do {
-                _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-                await MainActor.run {
-                    screenRecordingGranted = true
-                    checkingScreenRecording = false
-                }
-            } catch {
-                for _ in 0..<30 {
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
-                    do {
-                        _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-                        await MainActor.run {
-                            screenRecordingGranted = true
-                            checkingScreenRecording = false
-                        }
-                        return
-                    } catch {
-                        continue
-                    }
-                }
-                await MainActor.run { checkingScreenRecording = false }
-            }
-        }
+        ScreenPermissions.request()
+        ScreenPermissions.openSystemSettings()
     }
-
 }
 
 // MARK: - Reusable Permission Step
@@ -155,9 +153,9 @@ private struct PermissionStepView: View {
     let icon: String
     let title: String
     let description: String
-    let granted: Bool
-    let checking: Bool
+    let state: OnboardingWindow.PermissionState
     let onGrant: () -> Void
+    let onRelaunch: () -> Void
     let onBack: () -> Void
     let onContinue: () -> Void
 
@@ -177,24 +175,33 @@ private struct PermissionStepView: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 40)
 
-            if granted {
+            switch state {
+            case .granted:
                 Label("Access Granted", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green)
                     .font(.headline)
-            } else if checking {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Waiting for permission...")
+            case .needsRelaunch:
+                VStack(spacing: 10) {
+                    Label("Access granted. Relaunch to apply", systemImage: "checkmark.circle")
                         .foregroundStyle(.secondary)
                         .font(.callout)
+                    Button("Relaunch Captura") {
+                        onRelaunch()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                 }
-            } else {
-                Button("Grant Access") {
-                    onGrant()
+            case .notGranted:
+                VStack(spacing: 8) {
+                    Button("Grant Access") {
+                        onGrant()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    Text("Enable Captura in System Settings, then come back here.")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
             }
 
             Spacer()
@@ -205,7 +212,7 @@ private struct PermissionStepView: View {
                 Spacer()
                 Button("Continue") { onContinue() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(!granted)
+                    .disabled(state != .granted)
             }
             .padding(.horizontal, 32)
             .padding(.bottom, 32)

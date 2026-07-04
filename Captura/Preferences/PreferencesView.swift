@@ -13,7 +13,7 @@ struct PreferencesView: View {
                 .environmentObject(appState)
                 .tabItem { Label("Hotkeys", systemImage: "keyboard") }
         }
-        .frame(width: 480, height: 380)
+        .frame(width: 480, height: 460)
     }
 }
 
@@ -31,6 +31,15 @@ private struct GeneralTab: View {
                 Toggle("Window capture shadow", isOn: $appState.preferences.includeWindowShadow)
                 Toggle("Rounded area capture corners", isOn: $appState.preferences.roundedAreaCorners)
                 Toggle("Copy to clipboard after capture", isOn: $appState.preferences.copyToClipboardAfterCapture)
+                Toggle("Auto-save captures to folder", isOn: $appState.preferences.autoSaveToFolder)
+                Toggle(isOn: $appState.preferences.censorSensitiveCaptures) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Blur sensitive captures in Recents \u{1F648}")
+                        Text("Detected fully on-device by Apple's Sensitive Content Analysis. Nothing ever leaves your Mac.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
 
             Section("Save Location") {
@@ -52,7 +61,22 @@ private struct GeneralTab: View {
             }
 
             Section("System") {
-                Toggle("Launch at login", isOn: $appState.preferences.launchAtLogin)
+                Toggle(isOn: $appState.preferences.launchAtLogin) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Launch at login")
+                        Text("Captura starts in the background, ready on its hotkeys.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Toggle(isOn: $appState.preferences.showMenuBarIcon) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Always show in menu bar")
+                        Text("When hidden, hotkeys keep working. Open Captura again to bring the icon back.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
         }
         .formStyle(.grouped)
@@ -69,8 +93,11 @@ private struct HotkeysTab: View {
                 HotkeyRow(label: "Area Capture", combo: $appState.preferences.areaHotkey)
                 HotkeyRow(label: "Window Capture", combo: $appState.preferences.windowHotkey)
                 HotkeyRow(label: "Fullscreen", combo: $appState.preferences.fullscreenHotkey)
+                HotkeyRow(label: "Scrolling Capture", combo: $appState.preferences.scrollCaptureHotkey)
+                HotkeyRow(label: "Repeat Last Area", combo: $appState.preferences.repeatLastHotkey)
             }
             Section("Tools") {
+                HotkeyRow(label: "Capture Text (OCR)", combo: $appState.preferences.ocrCaptureHotkey)
                 HotkeyRow(label: "Color Picker", combo: $appState.preferences.colorPickerHotkey)
             }
         }
@@ -129,6 +156,9 @@ struct HotkeyRecorderRepresentable: NSViewRepresentable {
             combo = HotkeyCombo(keyCode: keyCode, modifiers: modifiers)
             isRecording = false
         }
+        view.onCancel = {
+            isRecording = false
+        }
         return view
     }
 
@@ -143,14 +173,26 @@ struct HotkeyRecorderRepresentable: NSViewRepresentable {
 final class HotkeyRecorderView: NSView {
     var isRecording = false
     var onRecord: ((UInt32, UInt32) -> Void)?
+    var onCancel: (() -> Void)?
 
     override var acceptsFirstResponder: Bool { true }
 
     override func keyDown(with event: NSEvent) {
         guard isRecording else { return }
+        if event.keyCode == 53 { // Escape backs out without changing the combo
+            onCancel?()
+            return
+        }
         let modifiers = event.modifierFlags.carbonFlags
         guard modifiers != 0 else { return }
         onRecord?(UInt32(event.keyCode), modifiers)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        if isRecording {
+            onCancel?()
+        }
+        return super.resignFirstResponder()
     }
 }
 

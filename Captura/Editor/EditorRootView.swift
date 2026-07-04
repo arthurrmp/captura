@@ -246,34 +246,19 @@ struct EditorRootView: View {
 
 private struct ToolPalette: View {
     @ObservedObject var state: EditorState
-    @State private var strokePopoverShown = false
     @State private var colorPopoverShown = false
     @State private var backgroundPopoverShown = false
-    @Namespace private var selectionNamespace
 
     var body: some View {
         GlassEffectContainer(spacing: 12) {
             HStack(spacing: 12) {
                 HStack(spacing: 2) {
-                    PaletteButton(
-                        icon: "cursorarrow",
-                        label: "Select",
-                        shortcut: "V",
-                        isSelected: state.tool == .select,
-                        selectionNamespace: selectionNamespace
-                    ) {
-                        state.tool = .select
-                    }
-
-                    paletteDivider
-
                     ForEach(AnnotationTool.allCases) { tool in
                         PaletteButton(
                             icon: tool.icon,
                             label: tool.displayName,
                             shortcut: tool.shortcutLabel,
-                            isSelected: state.tool == .annotate(tool),
-                            selectionNamespace: selectionNamespace
+                            isSelected: state.tool == .annotate(tool)
                         ) {
                             state.tool = .annotate(tool)
                         }
@@ -285,15 +270,13 @@ private struct ToolPalette: View {
                         icon: "crop",
                         label: "Crop",
                         shortcut: "C",
-                        isSelected: state.tool == .crop,
-                        selectionNamespace: selectionNamespace
+                        isSelected: state.tool == .crop
                     ) {
                         state.tool = .crop
                     }
                 }
                 .padding(6)
                 .glassEffect(.regular, in: .capsule)
-                .animation(.spring(response: 0.32, dampingFraction: 0.75), value: state.tool)
 
                 HStack(spacing: 12) {
                     Button {
@@ -309,20 +292,6 @@ private struct ToolPalette: View {
                     .help("Annotation color")
                     .popover(isPresented: $colorPopoverShown, arrowEdge: .top) {
                         ColorSwatchPopover(selection: $state.color)
-                    }
-
-                    Button {
-                        strokePopoverShown.toggle()
-                    } label: {
-                        Image(systemName: "lineweight")
-                            .font(.system(size: 13, weight: .medium))
-                            .frame(width: 26, height: 26)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Stroke width")
-                    .popover(isPresented: $strokePopoverShown, arrowEdge: .top) {
-                        StrokeWidthPopover(strokeWidth: $state.strokeWidth, arrowHeadLength: $state.arrowHeadLength)
                     }
 
                     Button {
@@ -517,48 +486,9 @@ private struct DragExportChip: View {
             .scaleEffect(isHovered ? 1.06 : 1)
             .animation(.spring(response: 0.3, dampingFraction: 0.7), value: isHovered)
             .onHover { isHovered = $0 }
+            .pointerStyle(.grabIdle)
             .help("Drag out to export as PNG")
-            .accessibilityLabel("Capture thumbnail — drag out to export")
-    }
-}
-
-private struct StrokeWidthPopover: View {
-    @Binding var strokeWidth: Double
-    @Binding var arrowHeadLength: Double
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Capsule()
-                .fill(.primary)
-                .frame(width: 120, height: max(1, strokeWidth))
-                .frame(maxWidth: .infinity)
-
-            HStack {
-                Text("Stroke")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 60, alignment: .leading)
-                Slider(value: $strokeWidth, in: 1...12, step: 1)
-                Text("\(Int(strokeWidth)) pt")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(width: 34, alignment: .trailing)
-            }
-
-            HStack {
-                Text("Arrowhead")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 60, alignment: .leading)
-                Slider(value: $arrowHeadLength, in: 8...40, step: 1)
-                Text("\(Int(arrowHeadLength)) pt")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(width: 34, alignment: .trailing)
-            }
-        }
-        .padding(16)
-        .frame(width: 260)
+            .accessibilityLabel("Capture thumbnail, drag out to export")
     }
 }
 
@@ -645,7 +575,6 @@ private struct PaletteButton: View {
     var shortcut: String?
     var isSelected = false
     var isDisabled = false
-    var selectionNamespace: Namespace.ID?
     let action: () -> Void
 
     @State private var isHovered = false
@@ -659,8 +588,9 @@ private struct PaletteButton: View {
                 .background {
                     if isSelected {
                         selectionIndicator
+                            .transition(.opacity)
                     } else if isHovered && !isDisabled {
-                        Circle().fill(.primary.opacity(0.1))
+                        Circle().fill(.primary.opacity(0.28))
                     }
                 }
                 .contentShape(Circle())
@@ -670,20 +600,13 @@ private struct PaletteButton: View {
         .opacity(isDisabled ? 0.35 : 1)
         .onHover { isHovered = $0 }
         .animation(.easeOut(duration: 0.12), value: isHovered)
+        .animation(.easeInOut(duration: 0.15), value: isSelected)
         .help(shortcut.map { "\(label) (\($0))" } ?? label)
         .accessibilityLabel(label)
     }
 
-    @ViewBuilder
     private var selectionIndicator: some View {
-        // Shared geometry id makes the accent circle glide between tools.
-        if let selectionNamespace {
-            Circle()
-                .fill(Color.accentColor.gradient)
-                .matchedGeometryEffect(id: "tool-selection", in: selectionNamespace)
-        } else {
-            Circle().fill(Color.accentColor.gradient)
-        }
+        Circle().fill(Color.accentColor.gradient)
     }
 }
 
@@ -740,7 +663,6 @@ struct CanvasHost: NSViewRepresentable {
         scrollView.backgroundColor = .clear
         scrollView.drawsBackground = false
 
-        canvasView.frame = NSRect(origin: .zero, size: canvasView.image.size)
         scrollView.documentView = canvasView
 
         // Re-tile after the view hierarchy settles so safe area insets are
@@ -749,8 +671,10 @@ struct CanvasHost: NSViewRepresentable {
             guard let scrollView, let canvasView else { return }
             scrollView.tile()
 
+            // Fit the IMAGE (not the canvas, whose working margin for
+            // overhanging annotations would shrink everything).
             let clipSize = scrollView.contentView.frame.size
-            let docSize = canvasView.frame.size
+            let docSize = canvasView.image.size
             guard docSize.width > 0, docSize.height > 0, clipSize.width > 0 else { return }
             let margin: CGFloat = 48
             let fit = min(
@@ -760,9 +684,31 @@ struct CanvasHost: NSViewRepresentable {
             if fit < 1 {
                 scrollView.magnification = max(fit, scrollView.minMagnification)
             }
+            Self.centerImage(scrollView, canvasView)
+        }
+        // SwiftUI's first layout pass re-tiles the scroll view after the
+        // block above; re-center once the dust settles.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak scrollView, weak canvasView] in
+            guard let scrollView, let canvasView else { return }
+            Self.centerImage(scrollView, canvasView)
         }
 
         return scrollView
+    }
+
+    /// Scrolls so the image is centered. The canvas is larger than the image
+    /// (working margin for overhanging annotations), so the default origin
+    /// would show margin space. Scroll coordinates live in the document's
+    /// FRAME space, where the image sits `contentMargin` in from the corner.
+    private static func centerImage(_ scrollView: NSScrollView, _ canvasView: EditorCanvasView) {
+        let clipBounds = scrollView.contentView.bounds
+        guard clipBounds.width > 0 else { return }
+        let margin = EditorCanvasView.contentMargin
+        scrollView.contentView.setBoundsOrigin(NSPoint(
+            x: margin + canvasView.image.size.width / 2 - clipBounds.width / 2,
+            y: margin + canvasView.image.size.height / 2 - clipBounds.height / 2
+        ))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {}
@@ -771,7 +717,7 @@ struct CanvasHost: NSViewRepresentable {
 /// Centers the document in the VISIBLE area (accounting for safe area occlusion
 /// from the titlebar). Treats occluded viewport regions in screen-space,
 /// converts to document-space via magnification, then centers / clamps directly
-/// against `proposedBounds` — no `super` call.
+/// against `proposedBounds`, no `super` call.
 private final class CenteringClipView: NSClipView {
 
     override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {

@@ -80,8 +80,13 @@ final class ColorPickerOverlay {
             view.onPick = { [weak self] in
                 guard let self else { return }
                 let color = self.colorAtCursor()
-                if let color { self.copyColor(color) }
                 self.close()
+                if let color {
+                    self.copyColor(color)
+                    Task { @MainActor in
+                        HUD.show(icon: "eyedropper.full", "\(color.hexString) copied", swatch: color)
+                    }
+                }
             }
             view.onCancel = { [weak self] in self?.close() }
             window.contentView = view

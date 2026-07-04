@@ -20,6 +20,9 @@ struct HotkeyCombo: Equatable {
     static let windowDefault = HotkeyCombo(keyCode: UInt32(kVK_ANSI_2), modifiers: UInt32(cmdKey | shiftKey))
     static let fullscreenDefault = HotkeyCombo(keyCode: UInt32(kVK_ANSI_3), modifiers: UInt32(cmdKey | shiftKey))
     static let colorPickerDefault = HotkeyCombo(keyCode: UInt32(kVK_ANSI_C), modifiers: UInt32(cmdKey | shiftKey | optionKey))
+    static let ocrCaptureDefault = HotkeyCombo(keyCode: UInt32(kVK_ANSI_O), modifiers: UInt32(cmdKey | shiftKey | optionKey))
+    static let repeatLastDefault = HotkeyCombo(keyCode: UInt32(kVK_ANSI_R), modifiers: UInt32(cmdKey | shiftKey | optionKey))
+    static let scrollCaptureDefault = HotkeyCombo(keyCode: UInt32(kVK_ANSI_S), modifiers: UInt32(cmdKey | shiftKey | optionKey))
 }
 
 private func keyCodeToString(_ keyCode: UInt32) -> String {
@@ -54,6 +57,15 @@ final class Preferences: ObservableObject {
     @Published var colorPickerHotkey: HotkeyCombo? {
         didSet { save() }
     }
+    @Published var ocrCaptureHotkey: HotkeyCombo? {
+        didSet { save() }
+    }
+    @Published var repeatLastHotkey: HotkeyCombo? {
+        didSet { save() }
+    }
+    @Published var scrollCaptureHotkey: HotkeyCombo? {
+        didSet { save() }
+    }
     @Published var saveDirectory: URL {
         didSet { save() }
     }
@@ -67,6 +79,15 @@ final class Preferences: ObservableObject {
         didSet { save() }
     }
     @Published var copyToClipboardAfterCapture: Bool {
+        didSet { save() }
+    }
+    @Published var autoSaveToFolder: Bool {
+        didSet { save() }
+    }
+    @Published var showMenuBarIcon: Bool {
+        didSet { save() }
+    }
+    @Published var censorSensitiveCaptures: Bool {
         didSet { save() }
     }
     @Published var launchAtLogin: Bool {
@@ -102,6 +123,18 @@ final class Preferences: ObservableObject {
             self.colorPickerHotkey = .colorPickerDefault
         }
 
+        // Newer shortcuts get defaults unless the user has explicitly set or
+        // cleared them (tracked separately so upgrades pick them up).
+        if defaults.bool(forKey: "hasNewToolHotkeys") {
+            self.ocrCaptureHotkey = Self.loadHotkey(defaults, key: "ocrCaptureHotkey")
+            self.repeatLastHotkey = Self.loadHotkey(defaults, key: "repeatLastHotkey")
+            self.scrollCaptureHotkey = Self.loadHotkey(defaults, key: "scrollCaptureHotkey")
+        } else {
+            self.ocrCaptureHotkey = .ocrCaptureDefault
+            self.repeatLastHotkey = .repeatLastDefault
+            self.scrollCaptureHotkey = .scrollCaptureDefault
+        }
+
         if let path = defaults.string(forKey: "saveDirectory"),
            let url = URL(string: path) {
             self.saveDirectory = url
@@ -113,6 +146,9 @@ final class Preferences: ObservableObject {
         self.includeWindowShadow = defaults.object(forKey: "includeWindowShadow") as? Bool ?? true
         self.roundedAreaCorners = defaults.object(forKey: "roundedAreaCorners") as? Bool ?? false
         self.copyToClipboardAfterCapture = defaults.object(forKey: "copyToClipboardAfterCapture") as? Bool ?? true
+        self.autoSaveToFolder = defaults.object(forKey: "autoSaveToFolder") as? Bool ?? false
+        self.showMenuBarIcon = defaults.object(forKey: "showMenuBarIcon") as? Bool ?? true
+        self.censorSensitiveCaptures = defaults.object(forKey: "censorSensitiveCaptures") as? Bool ?? true
         self.launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 
@@ -134,11 +170,18 @@ final class Preferences: ObservableObject {
         Self.saveHotkey(defaults, key: "windowHotkey", combo: windowHotkey)
         Self.saveHotkey(defaults, key: "fullscreenHotkey", combo: fullscreenHotkey)
         Self.saveHotkey(defaults, key: "colorPickerHotkey", combo: colorPickerHotkey)
+        Self.saveHotkey(defaults, key: "ocrCaptureHotkey", combo: ocrCaptureHotkey)
+        Self.saveHotkey(defaults, key: "repeatLastHotkey", combo: repeatLastHotkey)
+        Self.saveHotkey(defaults, key: "scrollCaptureHotkey", combo: scrollCaptureHotkey)
+        defaults.set(true, forKey: "hasNewToolHotkeys")
         defaults.set(saveDirectory.absoluteString, forKey: "saveDirectory")
         defaults.set(imageFormat.rawValue, forKey: "imageFormat")
         defaults.set(includeWindowShadow, forKey: "includeWindowShadow")
         defaults.set(roundedAreaCorners, forKey: "roundedAreaCorners")
         defaults.set(copyToClipboardAfterCapture, forKey: "copyToClipboardAfterCapture")
+        defaults.set(autoSaveToFolder, forKey: "autoSaveToFolder")
+        defaults.set(showMenuBarIcon, forKey: "showMenuBarIcon")
+        defaults.set(censorSensitiveCaptures, forKey: "censorSensitiveCaptures")
         defaults.set(launchAtLogin, forKey: "launchAtLogin")
     }
 

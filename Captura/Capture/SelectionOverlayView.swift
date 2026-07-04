@@ -82,7 +82,7 @@ final class SelectionOverlayView: NSView {
         NSColor.clear.setFill()
         rect.fill(using: .copy)
 
-        // Brief bright pop inside the capture — gone within the first 40%.
+        // Brief bright pop inside the capture, gone within the first 40%.
         let pop = max(0, 1 - t / 0.4)
         if pop > 0 {
             NSColor.white.withAlphaComponent(0.5 * pop * pop).setFill()
@@ -239,7 +239,7 @@ final class SelectionOverlayView: NSView {
         let isOptionHeld = optionAnchor != nil
 
         if wasOptionHeld && !isOptionHeld {
-            // Freeze rect on option release — startPoint has been moved to
+            // Freeze rect on option release, startPoint has been moved to
             // the opposite corner so subsequent mouse movement stays seamless.
             needsDisplay = true
             return

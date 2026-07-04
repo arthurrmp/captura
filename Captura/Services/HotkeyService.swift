@@ -6,6 +6,9 @@ final class HotkeyService {
     var onWindowCapture: (() -> Void)?
     var onFullscreenCapture: (() -> Void)?
     var onColorPicker: (() -> Void)?
+    var onOCRCapture: (() -> Void)?
+    var onRepeatLast: (() -> Void)?
+    var onScrollCapture: (() -> Void)?
 
     private var hotkeyRefs: [EventHotKeyRef?] = []
     private static var shared: HotkeyService?
@@ -19,6 +22,9 @@ final class HotkeyService {
             (preferences.windowHotkey, 2),
             (preferences.fullscreenHotkey, 3),
             (preferences.colorPickerHotkey, 5),
+            (preferences.ocrCaptureHotkey, 6),
+            (preferences.repeatLastHotkey, 7),
+            (preferences.scrollCaptureHotkey, 8),
         ]
 
         installHandler()
@@ -37,8 +43,11 @@ final class HotkeyService {
             )
             if status == noErr {
                 hotkeyRefs.append(ref)
+            } else {
+                AppState.debugLog("hotkey \(combo.displayString) (id \(id)) FAILED to register: \(status)")
             }
         }
+        AppState.debugLog("hotkeys registered: \(hotkeyRefs.count)/\(hotkeys.compactMap(\.0).count)")
     }
 
     private func unregisterAll() {
@@ -71,11 +80,15 @@ final class HotkeyService {
             guard let service = HotkeyService.shared else { return OSStatus(eventNotHandledErr) }
 
             DispatchQueue.main.async {
+                AppState.debugLog("hotkey fired: id \(hotkeyID.id)")
                 switch hotkeyID.id {
                 case 1: service.onAreaCapture?()
                 case 2: service.onWindowCapture?()
                 case 3: service.onFullscreenCapture?()
                 case 5: service.onColorPicker?()
+                case 6: service.onOCRCapture?()
+                case 7: service.onRepeatLast?()
+                case 8: service.onScrollCapture?()
                 default: break
                 }
             }

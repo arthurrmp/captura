@@ -5,14 +5,24 @@ enum ResizeHandle: CaseIterable {
     case topCenter, bottomCenter, leftCenter, rightCenter
     // Point handles for line-based annotations
     case lineStart, lineEnd, curveMid
+    // Drag up/down to change stroke width
+    case strokeControl
 
+    /// Case names describe rect coordinates (minY = "top"), but the canvas is
+    /// unflipped, so minY is visually the BOTTOM, cursors map to what the
+    /// user sees.
     var cursor: NSCursor {
         switch self {
-        case .topLeft, .bottomRight: return .crosshair
-        case .topRight, .bottomLeft: return .crosshair
-        case .topCenter, .bottomCenter: return .resizeUpDown
-        case .leftCenter, .rightCenter: return .resizeLeftRight
+        case .topLeft: return .frameResize(position: .bottomLeft, directions: .all)
+        case .topRight: return .frameResize(position: .bottomRight, directions: .all)
+        case .bottomLeft: return .frameResize(position: .topLeft, directions: .all)
+        case .bottomRight: return .frameResize(position: .topRight, directions: .all)
+        case .topCenter: return .frameResize(position: .bottom, directions: .all)
+        case .bottomCenter: return .frameResize(position: .top, directions: .all)
+        case .leftCenter: return .frameResize(position: .left, directions: .all)
+        case .rightCenter: return .frameResize(position: .right, directions: .all)
         case .lineStart, .lineEnd, .curveMid: return .crosshair
+        case .strokeControl: return .resizeUpDown
         }
     }
 }
@@ -46,6 +56,8 @@ protocol Annotation: AnyObject {
     var color: NSColor { get set }
     var strokeWidth: CGFloat { get set }
     var isSelected: Bool { get set }
+    /// Stroked annotations expose a drag-dot that adjusts their width.
+    var supportsStrokeControl: Bool { get }
 
     func draw(in ctx: CGContext, imageSize: CGSize)
     func hitTest(_ point: CGPoint) -> Bool
@@ -58,8 +70,38 @@ protocol Annotation: AnyObject {
 }
 
 extension Annotation {
+    var supportsStrokeControl: Bool { false }
+
+    /// The accent dot that adjusts stroke width, shown while selected.
+    var strokeControlPoint: CGPoint {
+        CGPoint(x: bounds.midX, y: bounds.minY - 24)
+    }
+
+    func strokeControlHit(_ point: CGPoint) -> Bool {
+        guard isSelected, supportsStrokeControl else { return false }
+        let dot = strokeControlPoint
+        return hypot(point.x - dot.x, point.y - dot.y) <= 9
+    }
+
+    /// Shared by every stroke-dot drag: up = thicker, down = thinner.
+    func adjustStrokeWidth(by delta: CGSize) {
+        strokeWidth = min(12, max(1, strokeWidth + delta.height / 4))
+    }
+
+    func drawStrokeControlDot(in ctx: CGContext) {
+        guard isSelected, supportsStrokeControl else { return }
+        let dot = strokeControlPoint
+        let rect = CGRect(x: dot.x - 4, y: dot.y - 4, width: 8, height: 8)
+        ctx.setFillColor(NSColor.controlAccentColor.cgColor)
+        ctx.setStrokeColor(NSColor.white.cgColor)
+        ctx.setLineWidth(1.5)
+        ctx.fillEllipse(in: rect)
+        ctx.strokeEllipse(in: rect)
+    }
+
     func handleAtPoint(_ point: CGPoint) -> ResizeHandle? {
         guard isSelected else { return nil }
+        if strokeControlHit(point) { return .strokeControl }
         let handleSize: CGFloat = 8
         let handles = handleRects(handleSize: handleSize)
         for (handle, rect) in handles {
@@ -93,6 +135,7 @@ extension Annotation {
             ctx.fillEllipse(in: rect)
             ctx.strokeEllipse(in: rect)
         }
+        drawStrokeControlDot(in: ctx)
     }
 
     func move(by delta: CGSize) {
@@ -122,6 +165,9 @@ extension Annotation {
             b.origin.x += delta.width; b.size.width -= delta.width
         case .rightCenter:
             b.size.width += delta.width
+        case .strokeControl:
+            adjustStrokeWidth(by: delta)
+            return
         case .lineStart, .lineEnd, .curveMid:
             break
         }
@@ -131,7 +177,11 @@ extension Annotation {
 
     func captureGeometry() -> () -> Void {
         let saved = bounds
-        return { [weak self] in self?.bounds = saved }
+        let savedStroke = strokeWidth
+        return { [weak self] in
+            self?.bounds = saved
+            self?.strokeWidth = savedStroke
+        }
     }
 }
 
@@ -143,6 +193,7 @@ final class ArrowAnnotation: Annotation {
     var color: NSColor
     var strokeWidth: CGFloat
     var isSelected = false
+    var supportsStrokeControl: Bool { true }
     var startPoint: CGPoint
     var endPoint: CGPoint
     /// On-curve midpoint the arrow bends through; nil = straight.
@@ -217,6 +268,9 @@ final class ArrowAnnotation: Annotation {
 
     func applyResize(handle: ResizeHandle, delta: CGSize) {
         switch handle {
+        case .strokeControl:
+            adjustStrokeWidth(by: delta)
+            return
         case .lineStart:
             startPoint.x += delta.width; startPoint.y += delta.height
         case .lineEnd:
@@ -238,6 +292,7 @@ final class ArrowAnnotation: Annotation {
 
     // Arrow handles are always live (no selection required).
     func handleAtPoint(_ point: CGPoint) -> ResizeHandle? {
+        if strokeControlHit(point) { return .strokeControl }
         let grabRadius: CGFloat = 9
         let handles: [(ResizeHandle, CGPoint)] = [
             (.lineStart, startPoint), (.lineEnd, endHandlePoint), (.curveMid, midHandlePoint),
@@ -249,6 +304,7 @@ final class ArrowAnnotation: Annotation {
     }
 
     func drawHandles(in ctx: CGContext) {
+        drawStrokeControlDot(in: ctx)
         ctx.setLineWidth(1.5)
         for (handle, p) in [(ResizeHandle.lineStart, startPoint), (.lineEnd, endHandlePoint), (.curveMid, midHandlePoint)] {
             let rect = CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8)
@@ -266,13 +322,14 @@ final class ArrowAnnotation: Annotation {
     }
 
     func captureGeometry() -> () -> Void {
-        let start = startPoint, end = endPoint, mid = midPoint, head = headLength
+        let start = startPoint, end = endPoint, mid = midPoint, head = headLength, stroke = strokeWidth
         return { [weak self] in
             guard let self else { return }
             startPoint = start
             endPoint = end
             midPoint = mid
             headLength = head
+            strokeWidth = stroke
             updateBounds()
         }
     }
@@ -284,18 +341,72 @@ final class ArrowAnnotation: Annotation {
             ctx.setLineWidth(strokeWidth)
             ctx.setLineCap(.round)
 
+            // The shaft stops short of the tip so its end cap tucks under the
+            // head instead of poking out past it. On short arrows the head
+            // scales down proportionally, so they read as small complete
+            // arrows instead of floating heads.
+            let shaftLength: CGFloat
+            if controlPoint != nil {
+                let samples = shaftSamples()
+                var total: CGFloat = 0
+                for i in 1..<samples.count {
+                    total += hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y)
+                }
+                shaftLength = total
+            } else {
+                shaftLength = hypot(endPoint.x - startPoint.x, endPoint.y - startPoint.y)
+            }
+            let length = min(max(headLength, strokeWidth * 2.5), max(shaftLength * 0.55, 6))
+            let trim = length * 0.75
+
             ctx.move(to: startPoint)
             if let control = controlPoint {
-                ctx.addQuadCurve(to: endPoint, control: control)
+                // Trim the quad curve by arc length: split at t where the
+                // remaining tail is about `trim` long.
+                let samples = shaftSamples()
+                var total: CGFloat = 0
+                var lengths: [CGFloat] = [0]
+                for i in 1..<samples.count {
+                    total += hypot(samples[i].x - samples[i - 1].x, samples[i].y - samples[i - 1].y)
+                    lengths.append(total)
+                }
+                let target = max(total - trim, total * 0.15)
+                var t: CGFloat = 1
+                for i in 1..<lengths.count where lengths[i] >= target {
+                    let segment = lengths[i] - lengths[i - 1]
+                    let within = segment > 0 ? (target - lengths[i - 1]) / segment : 0
+                    t = (CGFloat(i - 1) + within) / CGFloat(samples.count - 1)
+                    break
+                }
+                // De Casteljau split of the quad curve at t: keep [0, t].
+                let c1 = CGPoint(
+                    x: startPoint.x + t * (control.x - startPoint.x),
+                    y: startPoint.y + t * (control.y - startPoint.y)
+                )
+                let c2 = CGPoint(
+                    x: control.x + t * (endPoint.x - control.x),
+                    y: control.y + t * (endPoint.y - control.y)
+                )
+                let trimmedEnd = CGPoint(
+                    x: c1.x + t * (c2.x - c1.x),
+                    y: c1.y + t * (c2.y - c1.y)
+                )
+                ctx.addQuadCurve(to: trimmedEnd, control: c1)
             } else {
-                ctx.addLine(to: endPoint)
+                let dx = endPoint.x - startPoint.x
+                let dy = endPoint.y - startPoint.y
+                let safeLength = max(shaftLength, 0.001)
+                let effectiveTrim = min(trim, safeLength * 0.85)
+                ctx.addLine(to: CGPoint(
+                    x: endPoint.x - dx / safeLength * effectiveTrim,
+                    y: endPoint.y - dy / safeLength * effectiveTrim
+                ))
             }
             ctx.strokePath()
 
             // Head follows the tangent at the tip.
             let tangentFrom = controlPoint ?? startPoint
             let angle = atan2(endPoint.y - tangentFrom.y, endPoint.x - tangentFrom.x)
-            let length = max(headLength, strokeWidth * 2.5)
             let headAngle: CGFloat = .pi / 6
 
             let p1 = CGPoint(
@@ -335,6 +446,7 @@ final class LineAnnotation: Annotation {
     var color: NSColor
     var strokeWidth: CGFloat
     var isSelected = false
+    var supportsStrokeControl: Bool { true }
     var startPoint: CGPoint
     var endPoint: CGPoint
 
@@ -362,6 +474,9 @@ final class LineAnnotation: Annotation {
 
     func applyResize(handle: ResizeHandle, delta: CGSize) {
         switch handle {
+        case .strokeControl:
+            adjustStrokeWidth(by: delta)
+            return
         case .lineStart:
             startPoint.x += delta.width; startPoint.y += delta.height
         case .lineEnd:
@@ -374,6 +489,7 @@ final class LineAnnotation: Annotation {
 
     // Line handles are always live (no selection required).
     func handleAtPoint(_ point: CGPoint) -> ResizeHandle? {
+        if strokeControlHit(point) { return .strokeControl }
         let grabRadius: CGFloat = 9
         if hypot(point.x - startPoint.x, point.y - startPoint.y) <= grabRadius { return .lineStart }
         if hypot(point.x - endPoint.x, point.y - endPoint.y) <= grabRadius { return .lineEnd }
@@ -381,6 +497,7 @@ final class LineAnnotation: Annotation {
     }
 
     func drawHandles(in ctx: CGContext) {
+        drawStrokeControlDot(in: ctx)
         ctx.setFillColor(NSColor.white.cgColor)
         ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
         ctx.setLineWidth(1.5)
@@ -392,11 +509,12 @@ final class LineAnnotation: Annotation {
     }
 
     func captureGeometry() -> () -> Void {
-        let start = startPoint, end = endPoint
+        let start = startPoint, end = endPoint, stroke = strokeWidth
         return { [weak self] in
             guard let self else { return }
             startPoint = start
             endPoint = end
+            strokeWidth = stroke
             updateBounds()
         }
     }
@@ -426,6 +544,7 @@ final class RectangleAnnotation: Annotation {
     var color: NSColor
     var strokeWidth: CGFloat
     var isSelected = false
+    var supportsStrokeControl: Bool { true }
     var filled: Bool
 
     init(bounds: CGRect, color: NSColor, strokeWidth: CGFloat, filled: Bool = false) {
@@ -462,6 +581,7 @@ final class EllipseAnnotation: Annotation {
     var color: NSColor
     var strokeWidth: CGFloat
     var isSelected = false
+    var supportsStrokeControl: Bool { true }
 
     init(bounds: CGRect, color: NSColor, strokeWidth: CGFloat) {
         self.bounds = bounds
@@ -517,6 +637,68 @@ final class TextAnnotation: Annotation {
         bounds.insetBy(dx: -4, dy: -4).contains(point)
     }
 
+    /// Resizing text scales the font (the box always hugs the text), keeping
+    /// the corner opposite the dragged handle anchored.
+    func applyResize(handle: ResizeHandle, delta: CGSize) {
+        let old = bounds
+        var target = old
+        switch handle {
+        case .topLeft:
+            target.origin.x += delta.width; target.origin.y += delta.height
+            target.size.width -= delta.width; target.size.height -= delta.height
+        case .topRight:
+            target.origin.y += delta.height
+            target.size.width += delta.width; target.size.height -= delta.height
+        case .bottomLeft:
+            target.origin.x += delta.width
+            target.size.width -= delta.width; target.size.height += delta.height
+        case .bottomRight:
+            target.size.width += delta.width; target.size.height += delta.height
+        case .topCenter:
+            target.origin.y += delta.height; target.size.height -= delta.height
+        case .bottomCenter:
+            target.size.height += delta.height
+        case .leftCenter:
+            target.origin.x += delta.width; target.size.width -= delta.width
+        case .rightCenter:
+            target.size.width += delta.width
+        case .lineStart, .lineEnd, .curveMid, .strokeControl:
+            return
+        }
+        target = target.standardized
+
+        let usesWidth = handle == .leftCenter || handle == .rightCenter
+        let ratio = usesWidth
+            ? target.width / max(old.width, 1)
+            : target.height / max(old.height, 1)
+        fontSize = min(max(fontSize * ratio, 8), 288)
+        updateSize()
+
+        // Anchor the corner opposite the dragged handle.
+        var origin = old.origin
+        switch handle {
+        case .topLeft, .leftCenter, .topCenter:
+            origin = CGPoint(x: old.maxX - bounds.width, y: old.maxY - bounds.height)
+        case .topRight:
+            origin = CGPoint(x: old.minX, y: old.maxY - bounds.height)
+        case .bottomLeft:
+            origin = CGPoint(x: old.maxX - bounds.width, y: old.minY)
+        default:
+            origin = old.origin
+        }
+        bounds.origin = origin
+    }
+
+    func captureGeometry() -> () -> Void {
+        let savedBounds = bounds
+        let savedFontSize = fontSize
+        return { [weak self] in
+            guard let self else { return }
+            bounds = savedBounds
+            fontSize = savedFontSize
+        }
+    }
+
     func updateSize() {
         let attrs = Self.attributes(color: color, fontSize: fontSize)
         let size = (text as NSString).size(withAttributes: attrs)
@@ -547,7 +729,7 @@ final class BlurAnnotation: Annotation {
     }
 
     func draw(in ctx: CGContext, imageSize: CGSize) {
-        // Blur is applied by the canvas view separately — we just draw a subtle indicator
+        // Blur is applied by the canvas view separately, we just draw a subtle indicator
         ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.4).cgColor)
         ctx.setLineWidth(1)
         ctx.setLineDash(phase: 0, lengths: [4, 4])
@@ -593,23 +775,128 @@ final class HighlightAnnotation: Annotation {
 
 final class NumberAnnotation: Annotation {
     let id = UUID()
-    var bounds: CGRect
     var color: NSColor
     var strokeWidth: CGFloat = 0
     var isSelected = false
     var number: Int
+    /// Optional leader line pointing from the badge to a target (created by
+    /// dragging while placing; drag the end back onto the badge to remove).
+    private(set) var tailPoint: CGPoint?
 
-    init(center: CGPoint, number: Int, color: NSColor) {
+    private var badgeBounds: CGRect
+
+    /// Badge plus tail, so clamping and export growth account for both.
+    /// Setting shifts everything (resizing a badge is not a thing).
+    var bounds: CGRect {
+        get {
+            guard let tail = tailPoint else { return badgeBounds }
+            return badgeBounds.union(CGRect(x: tail.x - 2, y: tail.y - 2, width: 4, height: 4))
+        }
+        set {
+            let delta = CGSize(
+                width: newValue.origin.x - bounds.origin.x,
+                height: newValue.origin.y - bounds.origin.y
+            )
+            move(by: delta)
+        }
+    }
+
+    private var badgeCenter: CGPoint {
+        CGPoint(x: badgeBounds.midX, y: badgeBounds.midY)
+    }
+
+    private var radius: CGFloat { badgeBounds.width / 2 }
+
+    /// The click point is the TARGET: the balloon's pointer anchors there
+    /// and the badge floats at `badgeCenter` (auto-placed by the canvas).
+    init(target: CGPoint, badgeCenter: CGPoint, number: Int, color: NSColor) {
         self.number = number
         self.color = color
         let size: CGFloat = 28
-        self.bounds = CGRect(x: center.x - size / 2, y: center.y - size / 2, width: size, height: size)
+        self.badgeBounds = CGRect(x: badgeCenter.x - size / 2, y: badgeCenter.y - size / 2, width: size, height: size)
+        self.tailPoint = target
+    }
+
+    /// The badge circle in canvas coordinates (for placement collision checks).
+    var badgeRect: CGRect { badgeBounds }
+
+    /// Repositions the badge while the tail stays anchored on the target.
+    func moveBadge(to center: CGPoint) {
+        badgeBounds.origin = CGPoint(x: center.x - radius, y: center.y - radius)
+    }
+
+    func move(by delta: CGSize) {
+        badgeBounds.origin.x += delta.width
+        badgeBounds.origin.y += delta.height
+        if let tail = tailPoint {
+            tailPoint = CGPoint(x: tail.x + delta.width, y: tail.y + delta.height)
+        }
+    }
+
+    /// Re-aims the tail. Numbers always keep their target indicator.
+    func setTail(_ point: CGPoint) {
+        tailPoint = point
+    }
+
+    // The tail end is a live handle, like arrow endpoints.
+    func handleAtPoint(_ point: CGPoint) -> ResizeHandle? {
+        if let tail = tailPoint, hypot(point.x - tail.x, point.y - tail.y) <= 9 {
+            return .lineEnd
+        }
+        return nil
+    }
+
+    func applyResize(handle: ResizeHandle, delta: CGSize) {
+        guard handle == .lineEnd, let tail = tailPoint else { return }
+        setTail(CGPoint(x: tail.x + delta.width, y: tail.y + delta.height))
+    }
+
+    func drawHandles(in ctx: CGContext) {
+        guard let tail = tailPoint else { return }
+        ctx.setFillColor(NSColor.white.cgColor)
+        ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
+        ctx.setLineWidth(1.5)
+        let rect = CGRect(x: tail.x - 4, y: tail.y - 4, width: 8, height: 8)
+        ctx.fillEllipse(in: rect)
+        ctx.strokeEllipse(in: rect)
+    }
+
+    func captureGeometry() -> () -> Void {
+        let badge = badgeBounds
+        let tail = tailPoint
+        return { [weak self] in
+            guard let self else { return }
+            badgeBounds = badge
+            tailPoint = tail
+        }
     }
 
     func draw(in ctx: CGContext, imageSize: CGSize) {
         ctx.withAnnotationShadow {
+            if let tail = tailPoint {
+                let dx = tail.x - badgeCenter.x
+                let dy = tail.y - badgeCenter.y
+                let distance = max(hypot(dx, dy), 0.001)
+                // Balloon pointer: a tapered triangle from the badge edge
+                // to the exact target point.
+                if distance > radius + 2 {
+                    let ux = dx / distance, uy = dy / distance
+                    let px = -uy, py = ux
+                    let base = CGPoint(
+                        x: badgeCenter.x + ux * (radius - 2),
+                        y: badgeCenter.y + uy * (radius - 2)
+                    )
+                    let halfWidth: CGFloat = 5.5
+                    ctx.setFillColor(color.cgColor)
+                    ctx.move(to: CGPoint(x: base.x + px * halfWidth, y: base.y + py * halfWidth))
+                    ctx.addLine(to: tail)
+                    ctx.addLine(to: CGPoint(x: base.x - px * halfWidth, y: base.y - py * halfWidth))
+                    ctx.closePath()
+                    ctx.fillPath()
+                }
+            }
             ctx.setFillColor(color.cgColor)
-            ctx.fillEllipse(in: bounds)
+            ctx.fillEllipse(in: badgeBounds)
         }
 
         let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
@@ -621,17 +908,20 @@ final class NumberAnnotation: Annotation {
         ]
         let size = (text as NSString).size(withAttributes: attrs)
         let textPoint = CGPoint(
-            x: bounds.midX - size.width / 2,
-            y: bounds.midY - size.height / 2
+            x: badgeBounds.midX - size.width / 2,
+            y: badgeBounds.midY - size.height / 2
         )
         (text as NSString).draw(at: textPoint, withAttributes: attrs)
     }
 
     func hitTest(_ point: CGPoint) -> Bool {
-        let dx = point.x - bounds.midX
-        let dy = point.y - bounds.midY
-        let radius = bounds.width / 2
-        return dx * dx + dy * dy <= radius * radius
+        let dx = point.x - badgeCenter.x
+        let dy = point.y - badgeCenter.y
+        if dx * dx + dy * dy <= radius * radius { return true }
+        if let tail = tailPoint {
+            return distanceFromPointToLine(point: point, lineStart: badgeCenter, lineEnd: tail) < 8
+        }
+        return false
     }
 }
 

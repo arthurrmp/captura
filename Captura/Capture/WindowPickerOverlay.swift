@@ -88,6 +88,12 @@ private final class WindowPickerView: NSView {
     private let screen: NSScreen
     private var hoveredWindow: WindowPickerOverlay.WindowInfo?
 
+    /// Height of the global Cocoa coordinate space (primary screen's top edge),
+    /// used to flip between Cocoa (bottom-left) and CG/SCK (top-left) coordinates.
+    private var primaryMaxY: CGFloat {
+        NSScreen.screens.first?.frame.maxY ?? 0
+    }
+
     override var acceptsFirstResponder: Bool { true }
 
     init(frame: NSRect, windowInfos: [WindowPickerOverlay.WindowInfo], screen: NSScreen) {
@@ -117,10 +123,12 @@ private final class WindowPickerView: NSView {
         bounds.fill()
 
         if let hovered = hoveredWindow {
-            let screenFrame = screen.frame
+            // SCWindow frames are CG-global (top-left origin); map into this
+            // overlay's local Cocoa space.
+            let globalCocoaBottom = primaryMaxY - (hovered.frame.origin.y + hovered.frame.height)
             let windowRect = NSRect(
-                x: hovered.frame.origin.x - screenFrame.origin.x,
-                y: screenFrame.height - (hovered.frame.origin.y - screenFrame.origin.y) - hovered.frame.height,
+                x: hovered.frame.origin.x - screen.frame.origin.x,
+                y: globalCocoaBottom - screen.frame.origin.y,
                 width: hovered.frame.width,
                 height: hovered.frame.height
             )
@@ -159,9 +167,10 @@ private final class WindowPickerView: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        // Local Cocoa point → CG-global (top-left origin) to match SCWindow frames.
         let screenPoint = NSPoint(
             x: point.x + screen.frame.origin.x,
-            y: screen.frame.maxY - point.y
+            y: primaryMaxY - (point.y + screen.frame.origin.y)
         )
 
         hoveredWindow = windowInfos.first { info in
