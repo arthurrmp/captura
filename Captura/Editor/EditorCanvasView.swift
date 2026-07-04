@@ -32,6 +32,52 @@ final class EditorCanvasView: NSView {
 
     var isTextSelectionActive: Bool { textBlocks != nil }
 
+    // Pick mode: interactive choice among detected subjects / QR codes.
+    struct PickTarget {
+        let rect: CGRect        // canvas coordinates
+        let mask: CGImage?      // optional silhouette (subjects)
+        let label: String
+    }
+    private var pickTargets: [PickTarget]?
+    private var pickAllowsMultiple = false
+    private var pickedIndices: Set<Int> = []
+    private var hoveredPickIndex: Int?
+    private var onPickCommit: (([Int]) -> Void)?
+
+    var isPickingActive: Bool { pickTargets != nil }
+
+    /// Enters pick mode. Single mode commits on click; multiple mode toggles
+    /// on click and commits on Return (via `commitPicking`).
+    func enterPicking(_ targets: [PickTarget], allowsMultiple: Bool, commit: @escaping ([Int]) -> Void) {
+        exitTextSelection()
+        deselectAll()
+        pickTargets = targets
+        pickAllowsMultiple = allowsMultiple
+        pickedIndices = []
+        hoveredPickIndex = nil
+        onPickCommit = commit
+        needsDisplay = true
+        refreshCursor()
+    }
+
+    func exitPicking() {
+        pickTargets = nil
+        pickedIndices = []
+        hoveredPickIndex = nil
+        onPickCommit = nil
+        needsDisplay = true
+        refreshCursor()
+    }
+
+    /// Commits the current multi-selection (Return key).
+    func commitPicking() {
+        guard isPickingActive, pickAllowsMultiple, !pickedIndices.isEmpty else { return }
+        let chosen = pickedIndices.sorted()
+        let commit = onPickCommit
+        exitPicking()
+        commit?(chosen)
+    }
+
     private(set) var cropRect: CGRect?
 
     var mode: EditorMode = .tool(.arrow) {
@@ -89,6 +135,26 @@ final class EditorCanvasView: NSView {
     /// The image's rect in canvas coordinates.
     var imageRect: CGRect {
         CGRect(origin: .zero, size: image.size)
+    }
+
+    /// True when the image genuinely has see-through pixels (after subject
+    /// lift). Drawn over a checkerboard, and growth fill is skipped.
+    private(set) lazy var imageHasTransparency: Bool = Self.hasTransparency(image)
+
+    static func hasTransparency(_ image: NSImage) -> Bool {
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              cgImage.alphaInfo != .none, cgImage.alphaInfo != .noneSkipFirst, cgImage.alphaInfo != .noneSkipLast
+        else { return false }
+        let side = 48
+        var buffer = [UInt8](repeating: 0, count: side * side)
+        guard let ctx = CGContext(
+            data: &buffer, width: side, height: side,
+            bitsPerComponent: 8, bytesPerRow: side,
+            space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue
+        ) else { return false }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+        return buffer.contains { $0 < 200 }
     }
 
     /// Fill for canvas area exposed by overhanging annotations, the
@@ -179,6 +245,7 @@ final class EditorCanvasView: NSView {
 
     /// The cursor that makes sense for whatever is under the pointer.
     private func cursor(at point: CGPoint) -> NSCursor {
+        if isPickingActive { return .pointingHand }
         if isTextSelectionActive { return .iBeam }
 
         if let field = textField, field.frame.insetBy(dx: -2, dy: -2).contains(point) {
@@ -249,6 +316,15 @@ final class EditorCanvasView: NSView {
             return
         }
         let point = convert(event.locationInWindow, from: nil)
+
+        if isPickingActive, let targets = pickTargets {
+            let hovered = targets.indices.last { targets[$0].rect.insetBy(dx: -6, dy: -6).contains(point) }
+            if hovered != hoveredPickIndex {
+                hoveredPickIndex = hovered
+                needsDisplay = true
+            }
+        }
+
         cursor(at: point).set()
     }
 
@@ -260,9 +336,13 @@ final class EditorCanvasView: NSView {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
 
         // Live preview of the grown canvas: overhanging annotations extend
-        // the image with its own border color, Shottr-style.
+        // the image with its own border color, Shottr-style. Transparent
+        // images (after subject lift) get a checkerboard instead, and no
+        // color fill.
         let content = expandedContentRect(includeTemp: true)
-        if content != imageRect {
+        if imageHasTransparency {
+            drawCheckerboard(in: content, ctx: ctx)
+        } else if content != imageRect {
             ctx.setFillColor(edgeFillColor.cgColor)
             ctx.fill(content)
         }
@@ -294,6 +374,88 @@ final class EditorCanvasView: NSView {
 
         if activeHandle == .strokeControl, let annotation = activeAnnotation {
             drawStrokeWidthLabel(for: annotation)
+        }
+
+        if isPickingActive {
+            drawPickOverlay(in: ctx)
+        }
+    }
+
+    /// The classic transparency checkerboard, drawn behind see-through images.
+    private func drawCheckerboard(in rect: CGRect, ctx: CGContext) {
+        ctx.saveGState()
+        ctx.clip(to: rect)
+        ctx.setFillColor(NSColor(white: 0.16, alpha: 1).cgColor)
+        ctx.fill(rect)
+        ctx.setFillColor(NSColor(white: 0.22, alpha: 1).cgColor)
+        let square: CGFloat = 8
+        var y = rect.minY
+        var row = 0
+        while y < rect.maxY {
+            var x = rect.minX + (row % 2 == 0 ? 0 : square)
+            while x < rect.maxX {
+                ctx.fill(CGRect(x: x, y: y, width: square, height: square))
+                x += square * 2
+            }
+            y += square
+            row += 1
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawPickOverlay(in ctx: CGContext) {
+        guard let targets = pickTargets else { return }
+
+        ctx.setFillColor(NSColor.black.withAlphaComponent(0.4).cgColor)
+        ctx.fill(bounds)
+
+        for (index, target) in targets.enumerated() {
+            let isHovered = hoveredPickIndex == index
+            let isPicked = pickedIndices.contains(index)
+            let accent = NSColor.controlAccentColor
+
+            if let mask = target.mask {
+                // Silhouette highlight: tint exactly the subject's pixels.
+                ctx.saveGState()
+                ctx.clip(to: imageRect, mask: mask)
+                if isPicked || isHovered {
+                    ctx.setFillColor(accent.withAlphaComponent(isPicked ? 0.5 : 0.35).cgColor)
+                } else {
+                    ctx.setFillColor(NSColor.white.withAlphaComponent(0.22).cgColor)
+                }
+                ctx.fill(imageRect)
+                ctx.restoreGState()
+            } else {
+                let rect = target.rect.insetBy(dx: -4, dy: -4)
+                let path = CGPath(roundedRect: rect, cornerWidth: 6, cornerHeight: 6, transform: nil)
+                ctx.addPath(path)
+                ctx.setFillColor(
+                    (isPicked || isHovered ? accent.withAlphaComponent(0.3) : NSColor.white.withAlphaComponent(0.15)).cgColor
+                )
+                ctx.fillPath()
+                ctx.addPath(path)
+                ctx.setStrokeColor((isHovered || isPicked ? accent : NSColor.white.withAlphaComponent(0.6)).cgColor)
+                ctx.setLineWidth(isHovered ? 2.5 : 1.5)
+                ctx.strokePath()
+            }
+
+            // Label badge above the target.
+            let text = target.label
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+                .foregroundColor: NSColor.white,
+            ]
+            let size = (text as NSString).size(withAttributes: attrs)
+            let badge = NSRect(
+                x: target.rect.midX - size.width / 2 - 7,
+                y: min(target.rect.maxY + 6, bounds.maxY - size.height - 10),
+                width: size.width + 14,
+                height: size.height + 6
+            )
+            let bg = NSBezierPath(roundedRect: badge, xRadius: badge.height / 2, yRadius: badge.height / 2)
+            ((isHovered || isPicked) ? NSColor.controlAccentColor : NSColor.black.withAlphaComponent(0.75)).setFill()
+            bg.fill()
+            (text as NSString).draw(at: NSPoint(x: badge.origin.x + 7, y: badge.origin.y + 3), withAttributes: attrs)
         }
     }
 
@@ -406,6 +568,25 @@ final class EditorCanvasView: NSView {
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         commitTextEditing()
+
+        if isPickingActive {
+            guard let targets = pickTargets,
+                  let index = targets.indices.last(where: { targets[$0].rect.insetBy(dx: -6, dy: -6).contains(point) })
+            else { return }
+            if pickAllowsMultiple {
+                if pickedIndices.contains(index) {
+                    pickedIndices.remove(index)
+                } else {
+                    pickedIndices.insert(index)
+                }
+                needsDisplay = true
+            } else {
+                let commit = onPickCommit
+                exitPicking()
+                commit?([index])
+            }
+            return
+        }
 
         if isTextSelectionActive {
             textSelectionStart = point
@@ -852,6 +1033,7 @@ final class EditorCanvasView: NSView {
     private func replaceImage(with newImage: NSImage) {
         image = newImage
         edgeFillColor = Self.dominantEdgeColor(of: newImage)
+        imageHasTransparency = Self.hasTransparency(newImage)
         let margin = Self.contentMargin
         setFrameSize(NSSize(
             width: newImage.size.width + margin * 2,
@@ -1265,7 +1447,7 @@ final class EditorCanvasView: NSView {
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = nsCtx
 
-        if contentRect != imageRect {
+        if contentRect != imageRect, !imageHasTransparency {
             ctx.setFillColor(edgeFillColor.cgColor)
             ctx.fill(contentRect)
         }

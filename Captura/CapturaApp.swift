@@ -459,9 +459,11 @@ final class AppState: ObservableObject {
         }
     }
 
-    func openEditor(with image: NSImage) {
+    @discardableResult
+    func openEditor(with image: NSImage) -> EditorWindowController {
         let controller = EditorWindowController(image: image, ocrService: ocrService, preferences: preferences)
         controller.showWindow(nil)
+        return controller
     }
 
     func openFromHistory(_ item: HistoryItem) {
@@ -542,7 +544,10 @@ final class AppState: ObservableObject {
             controller.addPreviewOverhangAnnotations()
         }
         if arguments.contains("--preview-qr") {
-            openEditor(with: Self.qrPreviewImage())
+            let controller = openEditor(with: Self.qrPreviewImage())
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                controller.openQR()
+            }
         }
         if arguments.contains("--preview-fullscreen") {
             startFullscreenCapture()
@@ -694,12 +699,14 @@ final class AppState: ObservableObject {
         image.lockFocus()
         NSColor(calibratedWhite: 0.93, alpha: 1).setFill()
         NSRect(origin: .zero, size: size).fill()
-        if let filter = CIFilter(name: "CIQRCodeGenerator") {
-            filter.setValue("https://github.com/arthurrmp/captura".data(using: .utf8), forKey: "inputMessage")
-            if let output = filter.outputImage {
-                let scaled = output.transformed(by: CGAffineTransform(scaleX: 10, y: 10))
-                if let cg = CIContext().createCGImage(scaled, from: scaled.extent) {
-                    NSImage(cgImage: cg, size: .zero).draw(in: NSRect(x: 300, y: 160, width: 300, height: 300))
+        for (payload, x) in [("https://github.com/arthurrmp/captura", CGFloat(120)), ("https://shottr.cc", CGFloat(520))] {
+            if let filter = CIFilter(name: "CIQRCodeGenerator") {
+                filter.setValue(payload.data(using: .utf8), forKey: "inputMessage")
+                if let output = filter.outputImage {
+                    let scaled = output.transformed(by: CGAffineTransform(scaleX: 10, y: 10))
+                    if let cg = CIContext().createCGImage(scaled, from: scaled.extent) {
+                        NSImage(cgImage: cg, size: .zero).draw(in: NSRect(x: x, y: 180, width: 260, height: 260))
+                    }
                 }
             }
         }

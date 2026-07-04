@@ -263,13 +263,22 @@ final class EditorWindowController: NSWindowController {
             default: canvasView.nudgeSelection(dx: 0, dy: step)
             }
             return true
-        case 36, 76: // Return, Enter, apply pending crop
+        case 36, 76: // Return, Enter: commit picks / apply pending crop
+            if canvasView.isPickingActive {
+                canvasView.commitPicking()
+                return true
+            }
             if case .crop = canvasView.mode, canvasView.hasCropSelection {
                 applyCrop()
                 return true
             }
             return false
         case 53: // Escape
+            if canvasView.isPickingActive {
+                canvasView.exitPicking()
+                state.showToast(icon: "xmark.circle", "Canceled")
+                return true
+            }
             if canvasView.isTextSelectionActive {
                 canvasView.exitTextSelection()
             } else if canvasView.hasCropSelection {
@@ -347,16 +356,27 @@ final class EditorWindowController: NSWindowController {
         canvasView.needsDisplay = true
     }
 
-    /// Cuts the subject out of the capture (Vision foreground instance
-    /// masking, fully on-device), leaving a transparent background. The image
-    /// keeps its size so annotations stay aligned; undo restores the original.
+    /// Cuts subjects out of the capture (Vision foreground instance
+    /// masking, on-device). One subject applies immediately; several enter
+    /// pick mode: hover highlights each silhouette, click toggles, Return
+    /// applies the chosen set on a transparent background.
     func liftSubject() {
-        state.showToast(icon: "person.and.background.dotted", "Removing background\u{2026}")
+        if canvasView.isPickingActive {
+            canvasView.exitPicking()
+            return
+        }
+        state.showToast(icon: "person.and.background.dotted", "Detecting subjects\u{2026}")
         let original = canvasView.image
         guard let cgImage = original.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
 
         Task { [weak self] in
-            let lifted = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+            struct SubjectHit {
+                let instance: Int
+                let mask: CGImage
+                let rect: CGRect  // canvas points, bottom-left origin
+            }
+
+            let result = await Task.detached(priority: .userInitiated) { () -> (VNInstanceMaskObservation, VNImageRequestHandler, [SubjectHit])? in
                 let request = VNGenerateForegroundInstanceMaskRequest()
                 let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
                 do {
@@ -364,50 +384,149 @@ final class EditorWindowController: NSWindowController {
                 } catch {
                     return nil
                 }
-                guard let observation = request.results?.first,
-                      !observation.allInstances.isEmpty,
-                      let buffer = try? observation.generateMaskedImage(
-                          ofInstances: observation.allInstances,
-                          from: handler,
-                          croppedToInstancesExtent: false
-                      )
-                else { return nil }
-                let ciImage = CIImage(cvPixelBuffer: buffer)
-                return CIContext().createCGImage(ciImage, from: ciImage.extent)
+                guard let observation = request.results?.first, !observation.allInstances.isEmpty else { return nil }
+
+                var hits: [SubjectHit] = []
+                for instance in observation.allInstances {
+                    guard let buffer = try? observation.generateScaledMaskForImage(forInstances: [instance], from: handler) else { continue }
+                    let ciImage = CIImage(cvPixelBuffer: buffer)
+                    let gray = CGColorSpaceCreateDeviceGray()
+                    guard let mask = CIContext().createCGImage(ciImage, from: ciImage.extent, format: .L8, colorSpace: gray) else { continue }
+                    guard let rect = Self.maskBounds(mask, imageSize: original.size) else { continue }
+                    hits.append(SubjectHit(instance: instance, mask: mask, rect: rect))
+                }
+                guard !hits.isEmpty else { return nil }
+                return (observation, handler, hits)
             }.value
 
             guard let self else { return }
-            guard let lifted else {
+            guard let (observation, handler, hits) = result else {
                 state.showToast(icon: "person.slash", "No subject found")
                 return
             }
-            canvasView.applyImageEdit(NSImage(cgImage: lifted, size: original.size))
-            Haptics.tap()
-            state.showToast(icon: "person.and.background.dotted", "Background removed")
+
+            func apply(_ instances: IndexSet) {
+                Task { @MainActor [weak self] in
+                    let lifted = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+                        guard let buffer = try? observation.generateMaskedImage(
+                            ofInstances: instances,
+                            from: handler,
+                            croppedToInstancesExtent: false
+                        ) else { return nil }
+                        let ciImage = CIImage(cvPixelBuffer: buffer)
+                        return CIContext().createCGImage(ciImage, from: ciImage.extent)
+                    }.value
+                    guard let self, let lifted else { return }
+                    canvasView.applyImageEdit(NSImage(cgImage: lifted, size: original.size))
+                    Haptics.tap()
+                    state.showToast(icon: "person.and.background.dotted", "Background removed")
+                }
+            }
+
+            if hits.count == 1 {
+                apply(IndexSet(hits.map(\.instance)))
+                return
+            }
+
+            let targets = hits.enumerated().map { index, hit in
+                EditorCanvasView.PickTarget(rect: hit.rect, mask: hit.mask, label: "Subject \(index + 1)")
+            }
+            canvasView.enterPicking(targets, allowsMultiple: true) { chosen in
+                apply(IndexSet(chosen.map { hits[$0].instance }))
+            }
+            state.showToast(icon: "person.2", "\(hits.count) subjects. Click to choose, Return applies")
         }
     }
 
-    /// Detects a QR code in the capture; the action bar shows an Open button
-    /// when one is present.
+    /// Bounding rect of a mask's lit pixels, in canvas coordinates.
+    nonisolated private static func maskBounds(_ mask: CGImage, imageSize: CGSize) -> CGRect? {
+        let side = 96
+        var buffer = [UInt8](repeating: 0, count: side * side)
+        guard let ctx = CGContext(
+            data: &buffer, width: side, height: side,
+            bitsPerComponent: 8, bytesPerRow: side,
+            space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else { return nil }
+        ctx.draw(mask, in: CGRect(x: 0, y: 0, width: side, height: side))
+
+        var minX = side, maxX = -1, minY = side, maxY = -1
+        for y in 0..<side {
+            for x in 0..<side where buffer[y * side + x] > 32 {
+                minX = min(minX, x); maxX = max(maxX, x)
+                minY = min(minY, y); maxY = max(maxY, y)
+            }
+        }
+        guard maxX >= minX, maxY >= minY else { return nil }
+        // Buffer row 0 is the mask's top; canvas is bottom-left origin.
+        let sx = imageSize.width / CGFloat(side)
+        let sy = imageSize.height / CGFloat(side)
+        return CGRect(
+            x: CGFloat(minX) * sx,
+            y: imageSize.height - CGFloat(maxY + 1) * sy,
+            width: CGFloat(maxX - minX + 1) * sx,
+            height: CGFloat(maxY - minY + 1) * sy
+        )
+    }
+
+    /// Detects QR codes in the capture; the action bar shows an Open button
+    /// when any are present.
     private func detectQRCode() {
         let image = canvasView.image
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        let size = image.size
         Task { [weak self] in
-            let payload = await Task.detached(priority: .utility) { () -> String? in
+            let codes = await Task.detached(priority: .utility) { () -> [(String, CGRect)] in
                 let request = VNDetectBarcodesRequest()
                 request.symbologies = [.qr]
                 let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
                 try? handler.perform([request])
-                return request.results?.compactMap(\.payloadStringValue).first
+                return (request.results ?? []).compactMap { observation in
+                    guard let payload = observation.payloadStringValue else { return nil }
+                    // Vision boxes are normalized with a bottom-left origin,
+                    // same as the canvas.
+                    let box = observation.boundingBox
+                    let rect = CGRect(
+                        x: box.minX * size.width,
+                        y: box.minY * size.height,
+                        width: box.width * size.width,
+                        height: box.height * size.height
+                    )
+                    return (payload, rect)
+                }
             }.value
-            guard let self, let payload else { return }
-            state.qrPayload = payload
-            state.showToast(icon: "qrcode", "QR code detected. Q opens it")
+            guard let self, !codes.isEmpty else { return }
+            qrCodes = codes
+            state.qrPayload = codes[0].0
+            state.showToast(
+                icon: "qrcode",
+                codes.count == 1 ? "QR code detected. Q opens it" : "\(codes.count) QR codes detected. Q to choose"
+            )
         }
     }
 
+    private var qrCodes: [(String, CGRect)] = []
+
     func openQR() {
-        guard let payload = state.qrPayload else { return }
+        if canvasView.isPickingActive {
+            canvasView.exitPicking()
+            return
+        }
+        guard !qrCodes.isEmpty else { return }
+        if qrCodes.count == 1 {
+            act(onQRPayload: qrCodes[0].0)
+            return
+        }
+        let targets = qrCodes.map { payload, rect in
+            EditorCanvasView.PickTarget(rect: rect, mask: nil, label: String(payload.prefix(28)))
+        }
+        canvasView.enterPicking(targets, allowsMultiple: false) { [weak self] chosen in
+            guard let self, let index = chosen.first else { return }
+            act(onQRPayload: qrCodes[index].0)
+        }
+    }
+
+    private func act(onQRPayload payload: String) {
         if let url = URL(string: payload), let scheme = url.scheme,
            ["http", "https", "mailto", "tel", "facetime"].contains(scheme.lowercased()) {
             NSWorkspace.shared.open(url)
