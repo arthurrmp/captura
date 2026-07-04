@@ -1247,6 +1247,36 @@ final class EditorCanvasView: NSView {
         needsDisplay = true
     }
 
+    /// Adds several annotations as ONE undoable step (face blur batch).
+    func addAnnotations(_ batch: [Annotation]) {
+        guard !batch.isEmpty else { return }
+        annotations.append(contentsOf: batch)
+        let ids = Set(batch.map(\.id))
+        undoActions.append(.edit(
+            revert: { [weak self] in self?.annotations.removeAll { ids.contains($0.id) } },
+            reapply: { [weak self] in self?.annotations.append(contentsOf: batch) }
+        ))
+        redoActions.removeAll()
+        onAnnotationsChanged?()
+        needsDisplay = true
+    }
+
+    /// Removes annotations by id as ONE undoable step. Returns the removed.
+    @discardableResult
+    func removeAnnotations(ids: Set<UUID>) -> [Annotation] {
+        let removed = annotations.filter { ids.contains($0.id) }
+        guard !removed.isEmpty else { return [] }
+        annotations.removeAll { ids.contains($0.id) }
+        undoActions.append(.edit(
+            revert: { [weak self] in self?.annotations.append(contentsOf: removed) },
+            reapply: { [weak self] in self?.annotations.removeAll { ids.contains($0.id) } }
+        ))
+        redoActions.removeAll()
+        onAnnotationsChanged?()
+        needsDisplay = true
+        return removed
+    }
+
     func removeAnnotation(_ annotation: Annotation) {
         annotations.removeAll { $0.id == annotation.id }
         undoActions.append(.remove(annotation))

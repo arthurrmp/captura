@@ -48,6 +48,8 @@ A full-bleed canvas under floating Liquid Glass palettes:
 - **Export backgrounds**: wrap the capture in a flat color or gradient with padding, rounded corners, and a soft shadow, ready for posting
 - **Remove background** (<kbd>U</kbd>): cuts the subject out with Apple's on-device foreground masking, leaving a transparent background. Pairs with export backgrounds
 - **QR aware**: captures containing a QR code get an Open button (<kbd>Q</kbd>) that launches links or copies the payload
+- **Blur all faces** (<kbd>F</kbd>): one keystroke drops a blur over every detected face; press again to remove. On-device face detection
+- **Translate text** (<kbd>⌘T</kbd>): OCRs the capture and translates it with Apple's on-device Translation framework; result lands on the clipboard
 - **Pin to screen**: float any capture as an always-on-top window across Spaces
 - **Drag-out chip**: drag the thumbnail straight into Finder, Slack, or Mail as a PNG
 - Full undo/redo across annotations, edits, and crops; toast feedback; haptic ticks on tool changes
@@ -84,6 +86,8 @@ All rebindable in Preferences.
 | <kbd>P</kbd> | Pin to screen |
 | <kbd>U</kbd> | Remove background |
 | <kbd>Q</kbd> | Open detected QR code |
+| <kbd>F</kbd> | Blur all faces (toggle) |
+| <kbd>⌘T</kbd> | Translate captured text |
 | <kbd>⌘R</kbd> | Live Text selection |
 | <kbd>⌘C</kbd> / <kbd>⌘S</kbd> | Copy / Save |
 | <kbd>⌘Z</kbd> / <kbd>⇧⌘Z</kbd> | Undo / Redo |

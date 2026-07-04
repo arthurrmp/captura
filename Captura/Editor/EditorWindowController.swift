@@ -122,7 +122,9 @@ final class EditorWindowController: NSWindowController {
             ocr: { [weak self] in self?.performOCR() },
             pin: { [weak self] in self?.pinToScreen() },
             liftSubject: { [weak self] in self?.liftSubject() },
-            openQR: { [weak self] in self?.openQR() }
+            openQR: { [weak self] in self?.openQR() },
+            blurFaces: { [weak self] in self?.blurFaces() },
+            translate: { [weak self] in self?.translateCapture() }
         )
 
         detectQRCode()
@@ -237,6 +239,8 @@ final class EditorWindowController: NSWindowController {
                 saveToFile()
             case "r":
                 performOCR()
+            case "t":
+                translateCapture()
             case "w", "q":
                 // ⌘Q here almost always means "close the editor", not "kill
                 // Captura's hotkeys", quitting stays available in the panel.
@@ -310,6 +314,9 @@ final class EditorWindowController: NSWindowController {
             return true
         case "u":
             liftSubject()
+            return true
+        case "f":
+            blurFaces()
             return true
         case "q":
             guard state.qrPayload != nil else { return false }
@@ -453,6 +460,75 @@ final class EditorWindowController: NSWindowController {
                 enterSubjectPicking(liftSession!)
                 state.showToast(icon: "person.2", "\(hits.count) subjects. Click to choose, Return applies")
             }
+        }
+    }
+
+    /// Toggle: blurs every detected face as one undoable batch; pressing
+    /// again removes those blurs.
+    private var faceBlurIds: Set<UUID> = []
+
+    func blurFaces() {
+        // Toggle off: our face blurs are still present.
+        let existing = faceBlurIds.filter { id in canvasView.annotations.contains { $0.id == id } }
+        if !existing.isEmpty {
+            canvasView.removeAnnotations(ids: existing)
+            faceBlurIds = []
+            Haptics.tap()
+            state.showToast(icon: "face.dashed", "Face blur removed")
+            return
+        }
+
+        state.showToast(icon: "face.dashed", "Looking for faces\u{2026}")
+        let image = canvasView.image
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        let size = image.size
+
+        Task { [weak self] in
+            let faces = await Task.detached(priority: .userInitiated) { () -> [CGRect] in
+                let request = VNDetectFaceRectanglesRequest()
+                let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+                try? handler.perform([request])
+                return (request.results ?? []).map { observation in
+                    // Vision boxes are normalized, bottom-left origin like the
+                    // canvas. Pad generously so hair and chin are covered.
+                    let box = observation.boundingBox
+                    let rect = CGRect(
+                        x: box.minX * size.width,
+                        y: box.minY * size.height,
+                        width: box.width * size.width,
+                        height: box.height * size.height
+                    )
+                    return rect.insetBy(dx: -rect.width * 0.22, dy: -rect.height * 0.28)
+                }
+            }.value
+
+            guard let self else { return }
+            guard !faces.isEmpty else {
+                state.showToast(icon: "face.dashed", "No faces found")
+                return
+            }
+            let blurs = faces.map { rect in
+                BlurAnnotation(bounds: rect, blurRadius: max(12, rect.width / 6))
+            }
+            canvasView.addAnnotations(blurs)
+            faceBlurIds = Set(blurs.map(\.id))
+            Haptics.tap()
+            state.showToast(icon: "face.dashed", faces.count == 1 ? "Blurred 1 face. F removes" : "Blurred \(faces.count) faces. F removes")
+        }
+    }
+
+    /// OCRs the capture and hands the text to the Translation framework
+    /// (on-device); the translated text lands on the clipboard.
+    func translateCapture() {
+        state.showToast(icon: "translate", "Reading text\u{2026}")
+        Task { [weak self] in
+            guard let self else { return }
+            let text = await ocrService.recognizeAllText(in: canvasView.image)
+            guard !text.isEmpty else {
+                state.showToast(icon: "text.magnifyingglass", "No text found")
+                return
+            }
+            state.requestTranslation(text)
         }
     }
 

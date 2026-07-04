@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Translation
 import UniformTypeIdentifiers
 
 // MARK: - Editor state
@@ -137,6 +138,19 @@ final class EditorState: ObservableObject {
     @Published var qrPayload: String?
     /// True while the capture currently shows a lifted subject (toggle state).
     @Published var isSubjectLifted = false
+    /// Text pending translation plus the session trigger (Translation
+    /// framework sessions live on a SwiftUI task modifier).
+    @Published var translationConfig: TranslationSession.Configuration?
+    var translationText = ""
+
+    func requestTranslation(_ text: String) {
+        translationText = text
+        if translationConfig == nil {
+            translationConfig = TranslationSession.Configuration()
+        } else {
+            translationConfig?.invalidate()
+        }
+    }
     @Published private(set) var toast: Toast?
 
     struct Toast: Equatable {
@@ -169,6 +183,8 @@ struct EditorActions {
     var pin: () -> Void = {}
     var liftSubject: () -> Void = {}
     var openQR: () -> Void = {}
+    var blurFaces: () -> Void = {}
+    var translate: () -> Void = {}
 }
 
 /// Drag payload that renders the annotated capture to a PNG file on drop.
@@ -227,6 +243,19 @@ struct EditorRootView: View {
                 Spacer()
             }
             .padding(.top, 8)
+        }
+        .translationTask(state.translationConfig) { session in
+            let text = state.translationText
+            guard !text.isEmpty else { return }
+            do {
+                let response = try await session.translate(text)
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(response.targetText, forType: .string)
+                let snippet = response.targetText.prefix(48).replacingOccurrences(of: "\n", with: " ")
+                state.showToast(icon: "translate", "Copied: \(snippet)\u{2026}")
+            } catch {
+                state.showToast(icon: "translate", "Translation unavailable for this text")
+            }
         }
     }
 
@@ -547,6 +576,18 @@ private struct ActionBar: View {
                         label: "Pin to Screen",
                         shortcut: "P",
                         action: actions.pin
+                    )
+                    PaletteButton(
+                        icon: "face.dashed",
+                        label: "Blur Faces",
+                        shortcut: "F",
+                        action: actions.blurFaces
+                    )
+                    PaletteButton(
+                        icon: "translate",
+                        label: "Translate Text",
+                        shortcut: "\u{2318}T",
+                        action: actions.translate
                     )
                     if state.qrPayload != nil {
                         PaletteButton(
