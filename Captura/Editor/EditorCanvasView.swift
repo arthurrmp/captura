@@ -146,15 +146,19 @@ final class EditorCanvasView: NSView {
               cgImage.alphaInfo != .none, cgImage.alphaInfo != .noneSkipFirst, cgImage.alphaInfo != .noneSkipLast
         else { return false }
         let side = 48
-        var buffer = [UInt8](repeating: 0, count: side * side)
+        var buffer = [UInt8](repeating: 0, count: side * side * 4)
         guard let ctx = CGContext(
             data: &buffer, width: side, height: side,
-            bitsPerComponent: 8, bytesPerRow: side,
-            space: CGColorSpaceCreateDeviceGray(),
-            bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue
+            bitsPerComponent: 8, bytesPerRow: side * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return false }
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
-        return buffer.contains { $0 < 200 }
+        // Alpha lives in every 4th byte with premultipliedLast.
+        for i in stride(from: 3, to: buffer.count, by: 4) where buffer[i] < 200 {
+            return true
+        }
+        return false
     }
 
     /// Fill for canvas area exposed by overhanging annotations, the

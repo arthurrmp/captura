@@ -549,6 +549,13 @@ final class AppState: ObservableObject {
                 controller.openQR()
             }
         }
+        if arguments.contains("--test-lift-undo") {
+            let controller = openEditor(with: Self.previewImage())
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                controller.debugVerifyImageEditUndo()
+                exit(0)
+            }
+        }
         if arguments.contains("--preview-fullscreen") {
             startFullscreenCapture()
         }

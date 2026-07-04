@@ -87,7 +87,12 @@ final class EditorWindowController: NSWindowController {
             state.canRedo = !canvasView.redoActions.isEmpty
         }
         canvasView.onImageChanged = { [weak self] image in
-            self?.state.backdropImage = image
+            guard let self else { return }
+            // The blurred backdrop echo looks glitchy when built from a
+            // transparent image (after subject lift); keep the last opaque one.
+            if !canvasView.imageHasTransparency {
+                state.backdropImage = image
+            }
         }
         canvasView.onSelectionChanged = { [weak self] in
             self?.syncStateFromSelection()
@@ -419,7 +424,7 @@ final class EditorWindowController: NSWindowController {
                     guard let self, let lifted else { return }
                     canvasView.applyImageEdit(NSImage(cgImage: lifted, size: original.size))
                     Haptics.tap()
-                    state.showToast(icon: "person.and.background.dotted", "Background removed")
+                    state.showToast(icon: "person.and.background.dotted", "Background removed. \u{2318}Z restores")
                 }
             }
 
@@ -536,6 +541,27 @@ final class EditorWindowController: NSWindowController {
             NSPasteboard.general.setString(payload, forType: .string)
             state.showToast(icon: "doc.on.clipboard.fill", "QR contents copied")
         }
+    }
+
+    /// Dev check (--test-lift-undo): image edit -> undo -> redo round trip.
+    func debugVerifyImageEditUndo() {
+        let before = canvasView.image
+        let transparent = NSImage(size: before.size)
+        transparent.lockFocus()
+        NSColor.systemRed.setFill()
+        NSBezierPath(ovalIn: NSRect(x: 40, y: 40, width: 200, height: 200)).fill()
+        transparent.unlockFocus()
+
+        canvasView.applyImageEdit(transparent)
+        let applied = canvasView.image === transparent
+        let transparencyFlag = canvasView.imageHasTransparency
+        canvasView.performUndo()
+        let restored = canvasView.image === before
+        let flagBack = !canvasView.imageHasTransparency
+        canvasView.performRedo()
+        let redone = canvasView.image === transparent
+        canvasView.performUndo()
+        AppState.debugLog("lift-undo check: applied=\(applied) flag=\(transparencyFlag) restored=\(restored) flagBack=\(flagBack) redone=\(redone)")
     }
 
     func pinToScreen() {
