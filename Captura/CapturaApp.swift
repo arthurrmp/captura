@@ -65,6 +65,17 @@ final class AppState: ObservableObject {
     init() {
         captureDelay = UserDefaults.standard.integer(forKey: "captureDelay")
 
+        let arguments = ProcessInfo.processInfo.arguments
+
+        // Dev flag: relive the onboarding (clears the completed marker).
+        if arguments.contains("--reset-onboarding") {
+            UserDefaults.standard.removeObject(forKey: "onboardingCompleted")
+        }
+
+        let isPreview = arguments.contains {
+            $0.hasPrefix("--preview") || $0.hasPrefix("--test-") || $0.hasPrefix("--dump-") || $0 == "--capture-menubar"
+        }
+
         hotkeyService.onAreaCapture = { [weak self] in self?.startAreaCapture() }
         hotkeyService.onWindowCapture = { [weak self] in self?.startWindowCapture() }
         hotkeyService.onFullscreenCapture = { [weak self] in self?.startFullscreenCapture() }
@@ -72,17 +83,22 @@ final class AppState: ObservableObject {
         hotkeyService.onOCRCapture = { [weak self] in self?.startOCRCapture() }
         hotkeyService.onRepeatLast = { [weak self] in self?.repeatLastCapture() }
         hotkeyService.onScrollCapture = { [weak self] in self?.startScrollCapture() }
-        hotkeyService.register(preferences: preferences)
 
-        // Re-register global hotkeys whenever any preference changes so edits
-        // in the Settings window take effect immediately.
-        preferences.objectWillChange
-            .debounce(for: .milliseconds(200), scheduler: RunLoop.main)
-            .sink { [weak self] in
-                guard let self else { return }
-                hotkeyService.register(preferences: preferences)
-            }
-            .store(in: &cancellables)
+        // Dev/preview instances must NOT register global hotkeys: they would
+        // steal them from the installed app while tests run.
+        if !isPreview {
+            hotkeyService.register(preferences: preferences)
+
+            // Re-register global hotkeys whenever any preference changes so
+            // edits in the Settings window take effect immediately.
+            preferences.objectWillChange
+                .debounce(for: .milliseconds(200), scheduler: RunLoop.main)
+                .sink { [weak self] in
+                    guard let self else { return }
+                    hotkeyService.register(preferences: preferences)
+                }
+                .store(in: &cancellables)
+        }
 
         // Republish nested preference changes so the scene (menu bar icon
         // visibility) and panel labels react immediately.
@@ -119,14 +135,15 @@ final class AppState: ObservableObject {
         // work in any text field.
         DispatchQueue.main.async { Self.installMainMenu() }
 
-        let arguments = ProcessInfo.processInfo.arguments
-        let isPreview = arguments.contains {
-            $0.hasPrefix("--preview") || $0.hasPrefix("--test-") || $0 == "--capture-menubar"
-        }
-
         if !isPreview, !UserDefaults.standard.bool(forKey: "onboardingCompleted") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                 self.showOnboarding()
+            }
+        }
+
+        if !isPreview {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                SystemShortcuts.offerTakeoverIfNeeded()
             }
         }
 
@@ -144,8 +161,21 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// stdout is block-buffered when piped, so preview debugging goes to a file.
+    /// Diagnostics are opt-in for normal runs (--verbose or CAPTURA_DEBUG=1)
+    /// and automatic for dev hooks; stdout is block-buffered when piped, so
+    /// logging goes to a file.
+    nonisolated static let debugLoggingEnabled: Bool = {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--verbose") { return true }
+        if ProcessInfo.processInfo.environment["CAPTURA_DEBUG"] != nil { return true }
+        return arguments.contains {
+            $0.hasPrefix("--preview") || $0.hasPrefix("--test-") || $0.hasPrefix("--dump-")
+                || $0.hasPrefix("--probe-") || $0 == "--capture-menubar" || $0.hasPrefix("--snapshot")
+        }
+    }()
+
     nonisolated static func debugLog(_ message: String) {
+        guard debugLoggingEnabled else { return }
         let line = "\(Date()) \(message)\n"
         let url = URL(fileURLWithPath: "/tmp/captura-debug.log")
         if let handle = try? FileHandle(forWritingTo: url) {
@@ -201,7 +231,7 @@ final class AppState: ObservableObject {
             return
         }
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 420),
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 560),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -391,7 +421,7 @@ final class AppState: ObservableObject {
     func startOCRCapture() {
         requireScreenAccess { [weak self] in
             guard let self else { return }
-            captureService.selectRegion { [weak self] region in
+            captureService.selectRegion(cursor: .textCapture) { [weak self] region in
                 guard let self, let region else { return }
                 Task {
                     guard let image = await self.captureService.captureRegion(region, roundedCorners: false) else {
@@ -511,6 +541,12 @@ final class AppState: ObservableObject {
             controller.showWindow(nil)
             controller.addPreviewOverhangAnnotations()
         }
+        if arguments.contains("--preview-qr") {
+            openEditor(with: Self.qrPreviewImage())
+        }
+        if arguments.contains("--preview-fullscreen") {
+            startFullscreenCapture()
+        }
         if arguments.contains("--preview-selection") {
             captureService.selectRegion { _ in }
         }
@@ -531,6 +567,22 @@ final class AppState: ObservableObject {
                 guard let self, let image else { return }
                 openEditor(with: image)
             }
+        }
+        if arguments.contains("--dump-cursors") {
+            for (name, cursor) in [("capture", NSCursor.capture), ("textCapture", NSCursor.textCapture)] {
+                let image = cursor.image
+                // Rasterize at 4x so the tiny cursor is inspectable.
+                let scaled = NSImage(size: NSSize(width: image.size.width * 4, height: image.size.height * 4))
+                scaled.lockFocus()
+                NSGraphicsContext.current?.imageInterpolation = .high
+                image.draw(in: NSRect(origin: .zero, size: scaled.size))
+                scaled.unlockFocus()
+                if let tiff = scaled.tiffRepresentation,
+                   let data = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                    try? data.write(to: URL(fileURLWithPath: "/tmp/captura-cursor-\(name).png"))
+                }
+            }
+            exit(0)
         }
         if arguments.contains("--preview-prefs") {
             showPreferences()
@@ -555,6 +607,9 @@ final class AppState: ObservableObject {
         if arguments.contains("--preview-onboarding") {
             showOnboarding()
         }
+        if arguments.contains("--preview-permissions") {
+            showOnboarding(startAtPermission: true)
+        }
         if arguments.contains("--preview-hud") {
             HUD.show(icon: "eyedropper.full", "#4A90D9 copied", swatch: .systemBlue, duration: 10)
         }
@@ -575,7 +630,7 @@ final class AppState: ObservableObject {
         if let index = arguments.firstIndex(of: "--snapshot-dir"), index + 1 < arguments.count {
             let dir = arguments[index + 1]
             Self.debugLog("snapshot scheduled to \(dir)")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) {
                 Self.debugLog("snapshotting \(NSApp.windows.count) windows")
                 Self.snapshotWindows(to: dir)
                 Self.debugLog("snapshot done, terminating")
@@ -608,6 +663,18 @@ final class AppState: ObservableObject {
     }
 
     private static func snapshotWindows(to dir: String) {
+        for window in NSApp.windows {
+            func findScroll(_ view: NSView) -> FittingScrollView? {
+                if let scroll = view as? FittingScrollView { return scroll }
+                for sub in view.subviews {
+                    if let found = findScroll(sub) { return found }
+                }
+                return nil
+            }
+            if let contentView = window.contentView, let scroll = findScroll(contentView) {
+                debugLog("at snapshot: mag=\(scroll.magnification) clipBounds=\(scroll.contentView.bounds) clipFrame=\(scroll.contentView.frame)")
+            }
+        }
         let url = URL(fileURLWithPath: dir, isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         for (index, window) in NSApp.windows.enumerated() {
@@ -618,6 +685,30 @@ final class AppState: ObservableObject {
             let name = "window-\(index)-\(Int(view.bounds.width))x\(Int(view.bounds.height)).png"
             try? data.write(to: url.appendingPathComponent(name))
         }
+    }
+
+    /// A capture-like image containing a scannable QR code (dev hook).
+    private static func qrPreviewImage() -> NSImage {
+        let size = NSSize(width: 900, height: 620)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        NSColor(calibratedWhite: 0.93, alpha: 1).setFill()
+        NSRect(origin: .zero, size: size).fill()
+        if let filter = CIFilter(name: "CIQRCodeGenerator") {
+            filter.setValue("https://github.com/arthurrmp/captura".data(using: .utf8), forKey: "inputMessage")
+            if let output = filter.outputImage {
+                let scaled = output.transformed(by: CGAffineTransform(scaleX: 10, y: 10))
+                if let cg = CIContext().createCGImage(scaled, from: scaled.extent) {
+                    NSImage(cgImage: cg, size: .zero).draw(in: NSRect(x: 300, y: 160, width: 300, height: 300))
+                }
+            }
+        }
+        ("Scan me" as NSString).draw(at: NSPoint(x: 390, y: 100), withAttributes: [
+            .font: NSFont.systemFont(ofSize: 24, weight: .semibold),
+            .foregroundColor: NSColor.darkGray,
+        ])
+        image.unlockFocus()
+        return image
     }
 
     private static func previewImage() -> NSImage {

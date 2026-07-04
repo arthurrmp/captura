@@ -3,15 +3,19 @@ import Carbon
 
 struct PreferencesView: View {
     @EnvironmentObject var appState: AppState
+    @State private var selectedTab =
+        ProcessInfo.processInfo.arguments.contains("--preview-hotkeys") ? 1 : 0
 
     var body: some View {
-        TabView {
+        TabView(selection: $selectedTab) {
             GeneralTab()
                 .environmentObject(appState)
                 .tabItem { Label("General", systemImage: "gearshape") }
+                .tag(0)
             HotkeysTab()
                 .environmentObject(appState)
-                .tabItem { Label("Hotkeys", systemImage: "keyboard") }
+                .tabItem { Label("Shortcuts", systemImage: "keyboard") }
+                .tag(1)
         }
         .frame(width: 480, height: 460)
     }
@@ -69,6 +73,7 @@ private struct GeneralTab: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                SystemShortcutsRow()
                 Toggle(isOn: $appState.preferences.showMenuBarIcon) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Always show in menu bar")
@@ -84,125 +89,106 @@ private struct GeneralTab: View {
     }
 }
 
+private struct SystemShortcutsRow: View {
+    @State private var systemActive = SystemShortcuts.anyEnabled
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("macOS screenshot shortcuts")
+                Text(systemActive
+                    ? "The built-in \u{21E7}\u{2318}3/4/5 still fire alongside Captura."
+                    : "Captura owns the screenshot shortcuts. Re-enable the built-ins in System Settings > Keyboard.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if systemActive {
+                Button("Take Over") {
+                    SystemShortcuts.takeOver()
+                    systemActive = SystemShortcuts.anyEnabled
+                }
+            } else {
+                Label("Owned", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                    .font(.callout)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            systemActive = SystemShortcuts.anyEnabled
+        }
+    }
+}
+
 private struct HotkeysTab: View {
     @EnvironmentObject var appState: AppState
 
     var body: some View {
-        Form {
-            Section("Capture Shortcuts") {
-                HotkeyRow(label: "Area Capture", combo: $appState.preferences.areaHotkey)
-                HotkeyRow(label: "Window Capture", combo: $appState.preferences.windowHotkey)
-                HotkeyRow(label: "Fullscreen", combo: $appState.preferences.fullscreenHotkey)
-                HotkeyRow(label: "Scrolling Capture", combo: $appState.preferences.scrollCaptureHotkey)
-                HotkeyRow(label: "Repeat Last Area", combo: $appState.preferences.repeatLastHotkey)
-            }
-            Section("Tools") {
-                HotkeyRow(label: "Capture Text (OCR)", combo: $appState.preferences.ocrCaptureHotkey)
-                HotkeyRow(label: "Color Picker", combo: $appState.preferences.colorPickerHotkey)
-            }
-        }
-        .formStyle(.grouped)
-        .padding()
-    }
-}
-
-struct HotkeyRow: View {
-    let label: String
-    @Binding var combo: HotkeyCombo?
-    @State private var isRecording = false
-
-    var body: some View {
-        HStack {
-            Text(label)
-            Spacer()
-
-            if combo != nil {
-                Button {
-                    combo = nil
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                sectionHeader("Capture")
+                card {
+                    ShortcutRow(icon: "rectangle.dashed", tint: .blue, title: "Area Capture",
+                                combo: $appState.preferences.areaHotkey, others: others(excluding: \.areaHotkey))
+                    divider
+                    ShortcutRow(icon: "macwindow", tint: .cyan, title: "Window Capture",
+                                combo: $appState.preferences.windowHotkey, others: others(excluding: \.windowHotkey))
+                    divider
+                    ShortcutRow(icon: "desktopcomputer", tint: .teal, title: "Fullscreen",
+                                combo: $appState.preferences.fullscreenHotkey, others: others(excluding: \.fullscreenHotkey))
+                    divider
+                    ShortcutRow(icon: "arrow.up.and.down.text.horizontal", tint: .orange, title: "Scrolling Capture",
+                                combo: $appState.preferences.scrollCaptureHotkey, others: others(excluding: \.scrollCaptureHotkey))
+                    divider
+                    ShortcutRow(icon: "arrow.counterclockwise", tint: .pink, title: "Repeat Last Area",
+                                combo: $appState.preferences.repeatLastHotkey, others: others(excluding: \.repeatLastHotkey))
                 }
-                .buttonStyle(.plain)
-                .help("Remove shortcut")
+
+                sectionHeader("Tools")
+                    .padding(.top, 10)
+                card {
+                    ShortcutRow(icon: "text.viewfinder", tint: .purple, title: "Capture Text (OCR)",
+                                combo: $appState.preferences.ocrCaptureHotkey, others: others(excluding: \.ocrCaptureHotkey))
+                    divider
+                    ShortcutRow(icon: "eyedropper", tint: .green, title: "Color Picker",
+                                combo: $appState.preferences.colorPickerHotkey, others: others(excluding: \.colorPickerHotkey))
+                }
+
+                Text("Click a shortcut to change it. Duplicates shake and are refused.")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 10)
             }
-
-            Button(buttonLabel) {
-                isRecording = true
-            }
-            .buttonStyle(.bordered)
-            .frame(minWidth: 100)
-            .background(
-                HotkeyRecorderRepresentable(isRecording: $isRecording, combo: $combo)
-                    .frame(width: 0, height: 0)
-            )
+            .padding(18)
         }
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    private var buttonLabel: String {
-        if isRecording { return "Press keys..." }
-        return combo?.displayString ?? "None"
-    }
-}
-
-struct HotkeyRecorderRepresentable: NSViewRepresentable {
-    @Binding var isRecording: Bool
-    @Binding var combo: HotkeyCombo?
-
-    func makeNSView(context: Context) -> HotkeyRecorderView {
-        let view = HotkeyRecorderView()
-        view.onRecord = { keyCode, modifiers in
-            combo = HotkeyCombo(keyCode: keyCode, modifiers: modifiers)
-            isRecording = false
-        }
-        view.onCancel = {
-            isRecording = false
-        }
-        return view
+    private var divider: some View {
+        Divider().padding(.leading, 50)
     }
 
-    func updateNSView(_ nsView: HotkeyRecorderView, context: Context) {
-        nsView.isRecording = isRecording
-        if isRecording {
-            nsView.window?.makeFirstResponder(nsView)
-        }
-    }
-}
-
-final class HotkeyRecorderView: NSView {
-    var isRecording = false
-    var onRecord: ((UInt32, UInt32) -> Void)?
-    var onCancel: (() -> Void)?
-
-    override var acceptsFirstResponder: Bool { true }
-
-    override func keyDown(with event: NSEvent) {
-        guard isRecording else { return }
-        if event.keyCode == 53 { // Escape backs out without changing the combo
-            onCancel?()
-            return
-        }
-        let modifiers = event.modifierFlags.carbonFlags
-        guard modifiers != 0 else { return }
-        onRecord?(UInt32(event.keyCode), modifiers)
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.leading, 4)
     }
 
-    override func resignFirstResponder() -> Bool {
-        if isRecording {
-            onCancel?()
-        }
-        return super.resignFirstResponder()
+    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(spacing: 0, content: content)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 12).fill(.quinary))
     }
-}
 
-extension NSEvent.ModifierFlags {
-    var carbonFlags: UInt32 {
-        var flags: UInt32 = 0
-        if contains(.command) { flags |= UInt32(cmdKey) }
-        if contains(.option) { flags |= UInt32(optionKey) }
-        if contains(.shift) { flags |= UInt32(shiftKey) }
-        if contains(.control) { flags |= UInt32(controlKey) }
-        return flags
+    /// Every combo except the row's own, for duplicate rejection.
+    private func others(excluding keyPath: KeyPath<Preferences, HotkeyCombo?>) -> [HotkeyCombo] {
+        let preferences = appState.preferences
+        let all: [KeyPath<Preferences, HotkeyCombo?>] = [
+            \.areaHotkey, \.windowHotkey, \.fullscreenHotkey, \.scrollCaptureHotkey,
+            \.repeatLastHotkey, \.ocrCaptureHotkey, \.colorPickerHotkey,
+        ]
+        return all.filter { $0 != keyPath }.compactMap { preferences[keyPath: $0] }
     }
 }

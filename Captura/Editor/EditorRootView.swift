@@ -133,6 +133,8 @@ final class EditorState: ObservableObject {
     @Published var canUndo = false
     @Published var canRedo = false
     @Published var backdropImage: NSImage?
+    /// Payload of a QR code detected in the capture, if any.
+    @Published var qrPayload: String?
     @Published private(set) var toast: Toast?
 
     struct Toast: Equatable {
@@ -163,6 +165,8 @@ struct EditorActions {
     var share: (NSView?) -> Void = { _ in }
     var ocr: () -> Void = {}
     var pin: () -> Void = {}
+    var liftSubject: () -> Void = {}
+    var openQR: () -> Void = {}
 }
 
 /// Drag payload that renders the annotated capture to a PNG file on drop.
@@ -530,11 +534,25 @@ private struct ActionBar: View {
                         action: actions.ocr
                     )
                     PaletteButton(
+                        icon: "person.and.background.dotted",
+                        label: "Remove Background",
+                        shortcut: "U",
+                        action: actions.liftSubject
+                    )
+                    PaletteButton(
                         icon: "pin",
                         label: "Pin to Screen",
                         shortcut: "P",
                         action: actions.pin
                     )
+                    if state.qrPayload != nil {
+                        PaletteButton(
+                            icon: "qrcode",
+                            label: "Open QR Code",
+                            shortcut: "Q",
+                            action: actions.openQR
+                        )
+                    }
                 }
                 .padding(4)
                 .glassEffect(.regular, in: .capsule)
@@ -647,7 +665,7 @@ struct CanvasHost: NSViewRepresentable {
         let clipView = CenteringClipView()
         clipView.drawsBackground = false
 
-        let scrollView = NSScrollView()
+        let scrollView = FittingScrollView()
         scrollView.contentView = clipView
         // CenteringClipView reads safeAreaInsets directly, so we don't want the
         // system to auto-set contentInsets (which it does in screen-space and
@@ -665,37 +683,10 @@ struct CanvasHost: NSViewRepresentable {
 
         scrollView.documentView = canvasView
 
-        // Re-tile after the view hierarchy settles so safe area insets are
-        // available for centering, then start zoomed-to-fit for large captures.
-        DispatchQueue.main.async { [weak scrollView, weak canvasView] in
-            guard let scrollView, let canvasView else { return }
-            scrollView.tile()
-
-            // Fit the IMAGE (not the canvas, whose working margin for
-            // overhanging annotations would shrink everything).
-            let clipSize = scrollView.contentView.frame.size
-            let docSize = canvasView.image.size
-            guard docSize.width > 0, docSize.height > 0, clipSize.width > 0 else { return }
-            let margin: CGFloat = 48
-            let fit = min(
-                (clipSize.width - margin) / docSize.width,
-                (clipSize.height - margin) / docSize.height
-            )
-            if fit < 1 {
-                scrollView.magnification = max(fit, scrollView.minMagnification)
-            }
-            Self.centerImage(scrollView, canvasView)
-        }
-        // SwiftUI's first layout pass re-tiles the scroll view after the
-        // block above; re-center once the dust settles.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak scrollView, weak canvasView] in
-            guard let scrollView, let canvasView else { return }
-            Self.centerImage(scrollView, canvasView)
-        }
-
         return scrollView
     }
 
+    // Unused by CanvasHost now but kept for future callers.
     /// Scrolls so the image is centered. The canvas is larger than the image
     /// (working margin for overhanging annotations), so the default origin
     /// would show margin space. Scroll coordinates live in the document's
@@ -712,6 +703,43 @@ struct CanvasHost: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {}
+}
+
+/// Fits and centers the capture during the FIRST layout pass, before any
+/// frame is drawn: no async correction, no visible jump.
+final class FittingScrollView: NSScrollView {
+    private var didInitialFit = false
+
+    override func layout() {
+        super.layout()
+        guard !didInitialFit,
+              contentView.frame.width > 1,
+              let canvas = documentView as? EditorCanvasView,
+              canvas.image.size.width > 0
+        else { return }
+        didInitialFit = true
+
+        let clipSize = contentView.frame.size
+        let image = canvas.image.size
+        let padding: CGFloat = 48
+        let fit = min(
+            (clipSize.width - padding) / image.width,
+            (clipSize.height - padding) / image.height
+        )
+        if fit < 1 {
+            magnification = max(fit, minMagnification)
+        }
+
+        // contentView.bounds may not reflect the new magnification yet;
+        // derive the visible size in document coordinates directly.
+        let m = max(magnification, 0.001)
+        let margin = EditorCanvasView.contentMargin
+        contentView.setBoundsOrigin(NSPoint(
+            x: margin + image.width / 2 - (clipSize.width / m) / 2,
+            y: margin + image.height / 2 - (clipSize.height / m) / 2
+        ))
+        reflectScrolledClipView(contentView)
+    }
 }
 
 /// Centers the document in the VISIBLE area (accounting for safe area occlusion

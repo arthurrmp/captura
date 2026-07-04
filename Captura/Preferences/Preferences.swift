@@ -6,14 +6,24 @@ struct HotkeyCombo: Equatable {
     var keyCode: UInt32
     var modifiers: UInt32
 
+    /// One entry per keycap: modifier symbols in canonical order, then the key.
+    var displayParts: [String] {
+        var parts = Self.modifierParts(from: modifiers)
+        parts.append(keyCodeToString(keyCode))
+        return parts
+    }
+
     var displayString: String {
+        displayParts.joined()
+    }
+
+    static func modifierParts(from modifiers: UInt32) -> [String] {
         var parts: [String] = []
         if modifiers & UInt32(controlKey) != 0 { parts.append("\u{2303}") }
         if modifiers & UInt32(optionKey) != 0 { parts.append("\u{2325}") }
         if modifiers & UInt32(shiftKey) != 0 { parts.append("\u{21E7}") }
         if modifiers & UInt32(cmdKey) != 0 { parts.append("\u{2318}") }
-        parts.append(keyCodeToString(keyCode))
-        return parts.joined()
+        return parts
     }
 
     static let areaDefault = HotkeyCombo(keyCode: UInt32(kVK_ANSI_1), modifiers: UInt32(cmdKey | shiftKey))

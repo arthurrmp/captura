@@ -27,14 +27,30 @@ final class WindowPickerOverlay {
     private func loadWindows() async {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+
+            // SCShareableContent's window order is unspecified; CGWindowList
+            // is front-to-back. Rank by it so hover always picks the TOPMOST
+            // window under the pointer, and drop non-normal layers.
+            let ordered = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+            var rank: [CGWindowID: Int] = [:]
+            for (index, info) in ordered.enumerated() {
+                guard let id = info[kCGWindowNumber as String] as? CGWindowID,
+                      (info[kCGWindowLayer as String] as? Int) == 0 else { continue }
+                rank[id] = index
+            }
+
+            let own = Bundle.main.bundleIdentifier
             windowInfos = content.windows
                 .filter { $0.frame.width > 50 && $0.frame.height > 50 }
+                .filter { rank[$0.windowID] != nil }
+                .filter { $0.owningApplication?.bundleIdentifier != own }
                 .map { WindowInfo(
                     windowID: $0.windowID,
                     frame: $0.frame,
                     title: $0.title ?? "",
                     appName: $0.owningApplication?.applicationName ?? ""
                 )}
+                .sorted { (rank[$0.windowID] ?? .max) < (rank[$1.windowID] ?? .max) }
         } catch {
             print("Failed to load windows: \(error)")
         }

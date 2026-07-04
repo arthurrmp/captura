@@ -840,6 +840,15 @@ final class EditorCanvasView: NSView {
         return true
     }
 
+    /// Replaces the base image in place (same size, annotations untouched)
+    /// as a single undoable step. Used by subject lift.
+    func applyImageEdit(_ newImage: NSImage) {
+        undoActions.append(.crop(previous: image, current: newImage, origin: .zero))
+        redoActions.removeAll()
+        replaceImage(with: newImage)
+        onAnnotationsChanged?()
+    }
+
     private func replaceImage(with newImage: NSImage) {
         image = newImage
         edgeFillColor = Self.dominantEdgeColor(of: newImage)
@@ -1108,6 +1117,29 @@ final class EditorCanvasView: NSView {
         for case let arrow as ArrowAnnotation in selectedAnnotations {
             arrow.headLength = length
         }
+        needsDisplay = true
+    }
+
+    /// Duplicates the selection with a small offset; clones become the new
+    /// selection. Numbered badges get the next number.
+    func duplicateSelected() {
+        let selected = selectedAnnotations
+        guard !selected.isEmpty else { return }
+        deselectAll()
+        for annotation in selected {
+            let clone = annotation.duplicated()
+            if let number = clone as? NumberAnnotation {
+                number.number = numberCounter
+                numberCounter += 1
+            }
+            clone.move(by: CGSize(width: 16, height: -16))
+            clone.isSelected = true
+            annotations.append(clone)
+            undoActions.append(.add(clone))
+        }
+        redoActions.removeAll()
+        onAnnotationsChanged?()
+        onSelectionChanged?()
         needsDisplay = true
     }
 

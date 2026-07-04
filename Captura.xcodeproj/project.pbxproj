@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		01D0EB7C3CA04801C538D602 /* WindowPickerOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49A2E1CEDA78B85A1F2EE4DE /* WindowPickerOverlay.swift */; };
 		088E93D21F89EF329236AB85 /* HotkeyService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8A33B42E4682BB6258E647E /* HotkeyService.swift */; };
+		0D61CEE786A94B6559A36A54 /* ShortcutRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = E04293E860A9838764B6AC02 /* ShortcutRecorder.swift */; };
 		0D89C2A8A0CF6A6C566FFE65 /* OnboardingWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A886F5909958D44A940EC35 /* OnboardingWindow.swift */; };
 		109BD01BD4707F2EB05BD630 /* CapturaApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74892838B85D0AAC460F38DD /* CapturaApp.swift */; };
 		163F867F19E666D3D7681C2A /* ColorPickerOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A1B01D9929D9391F8D82196 /* ColorPickerOverlay.swift */; };
@@ -23,6 +24,7 @@
 		7979D09DD6F259283C1429C9 /* ScrollCaptureController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30586B7F77AB58858D10B97A /* ScrollCaptureController.swift */; };
 		7B213B662DFFD5642E045200 /* HistoryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D96F085094DCEE203941AEC /* HistoryService.swift */; };
 		82BFB3D376CEE732ACB47EE6 /* PreferencesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17334ECD6FFE294F0064EB8B /* PreferencesView.swift */; };
+		84A4BE8071270CA65FA4891A /* SystemShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5E34CBF2410ABDAE901D5C4 /* SystemShortcuts.swift */; };
 		9539192DC53E7776AA09DD76 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 4A3D50FEA932278D045B9CCD /* Assets.xcassets */; };
 		993C1590D62B01CB121D3BE7 /* EditorCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E8CB834EC3755D829B77D21 /* EditorCanvasView.swift */; };
 		A45A641B9490CF5FB4E88557 /* EditorWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BE899CAFA5C0802BA43519B /* EditorWindowController.swift */; };
@@ -51,8 +53,10 @@
 		8D993709BC2B940A59B5444E /* Preferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Preferences.swift; sourceTree = "<group>"; };
 		B8A33B42E4682BB6258E647E /* HotkeyService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotkeyService.swift; sourceTree = "<group>"; };
 		BCBE87AB2F5CB71D77DD0799 /* SelectionOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelectionOverlayView.swift; sourceTree = "<group>"; };
+		C5E34CBF2410ABDAE901D5C4 /* SystemShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemShortcuts.swift; sourceTree = "<group>"; };
 		D8E9762709F9B40CADE1F68D /* MenuBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarView.swift; sourceTree = "<group>"; };
 		DEF37B8A8C883E2CB06D0029 /* HUD.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HUD.swift; sourceTree = "<group>"; };
+		E04293E860A9838764B6AC02 /* ShortcutRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutRecorder.swift; sourceTree = "<group>"; };
 		E494D214412005E53C9A1C57 /* ScrollStitcherTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScrollStitcherTests.swift; sourceTree = "<group>"; };
 		F71A4F6AE04A57150F89C499 /* OCRService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OCRService.swift; sourceTree = "<group>"; };
 		F7E05FC829D3AEBB02E78727 /* Captura.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Captura.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -101,6 +105,7 @@
 				B8A33B42E4682BB6258E647E /* HotkeyService.swift */,
 				F71A4F6AE04A57150F89C499 /* OCRService.swift */,
 				2CD85387154D2577D021E3D6 /* ScreenPermissions.swift */,
+				C5E34CBF2410ABDAE901D5C4 /* SystemShortcuts.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -126,6 +131,7 @@
 			isa = PBXGroup;
 			children = (
 				DEF37B8A8C883E2CB06D0029 /* HUD.swift */,
+				E04293E860A9838764B6AC02 /* ShortcutRecorder.swift */,
 			);
 			path = UI;
 			sourceTree = "<group>";
@@ -252,6 +258,8 @@
 				F0B4B43FE07AB790F9F850B1 /* ScrollStitcherTests.swift in Sources */,
 				53CD5682B8B84C8913433602 /* SelectionOverlayView.swift in Sources */,
 				2521B566CAFC44734972E1CB /* SelectionOverlayWindow.swift in Sources */,
+				0D61CEE786A94B6559A36A54 /* ShortcutRecorder.swift in Sources */,
+				84A4BE8071270CA65FA4891A /* SystemShortcuts.swift in Sources */,
 				01D0EB7C3CA04801C538D602 /* WindowPickerOverlay.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

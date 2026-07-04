@@ -4,6 +4,7 @@ import QuartzCore
 final class SelectionOverlayView: NSView {
     var onSelection: ((CGRect) -> Void)?
     var onCancel: (() -> Void)?
+    var cursor: NSCursor = .capture
 
     private var startPoint: NSPoint?
     private var lastDragPoint: NSPoint?
@@ -27,9 +28,21 @@ final class SelectionOverlayView: NSView {
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: cursor)
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         window?.makeFirstResponder(self)
+
+        // Seed from the current pointer so the crosshair lines and cursor
+        // appear the instant the overlay opens, before any mouse move.
+        if let window {
+            mouseLocation = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            window.invalidateCursorRects(for: self)
+            needsDisplay = true
+        }
 
         if let trackingArea = trackingAreas.first {
             removeTrackingArea(trackingArea)

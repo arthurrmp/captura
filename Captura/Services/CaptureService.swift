@@ -33,8 +33,8 @@ final class CaptureService {
     /// Runs the crosshair area-selection UI without capturing anything.
     /// `afterFlash` plays the capture flash before dismissing (set false when
     /// the selection leads to another UI, like scrolling capture).
-    func selectRegion(afterFlash: Bool = true, completion: @escaping (SelectedRegion?) -> Void) {
-        selectionOverlay = SelectionOverlayWindow { [weak self] region in
+    func selectRegion(afterFlash: Bool = true, cursor: NSCursor = .capture, completion: @escaping (SelectedRegion?) -> Void) {
+        selectionOverlay = SelectionOverlayWindow(cursor: cursor) { [weak self] region in
             self?.selectionOverlay?.close(afterFlash: afterFlash && region != nil)
             self?.selectionOverlay = nil
             completion(region)
@@ -164,7 +164,7 @@ final class CaptureService {
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
             return NSImage(cgImage: image, size: NSSize(width: display.width, height: display.height))
         } catch {
-            print("Fullscreen capture failed: \(error)")
+            AppState.debugLog("Fullscreen capture failed: \(error)")
             return nil
         }
     }

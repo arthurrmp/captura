@@ -331,6 +331,8 @@ final class ScrollCaptureController {
     private var borderWindow: NSWindow?
     private var controlPanel: NSPanel?
     private var timer: Timer?
+    private var autoScrollTimer: Timer?
+    private var unchangedStreak = 0
     private var filter: SCContentFilter?
     private var config: SCStreamConfiguration?
     private var stitcher: ScrollStitcher?
@@ -422,7 +424,7 @@ final class ScrollCaptureController {
 
             // Signature matching is heavy; keep it off the main thread so the
             // user's scrolling stays fluid.
-            let (updated, _) = await Task.detached(priority: .userInitiated) { () -> (ScrollStitcher, ScrollStitcher.AddResult) in
+            let (updated, result) = await Task.detached(priority: .userInitiated) { () -> (ScrollStitcher, ScrollStitcher.AddResult) in
                 var stitcher = current
                 let result = stitcher.add(frame)
                 return (stitcher, result)
@@ -434,8 +436,72 @@ final class ScrollCaptureController {
             model.lostSync = updated.failStreak >= 3
             if updated.isFull {
                 finish()
+                return
+            }
+
+            // Auto-scroll ends itself when the page stops producing new
+            // content (three unchanged frames = bottom reached).
+            if model.autoScrolling {
+                if case .appended = result {
+                    unchangedStreak = 0
+                } else if result == .unchanged {
+                    unchangedStreak += 1
+                    if unchangedStreak >= 3 {
+                        finish()
+                    }
+                }
             }
         }
+    }
+
+    // MARK: - Auto-scroll (requires Accessibility)
+
+    func toggleAutoScroll() {
+        if model.autoScrolling {
+            stopAutoScroll()
+        } else {
+            startAutoScroll()
+        }
+    }
+
+    private func startAutoScroll() {
+        guard ScreenPermissions.accessibilityTrusted else {
+            ScreenPermissions.requestAccessibility()
+            HUD.show(icon: "accessibility", "Grant Accessibility to auto-scroll, then press Auto again")
+            return
+        }
+        unchangedStreak = 0
+        model.autoScrolling = true
+        // Park the pointer inside the region so scroll events land on it.
+        warpPointerIntoRegion()
+        autoScrollTimer = Timer.scheduledTimer(withTimeInterval: 0.14, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.autoScrollTick() }
+        }
+    }
+
+    private func stopAutoScroll() {
+        autoScrollTimer?.invalidate()
+        autoScrollTimer = nil
+        model.autoScrolling = false
+    }
+
+    private func autoScrollTick() {
+        guard !finished else {
+            stopAutoScroll()
+            return
+        }
+        // Moving the pointer out of the region pauses scrolling, so the
+        // Done/Cancel buttons stay reachable; moving back resumes.
+        guard region.cocoaRect.contains(NSEvent.mouseLocation) else { return }
+        if let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -64, wheel2: 0, wheel3: 0) {
+            event.post(tap: .cghidEventTap)
+        }
+    }
+
+    private func warpPointerIntoRegion() {
+        let cocoa = region.cocoaRect
+        let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? 0
+        CGWarpMouseCursorPosition(CGPoint(x: cocoa.midX, y: primaryMaxY - cocoa.midY))
     }
 
     func finish() {
@@ -443,6 +509,7 @@ final class ScrollCaptureController {
         finished = true
         timer?.invalidate()
         timer = nil
+        stopAutoScroll()
         tearDownUI()
 
         Task {
@@ -474,6 +541,7 @@ final class ScrollCaptureController {
         finished = true
         timer?.invalidate()
         timer = nil
+        stopAutoScroll()
         tearDownUI()
         stitcher = nil
         Self.active = nil
@@ -510,6 +578,7 @@ final class ScrollCaptureController {
     private func showControls() {
         let view = ScrollControlPanel(
             model: model,
+            onToggleAuto: { [weak self] in self?.toggleAutoScroll() },
             onDone: { [weak self] in self?.finish() },
             onCancel: { [weak self] in self?.cancel() }
         )
@@ -564,6 +633,7 @@ final class ScrollCaptureController {
 private final class ScrollCaptureModel: ObservableObject {
     @Published var capturedPoints = 0
     @Published var lostSync = false
+    @Published var autoScrolling = false
 }
 
 private struct ScrollBorderView: View {
@@ -576,8 +646,15 @@ private struct ScrollBorderView: View {
 
 private struct ScrollControlPanel: View {
     @ObservedObject var model: ScrollCaptureModel
+    let onToggleAuto: () -> Void
     let onDone: () -> Void
     let onCancel: () -> Void
+
+    private var hint: String {
+        if model.lostSync { return "Lost track, scroll back a little" }
+        if model.autoScrolling { return "Auto-scrolling\u{2026} pointer away pauses" }
+        return "Scroll down through the content"
+    }
 
     var body: some View {
         HStack(spacing: 14) {
@@ -585,7 +662,7 @@ private struct ScrollControlPanel: View {
                 Image(systemName: model.lostSync ? "exclamationmark.triangle.fill" : "arrow.down.circle")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(model.lostSync ? AnyShapeStyle(.yellow) : AnyShapeStyle(.secondary))
-                Text(model.lostSync ? "Lost track, scroll back a little" : "Scroll down through the content")
+                Text(hint)
                     .font(.system(size: 12.5, weight: .medium))
             }
 
@@ -594,6 +671,21 @@ private struct ScrollControlPanel: View {
                 .foregroundStyle(.secondary)
 
             HStack(spacing: 8) {
+                Button(action: onToggleAuto) {
+                    HStack(spacing: 5) {
+                        Image(systemName: model.autoScrolling ? "pause.fill" : "play.fill")
+                            .font(.system(size: 10, weight: .bold))
+                        Text("Auto")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .padding(.horizontal, 11)
+                    .frame(height: 24)
+                    .background(Capsule().fill(model.autoScrolling ? AnyShapeStyle(Color.accentColor.opacity(0.85)) : AnyShapeStyle(.white.opacity(0.12))))
+                    .foregroundStyle(model.autoScrolling ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                }
+                .buttonStyle(.plain)
+                .help("Auto-scroll the content (needs Accessibility)")
+
                 Button(action: onCancel) {
                     Image(systemName: "xmark")
                         .font(.system(size: 11, weight: .bold))

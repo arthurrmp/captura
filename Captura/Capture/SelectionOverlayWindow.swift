@@ -9,8 +9,10 @@ final class SelectionOverlayWindow {
     private var windows: [NSWindow] = []
     private var overlayViews: [SelectionOverlayView] = []
     private let completion: (SelectedRegion?) -> Void
+    private let cursor: NSCursor
 
-    init(completion: @escaping (SelectedRegion?) -> Void) {
+    init(cursor: NSCursor = .capture, completion: @escaping (SelectedRegion?) -> Void) {
+        self.cursor = cursor
         self.completion = completion
     }
 
@@ -31,6 +33,7 @@ final class SelectionOverlayWindow {
             window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
             let overlayView = SelectionOverlayView(frame: screen.frame)
+            overlayView.cursor = cursor
             overlayView.onSelection = { [weak self] rect in
                 guard let self else { return }
                 // `rect` is local to this screen's overlay (bottom-left origin);
@@ -55,7 +58,7 @@ final class SelectionOverlayWindow {
         }
 
         NSApp.activate(ignoringOtherApps: true)
-        NSCursor.crosshair.push()
+        cursor.push()
     }
 
     /// Closes the overlay. With `afterFlash`, the windows linger briefly so the
@@ -76,6 +79,54 @@ final class SelectionOverlayWindow {
             }
         }
     }
+}
+
+extension NSCursor {
+    /// Hairline reticle, Apple-style: black core with a soft white halo
+    /// (never blends with the white selection border), open center, and a
+    /// pinpoint center dot. The OCR variant adds a small "T" badge.
+    private static func captureReticle(badge: String?) -> NSCursor {
+        let size = NSSize(width: 26, height: 26)
+        let image = NSImage(size: size, flipped: false) { _ in
+            func arms(_ color: NSColor, _ width: CGFloat) {
+                let path = NSBezierPath()
+                path.lineWidth = width
+                path.lineCapStyle = .round
+                path.move(to: NSPoint(x: 1, y: 13)); path.line(to: NSPoint(x: 9, y: 13))
+                path.move(to: NSPoint(x: 17, y: 13)); path.line(to: NSPoint(x: 25, y: 13))
+                path.move(to: NSPoint(x: 13, y: 1)); path.line(to: NSPoint(x: 13, y: 9))
+                path.move(to: NSPoint(x: 13, y: 17)); path.line(to: NSPoint(x: 13, y: 25))
+                color.setStroke()
+                path.stroke()
+            }
+            arms(NSColor.white.withAlphaComponent(0.95), 3.4)
+            arms(NSColor.black.withAlphaComponent(0.92), 1.3)
+
+            // Pinpoint center.
+            NSColor.white.withAlphaComponent(0.95).setFill()
+            NSBezierPath(ovalIn: NSRect(x: 11, y: 11, width: 4, height: 4)).fill()
+            NSColor.black.withAlphaComponent(0.92).setFill()
+            NSBezierPath(ovalIn: NSRect(x: 12, y: 12, width: 2, height: 2)).fill()
+
+            if let badge {
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.boldSystemFont(ofSize: 11),
+                    .foregroundColor: NSColor.white,
+                    .strokeColor: NSColor.black,
+                    .strokeWidth: -3.5,
+                ]
+                (badge as NSString).draw(at: NSPoint(x: 17, y: 0), withAttributes: attrs)
+            }
+            return true
+        }
+        return NSCursor(image: image, hotSpot: NSPoint(x: 13, y: 13))
+    }
+
+    /// Pixel-capture cursor (area, scroll, timed).
+    static let capture: NSCursor = captureReticle(badge: nil)
+
+    /// OCR capture cursor: same reticle plus a "T" badge.
+    static let textCapture: NSCursor = captureReticle(badge: "T")
 }
 
 extension NSScreen {

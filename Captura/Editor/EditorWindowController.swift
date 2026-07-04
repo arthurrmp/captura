@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import SwiftUI
+import Vision
 
 final class EditorWindowController: NSWindowController {
     private let canvasView: EditorCanvasView
@@ -113,8 +114,12 @@ final class EditorWindowController: NSWindowController {
             save: { [weak self] in self?.saveToFile() },
             share: { [weak self] anchor in self?.share(from: anchor) },
             ocr: { [weak self] in self?.performOCR() },
-            pin: { [weak self] in self?.pinToScreen() }
+            pin: { [weak self] in self?.pinToScreen() },
+            liftSubject: { [weak self] in self?.liftSubject() },
+            openQR: { [weak self] in self?.openQR() }
         )
+
+        detectQRCode()
 
         let export = CaptureExport(exportFile: { [weak self] in
             await MainActor.run { self?.writeTemporaryPNG() }
@@ -218,6 +223,8 @@ final class EditorWindowController: NSWindowController {
                 mods.contains(.shift) ? canvasView.performRedo() : canvasView.performUndo()
             case "a":
                 canvasView.selectAll()
+            case "d":
+                canvasView.duplicateSelected()
             case "c":
                 copyToClipboard()
             case "s":
@@ -286,6 +293,13 @@ final class EditorWindowController: NSWindowController {
         case "p":
             pinToScreen()
             return true
+        case "u":
+            liftSubject()
+            return true
+        case "q":
+            guard state.qrPayload != nil else { return false }
+            openQR()
+            return true
         default:
             if let tool = AnnotationTool.tool(forKey: key) {
                 state.tool = .annotate(tool)
@@ -331,6 +345,78 @@ final class EditorWindowController: NSWindowController {
         )
         canvasView.addAnnotation(badge)
         canvasView.needsDisplay = true
+    }
+
+    /// Cuts the subject out of the capture (Vision foreground instance
+    /// masking, fully on-device), leaving a transparent background. The image
+    /// keeps its size so annotations stay aligned; undo restores the original.
+    func liftSubject() {
+        state.showToast(icon: "person.and.background.dotted", "Removing background\u{2026}")
+        let original = canvasView.image
+        guard let cgImage = original.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+
+        Task { [weak self] in
+            let lifted = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+                let request = VNGenerateForegroundInstanceMaskRequest()
+                let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+                do {
+                    try handler.perform([request])
+                } catch {
+                    return nil
+                }
+                guard let observation = request.results?.first,
+                      !observation.allInstances.isEmpty,
+                      let buffer = try? observation.generateMaskedImage(
+                          ofInstances: observation.allInstances,
+                          from: handler,
+                          croppedToInstancesExtent: false
+                      )
+                else { return nil }
+                let ciImage = CIImage(cvPixelBuffer: buffer)
+                return CIContext().createCGImage(ciImage, from: ciImage.extent)
+            }.value
+
+            guard let self else { return }
+            guard let lifted else {
+                state.showToast(icon: "person.slash", "No subject found")
+                return
+            }
+            canvasView.applyImageEdit(NSImage(cgImage: lifted, size: original.size))
+            Haptics.tap()
+            state.showToast(icon: "person.and.background.dotted", "Background removed")
+        }
+    }
+
+    /// Detects a QR code in the capture; the action bar shows an Open button
+    /// when one is present.
+    private func detectQRCode() {
+        let image = canvasView.image
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        Task { [weak self] in
+            let payload = await Task.detached(priority: .utility) { () -> String? in
+                let request = VNDetectBarcodesRequest()
+                request.symbologies = [.qr]
+                let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+                try? handler.perform([request])
+                return request.results?.compactMap(\.payloadStringValue).first
+            }.value
+            guard let self, let payload else { return }
+            state.qrPayload = payload
+            state.showToast(icon: "qrcode", "QR code detected. Q opens it")
+        }
+    }
+
+    func openQR() {
+        guard let payload = state.qrPayload else { return }
+        if let url = URL(string: payload), let scheme = url.scheme,
+           ["http", "https", "mailto", "tel", "facetime"].contains(scheme.lowercased()) {
+            NSWorkspace.shared.open(url)
+            state.showToast(icon: "qrcode", "Opened QR link")
+        } else {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(payload, forType: .string)
+            state.showToast(icon: "doc.on.clipboard.fill", "QR contents copied")
+        }
     }
 
     func pinToScreen() {

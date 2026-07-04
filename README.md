@@ -24,7 +24,7 @@
 - **Area capture** with crosshair, live dimensions, edge guides, and a refined capture flash, hold <kbd>⌥</kbd> to expand from center, <kbd>⇧</kbd> for a square
 - **Window capture** with optional drop-shadow backdrop, works across displays
 - **Fullscreen capture** of the display under the cursor
-- **Scrolling capture**, select a region, scroll through the content, and Captura stitches it into one tall image. Detects sticky headers/footers so they appear exactly once
+- **Scrolling capture**, select a region, scroll through the content (or press Auto and let Captura scroll for you, ending automatically at the bottom), and it stitches into one tall image. Detects sticky headers/footers so they appear exactly once
 - **Repeat last area**, instantly re-capture the previous selection, no UI
 - **Capture Text (OCR)**, select any area and its text lands straight on the clipboard
 - **Self-timer** (3s / 10s) with a click-to-cancel countdown, timing starts *after* you pick the area or window, so menus and hover states can be staged
@@ -46,11 +46,14 @@ A full-bleed canvas under floating Liquid Glass palettes:
 - **Crop** with rule-of-thirds grid, <kbd>⏎</kbd> applies, fully undoable
 - **Live Text (OCR)**: <kbd>⌘R</kbd> highlights recognized text in place; drag across exactly what you want copied
 - **Export backgrounds**: wrap the capture in a flat color or gradient with padding, rounded corners, and a soft shadow, ready for posting
+- **Remove background** (<kbd>U</kbd>): cuts the subject out with Apple's on-device foreground masking, leaving a transparent background. Pairs with export backgrounds
+- **QR aware**: captures containing a QR code get an Open button (<kbd>Q</kbd>) that launches links or copies the payload
 - **Pin to screen**: float any capture as an always-on-top window across Spaces
 - **Drag-out chip**: drag the thumbnail straight into Finder, Slack, or Mail as a PNG
 - Full undo/redo across annotations, edits, and crops; toast feedback; haptic ticks on tool changes
 
 ### App
+- **0.0% CPU when idle**, measured, not marketing: everything is event-driven (Carbon hotkey handlers, TCC state read on app activation, timers exist only during an active capture). No polling, anywhere
 - Lives in the menu bar; global hotkeys take effect immediately when changed
 - Launch at login via `SMAppService`
 - Onboarding flow for the Screen Recording permission
@@ -79,10 +82,13 @@ All rebindable in Preferences.
 | <kbd>⇧</kbd> while drawing | 45° lock for arrows/lines, squares/circles for shapes, axis-locked moves |
 | <kbd>C</kbd> | Crop (<kbd>⏎</kbd> applies) |
 | <kbd>P</kbd> | Pin to screen |
+| <kbd>U</kbd> | Remove background |
+| <kbd>Q</kbd> | Open detected QR code |
 | <kbd>⌘R</kbd> | Live Text selection |
 | <kbd>⌘C</kbd> / <kbd>⌘S</kbd> | Copy / Save |
 | <kbd>⌘Z</kbd> / <kbd>⇧⌘Z</kbd> | Undo / Redo |
 | <kbd>⌘A</kbd> | Select all annotations |
+| <kbd>⌘D</kbd> | Duplicate selection |
 | <kbd>←↑↓→</kbd> | Nudge selection (<kbd>⇧</kbd> for 10 pt) |
 | <kbd>⌘+</kbd> / <kbd>⌘−</kbd> / <kbd>⌘0</kbd> | Zoom in / out / 100% |
 | <kbd>Esc</kbd> | Deselect → cancel crop/OCR → close |
@@ -99,7 +105,7 @@ xcodebuild -scheme Captura -configuration Release build
 
 Or open `Captura.xcodeproj` and hit Run. Without Xcode, `scripts/build.sh` builds a full `Captura.app` using just the Command Line Tools (signs with the "Captura Dev Signing" identity when present so TCC permissions survive rebuilds).
 
-Dev hooks: launch with `--preview-editor`, `--preview-selection`, `--preview-scroll`, `--preview-prefs`, `--preview-onboarding`, or `--preview-hud` to open a UI surface directly; add `--snapshot-dir <path>` to render every window to PNG and quit (no Screen Recording permission needed). `--test-stitch` runs the scroll-stitcher's synthetic image tests.
+Dev hooks: launch with `--preview-editor`, `--preview-selection`, `--preview-scroll`, `--preview-prefs`, `--preview-onboarding`, or `--preview-hud` to open a UI surface directly; add `--snapshot-dir <path>` to render every window to PNG and quit (no Screen Recording permission needed). `--test-stitch` runs the scroll-stitcher's synthetic image tests. `--reset-onboarding` replays the onboarding flow; `--verbose` (or `CAPTURA_DEBUG=1`) writes diagnostics to `/tmp/captura-debug.log`.
 
 > Captura needs the **Screen Recording** permission (System Settings → Privacy & Security), the onboarding flow walks you through it.
 

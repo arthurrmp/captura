@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import ScreenCaptureKit
 
 enum ScreenPermissions {
@@ -26,6 +27,24 @@ enum ScreenPermissions {
             return true
         } catch {
             return false
+        }
+    }
+
+    /// Accessibility lets Captura post scroll events for auto-scrolling
+    /// captures. Applies live, no relaunch needed.
+    static var accessibilityTrusted: Bool {
+        AXIsProcessTrusted()
+    }
+
+    static func requestAccessibility() {
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        AXIsProcessTrustedWithOptions(options)
+    }
+
+    static func openAccessibilitySettings() {
+        let pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        if let url = URL(string: pane) {
+            NSWorkspace.shared.open(url)
         }
     }
 

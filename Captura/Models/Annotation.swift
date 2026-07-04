@@ -67,6 +67,8 @@ protocol Annotation: AnyObject {
     func applyResize(handle: ResizeHandle, delta: CGSize)
     /// Snapshot of the geometry; invoking the returned closure restores it.
     func captureGeometry() -> () -> Void
+    /// A fresh copy of this annotation (same style and geometry, new id).
+    func duplicated() -> Annotation
 }
 
 extension Annotation {
@@ -321,6 +323,12 @@ final class ArrowAnnotation: Annotation {
         }
     }
 
+    func duplicated() -> Annotation {
+        let copy = ArrowAnnotation(start: startPoint, end: endPoint, color: color, strokeWidth: strokeWidth, headLength: headLength)
+        copy.midPoint = midPoint
+        return copy
+    }
+
     func captureGeometry() -> () -> Void {
         let start = startPoint, end = endPoint, mid = midPoint, head = headLength, stroke = strokeWidth
         return { [weak self] in
@@ -508,6 +516,10 @@ final class LineAnnotation: Annotation {
         }
     }
 
+    func duplicated() -> Annotation {
+        LineAnnotation(start: startPoint, end: endPoint, color: color, strokeWidth: strokeWidth)
+    }
+
     func captureGeometry() -> () -> Void {
         let start = startPoint, end = endPoint, stroke = strokeWidth
         return { [weak self] in
@@ -554,6 +566,10 @@ final class RectangleAnnotation: Annotation {
         self.filled = filled
     }
 
+    func duplicated() -> Annotation {
+        RectangleAnnotation(bounds: bounds, color: color, strokeWidth: strokeWidth, filled: filled)
+    }
+
     func draw(in ctx: CGContext, imageSize: CGSize) {
         if filled {
             ctx.setFillColor(color.withAlphaComponent(0.3).cgColor)
@@ -587,6 +603,10 @@ final class EllipseAnnotation: Annotation {
         self.bounds = bounds
         self.color = color
         self.strokeWidth = strokeWidth
+    }
+
+    func duplicated() -> Annotation {
+        EllipseAnnotation(bounds: bounds, color: color, strokeWidth: strokeWidth)
     }
 
     func draw(in ctx: CGContext, imageSize: CGSize) {
@@ -635,6 +655,10 @@ final class TextAnnotation: Annotation {
 
     func hitTest(_ point: CGPoint) -> Bool {
         bounds.insetBy(dx: -4, dy: -4).contains(point)
+    }
+
+    func duplicated() -> Annotation {
+        TextAnnotation(origin: bounds.origin, text: text, color: color, fontSize: fontSize)
     }
 
     /// Resizing text scales the font (the box always hugs the text), keeping
@@ -728,6 +752,10 @@ final class BlurAnnotation: Annotation {
         self.blurRadius = blurRadius
     }
 
+    func duplicated() -> Annotation {
+        BlurAnnotation(bounds: bounds, blurRadius: blurRadius)
+    }
+
     func draw(in ctx: CGContext, imageSize: CGSize) {
         // Blur is applied by the canvas view separately, we just draw a subtle indicator
         ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.4).cgColor)
@@ -756,6 +784,10 @@ final class HighlightAnnotation: Annotation {
         self.bounds = bounds
         self.color = color
         self.strokeWidth = strokeWidth
+    }
+
+    func duplicated() -> Annotation {
+        HighlightAnnotation(bounds: bounds, color: color, strokeWidth: strokeWidth)
     }
 
     func draw(in ctx: CGContext, imageSize: CGSize) {
@@ -819,6 +851,16 @@ final class NumberAnnotation: Annotation {
 
     /// The badge circle in canvas coordinates (for placement collision checks).
     var badgeRect: CGRect { badgeBounds }
+
+    func duplicated() -> Annotation {
+        let copy = NumberAnnotation(
+            target: tailPoint ?? CGPoint(x: badgeBounds.midX, y: badgeBounds.midY - 32),
+            badgeCenter: CGPoint(x: badgeBounds.midX, y: badgeBounds.midY),
+            number: number,
+            color: color
+        )
+        return copy
+    }
 
     /// Repositions the badge while the tail stays anchored on the target.
     func moveBadge(to center: CGPoint) {

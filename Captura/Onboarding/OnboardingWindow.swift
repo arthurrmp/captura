@@ -3,8 +3,16 @@ import SwiftUI
 struct OnboardingWindow: View {
     @State private var step: Int
     @State private var permissionState: PermissionState = .notGranted
+    @State private var accessibilityTrusted = false
     @ObservedObject var preferences: Preferences
     var onComplete: () -> Void
+
+    private var stepTransition: AnyTransition {
+        .asymmetric(
+            insertion: .move(edge: .trailing).combined(with: .opacity),
+            removal: .move(edge: .leading).combined(with: .opacity)
+        )
+    }
 
     enum PermissionState {
         case notGranted
@@ -19,67 +27,185 @@ struct OnboardingWindow: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        ZStack {
             switch step {
             case 0:
                 welcomeStep
+                    .transition(stepTransition)
             case 1:
-                screenRecordingStep
+                permissionsStep
+                    .transition(stepTransition)
             default:
                 readyStep
+                    .transition(stepTransition)
             }
         }
-        .frame(width: 480, height: 420)
+        .animation(.spring(response: 0.5, dampingFraction: 0.86), value: step)
+        .frame(width: 520, height: 560)
         .background(.ultraThickMaterial)
+        .task { await refreshPermissionState() }
+        // Event-driven refresh: coming back from System Settings re-activates
+        // the app. If the checkbox was flipped while Captura ran, macOS
+        // itself offers "Quit & Reopen".
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await refreshPermissionState() }
+        }
     }
 
     // MARK: - Welcome
 
     private var welcomeStep: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: 0) {
             Spacer()
 
-            Image(systemName: "camera.viewfinder")
-                .font(.system(size: 56, weight: .thin))
-                .foregroundStyle(.secondary)
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 96, height: 96)
+                .shadow(color: .black.opacity(0.25), radius: 12, y: 6)
+                .entrance(0.05, scale: true)
 
-            Text("Welcome to Captura")
-                .font(.largeTitle.weight(.semibold))
+            Text("Captura")
+                .font(.system(size: 34, weight: .bold, design: .rounded))
+                .padding(.top, 14)
+                .entrance(0.18)
 
-            Text("A fast, native screenshot tool with annotation,\nOCR, and color picking.")
-                .multilineTextAlignment(.center)
+            Text("Screenshots, but faster.")
+                .font(.title3)
                 .foregroundStyle(.secondary)
+                .padding(.top, 2)
+                .entrance(0.26)
+
+            VStack(alignment: .leading, spacing: 18) {
+                FeatureRow(
+                    icon: "rectangle.dashed",
+                    tint: .blue,
+                    title: "Capture anything",
+                    detail: "Areas, windows, full screens, and entire scrolling pages."
+                )
+                .entrance(0.4)
+                FeatureRow(
+                    icon: "pencil.and.outline",
+                    tint: .orange,
+                    title: "Annotate beautifully",
+                    detail: "Arrows, balloons, blur, highlights. The canvas grows with you."
+                )
+                .entrance(0.5)
+                FeatureRow(
+                    icon: "text.viewfinder",
+                    tint: .purple,
+                    title: "Copy text from pixels",
+                    detail: "On-device OCR turns any region of the screen into text."
+                )
+                .entrance(0.6)
+            }
+            .padding(.top, 34)
+            .padding(.horizontal, 76)
 
             Spacer()
 
             Button("Get Started") {
-                withAnimation { step = 1 }
+                step = 1
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .padding(.bottom, 32)
+            .padding(.bottom, 36)
+            .entrance(0.75)
         }
     }
 
-    // MARK: - Screen Recording
+    // MARK: - Permissions
 
-    private var screenRecordingStep: some View {
-        PermissionStepView(
-            icon: "rectangle.dashed.badge.record",
-            title: "Screen Recording",
-            description: "Captura needs screen recording access to capture your screen. This is required for all capture modes.",
-            state: permissionState,
-            onGrant: { requestScreenRecording() },
-            onRelaunch: { ScreenPermissions.relaunch() },
-            onBack: { withAnimation { step = 0 } },
-            onContinue: { withAnimation { step = 2 } }
-        )
-        .task { await refreshPermissionState() }
-        // No polling: re-check when the user comes back from System Settings
-        // (the app becomes active again). If they toggled the checkbox while
-        // Captura was running, macOS itself offers "Quit & Reopen".
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task { await refreshPermissionState() }
+    private var permissionsStep: some View {
+        VStack(spacing: 0) {
+            Text("Permissions")
+                .font(.system(size: 26, weight: .bold, design: .rounded))
+                .padding(.top, 44)
+                .entrance(0.05)
+
+            Text("Captura runs entirely on your Mac.\nThis is everything it needs, and why.")
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+                .padding(.top, 4)
+                .entrance(0.12)
+
+            VStack(spacing: 14) {
+                PermissionRow(
+                    icon: "rectangle.dashed.badge.record",
+                    tint: .red,
+                    title: "Screen Recording",
+                    badge: "Required",
+                    detail: "Lets Captura read the pixels on your displays. Nothing is captured until you press a shortcut, and nothing ever leaves this Mac."
+                ) {
+                    switch permissionState {
+                    case .granted:
+                        Label("Granted", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                            .font(.callout.weight(.medium))
+                    case .needsRelaunch:
+                        Button("Relaunch") {
+                            ScreenPermissions.relaunch()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    case .notGranted:
+                        Button("Grant\u{2026}") {
+                            ScreenPermissions.request()
+                            ScreenPermissions.openSystemSettings()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+                .entrance(0.24)
+
+                PermissionRow(
+                    icon: "accessibility",
+                    tint: .blue,
+                    title: "Accessibility",
+                    badge: "Optional",
+                    detail: "Lets Captura scroll the page for you during scrolling captures. Skip it if you'd rather scroll yourself."
+                ) {
+                    if accessibilityTrusted {
+                        Label("Granted", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                            .font(.callout.weight(.medium))
+                    } else {
+                        Button("Grant\u{2026}") {
+                            ScreenPermissions.requestAccessibility()
+                            ScreenPermissions.openAccessibilitySettings()
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .entrance(0.34)
+
+                PermissionRow(
+                    icon: "power",
+                    tint: .green,
+                    title: "Launch at Login",
+                    badge: "Optional",
+                    detail: "Starts Captura quietly in the background so the hotkeys are always ready."
+                ) {
+                    Toggle("", isOn: $preferences.launchAtLogin)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
+                .entrance(0.44)
+            }
+            .padding(.top, 26)
+            .padding(.horizontal, 36)
+
+            Spacer()
+
+            HStack {
+                Button("Back") { step = 0 }
+                    .buttonStyle(.bordered)
+                Spacer()
+                Button("Continue") { step = 2 }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(permissionState != .granted)
+            }
+            .padding(.horizontal, 36)
+            .padding(.bottom, 32)
+            .entrance(0.55)
         }
     }
 
@@ -90,31 +216,37 @@ struct OnboardingWindow: View {
             Spacer()
 
             Image(systemName: "checkmark.seal.fill")
-                .font(.system(size: 32, weight: .thin))
+                .font(.system(size: 40, weight: .thin))
                 .foregroundStyle(.green)
+                .entrance(0.1, scale: true)
 
             Text("You're All Set")
-                .font(.title2.weight(.semibold))
+                .font(.system(size: 26, weight: .bold, design: .rounded))
+                .entrance(0.22)
 
-            VStack(spacing: 6) {
-                HotkeyRow(label: "Area Capture", combo: $preferences.areaHotkey)
-                HotkeyRow(label: "Window Capture", combo: $preferences.windowHotkey)
-                HotkeyRow(label: "Fullscreen", combo: $preferences.fullscreenHotkey)
-                HotkeyRow(label: "Color Picker", combo: $preferences.colorPickerHotkey)
+            VStack(spacing: 0) {
+                ShortcutRow(icon: "rectangle.dashed", tint: .blue, title: "Area Capture",
+                            combo: $preferences.areaHotkey, others: others(excluding: \.areaHotkey))
+                ShortcutRow(icon: "macwindow", tint: .cyan, title: "Window Capture",
+                            combo: $preferences.windowHotkey, others: others(excluding: \.windowHotkey))
+                ShortcutRow(icon: "desktopcomputer", tint: .teal, title: "Fullscreen",
+                            combo: $preferences.fullscreenHotkey, others: others(excluding: \.fullscreenHotkey))
+                ShortcutRow(icon: "arrow.up.and.down.text.horizontal", tint: .orange, title: "Scrolling Capture",
+                            combo: $preferences.scrollCaptureHotkey, others: others(excluding: \.scrollCaptureHotkey))
+                ShortcutRow(icon: "text.viewfinder", tint: .purple, title: "Capture Text (OCR)",
+                            combo: $preferences.ocrCaptureHotkey, others: others(excluding: \.ocrCaptureHotkey))
+                ShortcutRow(icon: "eyedropper", tint: .green, title: "Color Picker",
+                            combo: $preferences.colorPickerHotkey, others: others(excluding: \.colorPickerHotkey))
             }
-            .font(.callout)
-            .padding(14)
-            .background(.quinary)
-            .cornerRadius(8)
-            .padding(.horizontal, 32)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 12).fill(.quinary))
+            .padding(.horizontal, 52)
+            .entrance(0.34)
 
             Text("Click any shortcut to change it.")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
-
-            Toggle("Launch Captura at login", isOn: $preferences.launchAtLogin)
-                .toggleStyle(.checkbox)
-                .padding(.top, 4)
+                .entrance(0.44)
 
             Spacer()
 
@@ -124,98 +256,126 @@ struct OnboardingWindow: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .padding(.bottom, 24)
+            .padding(.bottom, 32)
+            .entrance(0.56)
         }
     }
 
-    // MARK: - Permission flow
+    /// Every combo except the row's own, for duplicate rejection.
+    private func others(excluding keyPath: KeyPath<Preferences, HotkeyCombo?>) -> [HotkeyCombo] {
+        let all: [KeyPath<Preferences, HotkeyCombo?>] = [
+            \.areaHotkey, \.windowHotkey, \.fullscreenHotkey, \.scrollCaptureHotkey,
+            \.repeatLastHotkey, \.ocrCaptureHotkey, \.colorPickerHotkey,
+        ]
+        return all.filter { $0 != keyPath }.compactMap { preferences[keyPath: $0] }
+    }
 
-    /// Non-prompting: figures out the current state when the step appears.
+    // MARK: - State
+
+    /// Non-prompting: figures out the current state whenever the window
+    /// appears or the app becomes active again.
     private func refreshPermissionState() async {
+        accessibilityTrusted = ScreenPermissions.accessibilityTrusted
         if !ScreenPermissions.hasAccess {
             permissionState = .notGranted
             return
         }
         permissionState = await ScreenPermissions.verifyWorks() ? .granted : .needsRelaunch
     }
+}
 
-    /// Shows the system dialog (once per launch) and takes the user straight
-    /// to the Screen Recording pane; state refreshes when they come back.
-    private func requestScreenRecording() {
-        ScreenPermissions.request()
-        ScreenPermissions.openSystemSettings()
+// MARK: - Entrance choreography
+
+/// Fades and floats content in with a spring, optionally scaling up, on a
+/// staggered delay: the keynote feel without a single timeline to manage.
+private struct Entrance: ViewModifier {
+    let delay: Double
+    let scale: Bool
+    @State private var shown = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(shown ? 1 : 0)
+            .offset(y: shown ? 0 : 16)
+            .scaleEffect(scale && !shown ? 0.7 : 1)
+            .onAppear {
+                withAnimation(.spring(response: 0.6, dampingFraction: 0.8).delay(delay)) {
+                    shown = true
+                }
+            }
     }
 }
 
-// MARK: - Reusable Permission Step
+private extension View {
+    func entrance(_ delay: Double, scale: Bool = false) -> some View {
+        modifier(Entrance(delay: delay, scale: scale))
+    }
+}
 
-private struct PermissionStepView: View {
+// MARK: - Rows
+
+private struct FeatureRow: View {
     let icon: String
+    let tint: Color
     let title: String
-    let description: String
-    let state: OnboardingWindow.PermissionState
-    let onGrant: () -> Void
-    let onRelaunch: () -> Void
-    let onBack: () -> Void
-    let onContinue: () -> Void
+    let detail: String
 
     var body: some View {
-        VStack(spacing: 20) {
-            Spacer()
-
+        HStack(alignment: .top, spacing: 14) {
             Image(systemName: icon)
-                .font(.system(size: 48, weight: .thin))
-                .foregroundStyle(.secondary)
-
-            Text(title)
-                .font(.title.weight(.semibold))
-
-            Text(description)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 40)
-
-            switch state {
-            case .granted:
-                Label("Access Granted", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
+                .font(.system(size: 19, weight: .medium))
+                .foregroundStyle(tint)
+                .frame(width: 30)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
                     .font(.headline)
-            case .needsRelaunch:
-                VStack(spacing: 10) {
-                    Label("Access granted. Relaunch to apply", systemImage: "checkmark.circle")
-                        .foregroundStyle(.secondary)
-                        .font(.callout)
-                    Button("Relaunch Captura") {
-                        onRelaunch()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                }
-            case .notGranted:
-                VStack(spacing: 8) {
-                    Button("Grant Access") {
-                        onGrant()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    Text("Enable Captura in System Settings, then come back here.")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                }
+                Text(detail)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-
-            Spacer()
-
-            HStack {
-                Button("Back") { onBack() }
-                    .buttonStyle(.bordered)
-                Spacer()
-                Button("Continue") { onContinue() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(state != .granted)
-            }
-            .padding(.horizontal, 32)
-            .padding(.bottom, 32)
         }
+    }
+}
+
+private struct PermissionRow<Trailing: View>: View {
+    let icon: String
+    let tint: Color
+    let title: String
+    let badge: String
+    let detail: String
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+            Image(systemName: icon)
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 40, height: 40)
+                .background(RoundedRectangle(cornerRadius: 9).fill(tint.gradient))
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.headline)
+                    Text(badge)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(.quaternary))
+                        .foregroundStyle(.secondary)
+                }
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 8)
+
+            trailing()
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 12).fill(.quinary))
     }
 }
