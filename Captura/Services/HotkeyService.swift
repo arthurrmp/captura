@@ -13,6 +13,12 @@ final class HotkeyService {
     private var hotkeyRefs: [EventHotKeyRef?] = []
     private static var shared: HotkeyService?
 
+    /// Combos that failed to register (typically owned by another app),
+    /// reported once per change so the user isn't left with a shortcut that
+    /// looks set but never fires.
+    var onRegistrationFailures: (([String]) -> Void)?
+    private var lastFailedCombos: [String] = []
+
     func register(preferences: Preferences) {
         unregisterAll()
         HotkeyService.shared = self
@@ -29,6 +35,7 @@ final class HotkeyService {
 
         installHandler()
 
+        var failed: [String] = []
         for (optionalCombo, id) in hotkeys {
             guard let combo = optionalCombo else { continue }
             var ref: EventHotKeyRef?
@@ -44,10 +51,15 @@ final class HotkeyService {
             if status == noErr {
                 hotkeyRefs.append(ref)
             } else {
+                failed.append(combo.displayString)
                 AppState.debugLog("hotkey \(combo.displayString) (id \(id)) FAILED to register: \(status)")
             }
         }
         AppState.debugLog("hotkeys registered: \(hotkeyRefs.count)/\(hotkeys.compactMap(\.0).count)")
+        if failed != lastFailedCombos, !failed.isEmpty {
+            onRegistrationFailures?(failed)
+        }
+        lastFailedCombos = failed
     }
 
     private func unregisterAll() {

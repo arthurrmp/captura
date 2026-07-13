@@ -124,7 +124,10 @@ final class EditorWindowController: NSWindowController {
             liftSubject: { [weak self] in self?.liftSubject() },
             openQR: { [weak self] in self?.openQR() },
             blurFaces: { [weak self] in self?.blurFaces() },
-            translate: { [weak self] in self?.translateCapture() }
+            translate: { [weak self] in self?.translateCapture() },
+            performTranslate: { [weak self] source, target in
+                self?.performTranslate(source: source, target: target)
+            }
         )
 
         detectQRCode()
@@ -523,22 +526,44 @@ final class EditorWindowController: NSWindowController {
     /// cmd+T again removes the patches.
     private var translationPatchIds: Set<UUID> = []
 
+    /// First press opens the language pair popover (preselected from the
+    /// last-used pair, Settings, or the system language); second press while
+    /// patches are visible restores the original text.
     func translateCapture() {
-        translateInPlace(transform: nil)
+        if removeTranslationPatches() { return }
+        state.translationDefaultSource = translationSourceLanguage()
+        state.translationDefaultTarget = translationTargetLanguage()
+        state.translationPickerShown = true
+    }
+
+    /// Called by the popover's Translate button with the picked pair.
+    func performTranslate(source: Locale.Language?, target: Locale.Language?) {
+        preferences.translationLastSource = source?.maximalIdentifier ?? "auto"
+        if let target {
+            preferences.translationLastTarget = target.maximalIdentifier
+        }
+        translateInPlace(transform: nil, source: source, target: target)
+    }
+
+    /// Removes visible translation patches; true when there were any.
+    private func removeTranslationPatches() -> Bool {
+        let existing = translationPatchIds.filter { id in canvasView.annotations.contains { $0.id == id } }
+        guard !existing.isEmpty else { return false }
+        canvasView.removeAnnotations(ids: existing)
+        translationPatchIds = []
+        Haptics.tap()
+        state.showToast(icon: "translate", "Original text restored")
+        return true
     }
 
     /// `transform` overrides the translation step (dev previews use it to
-    /// bypass the Translation framework).
+    /// bypass the Translation framework and the language popover).
     func translateInPlace(transform: (([String]) -> [String])?) {
-        // Toggle off: patches still present.
-        let existing = translationPatchIds.filter { id in canvasView.annotations.contains { $0.id == id } }
-        if !existing.isEmpty {
-            canvasView.removeAnnotations(ids: existing)
-            translationPatchIds = []
-            Haptics.tap()
-            state.showToast(icon: "translate", "Original text restored")
-            return
-        }
+        translateInPlace(transform: transform, source: nil, target: translationTargetLanguage())
+    }
+
+    private func translateInPlace(transform: (([String]) -> [String])?, source: Locale.Language?, target: Locale.Language?) {
+        if removeTranslationPatches() { return }
 
         state.showToast(icon: "translate", "Reading text\u{2026}")
         let image = canvasView.image
@@ -555,43 +580,56 @@ final class EditorWindowController: NSWindowController {
             let paragraphs = Self.groupIntoParagraphs(blocks, imageSize: image.size, pixelSize: CGSize(width: cgImage.width, height: cgImage.height))
             let texts = paragraphs.map(\.text)
 
+            let imageSize = image.size
             let apply: ([String]?) -> Void = { [weak self] translated in
                 guard let self else { return }
                 guard let translated else {
-                    state.showToast(icon: "translate", "Translation unavailable. Check the target language in Settings")
+                    state.showToast(icon: "translate", "Translation unavailable for this language pair")
                     return
                 }
-                var patches: [TranslationPatchAnnotation] = []
-                for (paragraph, text) in zip(paragraphs, translated) {
-                    let colors = Self.sampleColors(in: cgImage, canvasRect: paragraph.rect, imageSize: image.size)
-                    patches.append(TranslationPatchAnnotation(
-                        bounds: paragraph.rect,
-                        text: text,
-                        textColor: colors.text,
-                        backgroundColor: colors.background,
-                        preferredPointSize: paragraph.lineHeight * 0.8,
-                        weight: colors.weight
-                    ))
+                Task { @MainActor [weak self] in
+                    // Typography analysis renders candidate weights per
+                    // paragraph; keep that work off the main thread.
+                    let typography = await Task.detached(priority: .userInitiated) {
+                        paragraphs.map {
+                            TranslationTypography.analyze(lines: $0.lines, in: cgImage, imageSize: imageSize)
+                        }
+                    }.value
+                    guard let self else { return }
+                    let patches = zip(zip(paragraphs, typography), translated).map { pair, text in
+                        TranslationPatchAnnotation(bounds: pair.0.rect, text: text, typography: pair.1)
+                    }
+                    canvasView.addAnnotations(patches)
+                    translationPatchIds = Set(patches.map(\.id))
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(translated.joined(separator: "\n\n"), forType: .string)
+                    Haptics.tap()
+                    state.showToast(icon: "translate", "Translated in place. \u{2318}T restores")
                 }
-                canvasView.addAnnotations(patches)
-                translationPatchIds = Set(patches.map(\.id))
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(translated.joined(separator: "\n\n"), forType: .string)
-                Haptics.tap()
-                state.showToast(icon: "translate", "Translated in place. \u{2318}T restores")
             }
 
             if let transform {
                 apply(transform(texts))
             } else {
-                state.requestTranslation(texts, target: translationTargetLanguage(), completion: apply)
+                state.requestTranslation(texts, source: source, target: target, completion: apply)
             }
         }
     }
 
-    /// Explicit target beats the framework's guess against the preferred
-    /// languages list, which happily lands on unexpected languages.
+    /// Popover source preselection: last-used, or auto-detect (nil).
+    private func translationSourceLanguage() -> Locale.Language? {
+        let last = preferences.translationLastSource
+        return last == "auto" ? nil : Locale.Language(identifier: last)
+    }
+
+    /// Popover target preselection: last-used beats the Settings choice,
+    /// which beats the primary system language. Explicit target also beats
+    /// the framework's guess against the preferred languages list, which
+    /// happily lands on unexpected languages.
     private func translationTargetLanguage() -> Locale.Language? {
+        if !preferences.translationLastTarget.isEmpty {
+            return Locale.Language(identifier: preferences.translationLastTarget)
+        }
         let setting = preferences.translationTarget
         if setting != "auto" {
             return Locale.Language(identifier: setting)
@@ -603,7 +641,7 @@ final class EditorWindowController: NSWindowController {
     struct Paragraph {
         var rect: CGRect
         var text: String
-        var lineHeight: CGFloat
+        var lines: [ParagraphLine]
     }
 
     /// Groups OCR lines (pixel coords, top-left origin) into paragraphs in
@@ -612,12 +650,8 @@ final class EditorWindowController: NSWindowController {
         let sx = imageSize.width / max(pixelSize.width, 1)
         let sy = imageSize.height / max(pixelSize.height, 1)
 
-        struct Line {
-            let rect: CGRect
-            let text: String
-        }
         let lines = blocks.map { block in
-            Line(
+            ParagraphLine(
                 rect: CGRect(
                     x: block.bounds.minX * sx,
                     y: imageSize.height - (block.bounds.minY + block.bounds.height) * sy,
@@ -628,7 +662,7 @@ final class EditorWindowController: NSWindowController {
             )
         }.sorted { $0.rect.maxY > $1.rect.maxY } // top to bottom
 
-        var paragraphs: [(rect: CGRect, texts: [String], lastLine: CGRect, heights: [CGFloat])] = []
+        var paragraphs: [(rect: CGRect, lines: [ParagraphLine], lastLine: CGRect)] = []
         for line in lines {
             if var last = paragraphs.last {
                 let gap = last.lastLine.minY - line.rect.maxY
@@ -637,97 +671,21 @@ final class EditorWindowController: NSWindowController {
                     && overlap > min(last.rect.width, line.rect.width) * 0.3
                 if joins {
                     last.rect = last.rect.union(line.rect)
-                    last.texts.append(line.text)
+                    last.lines.append(line)
                     last.lastLine = line.rect
-                    last.heights.append(line.rect.height)
                     paragraphs[paragraphs.count - 1] = last
                     continue
                 }
             }
-            paragraphs.append((line.rect, [line.text], line.rect, [line.rect.height]))
+            paragraphs.append((line.rect, [line], line.rect))
         }
         return paragraphs.map { paragraph in
-            let sorted = paragraph.heights.sorted()
-            let median = sorted[sorted.count / 2]
-            return Paragraph(rect: paragraph.rect, text: paragraph.texts.joined(separator: " "), lineHeight: median)
+            Paragraph(
+                rect: paragraph.rect,
+                text: paragraph.lines.map(\.text).joined(separator: " "),
+                lines: paragraph.lines
+            )
         }
-    }
-
-    /// Dominant background color of a region plus the highest-contrast text
-    /// color found within it.
-    nonisolated static func sampleColors(in cgImage: CGImage, canvasRect: CGRect, imageSize: CGSize) -> (background: NSColor, text: NSColor, weight: NSFont.Weight) {
-        let sx = CGFloat(cgImage.width) / imageSize.width
-        let sy = CGFloat(cgImage.height) / imageSize.height
-        let pixelRect = CGRect(
-            x: canvasRect.minX * sx,
-            y: (imageSize.height - canvasRect.maxY) * sy,
-            width: canvasRect.width * sx,
-            height: canvasRect.height * sy
-        ).integral.intersection(CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
-
-        guard pixelRect.width > 1, pixelRect.height > 1,
-              let crop = cgImage.cropping(to: pixelRect) else {
-            return (.white, .black, .regular)
-        }
-
-        let w = 32, h = 16
-        var buffer = [UInt8](repeating: 0, count: w * h * 4)
-        guard let ctx = CGContext(
-            data: &buffer, width: w, height: h,
-            bitsPerComponent: 8, bytesPerRow: w * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return (.white, .black, .regular) }
-        ctx.interpolationQuality = .low
-        ctx.draw(crop, in: CGRect(x: 0, y: 0, width: w, height: h))
-
-        var histogram: [UInt32: (count: Int, r: Int, g: Int, b: Int)] = [:]
-        for i in stride(from: 0, to: buffer.count, by: 4) {
-            let r = Int(buffer[i]), g = Int(buffer[i + 1]), b = Int(buffer[i + 2])
-            let key = UInt32((r >> 4) << 8 | (g >> 4) << 4 | (b >> 4))
-            var entry = histogram[key] ?? (0, 0, 0, 0)
-            entry = (entry.count + 1, entry.r + r, entry.g + g, entry.b + b)
-            histogram[key] = entry
-        }
-        guard let bg = histogram.values.max(by: { $0.count < $1.count }), bg.count > 0 else {
-            return (.white, .black, .regular)
-        }
-        let bgR = CGFloat(bg.r) / CGFloat(bg.count) / 255
-        let bgG = CGFloat(bg.g) / CGFloat(bg.count) / 255
-        let bgB = CGFloat(bg.b) / CGFloat(bg.count) / 255
-        let background = NSColor(red: bgR, green: bgG, blue: bgB, alpha: 1)
-
-        // Text color: the most common bucket far from the background.
-        func distance(_ e: (count: Int, r: Int, g: Int, b: Int)) -> CGFloat {
-            let r = CGFloat(e.r) / CGFloat(e.count) / 255
-            let g = CGFloat(e.g) / CGFloat(e.count) / 255
-            let b = CGFloat(e.b) / CGFloat(e.count) / 255
-            return abs(r - bgR) + abs(g - bgG) + abs(b - bgB)
-        }
-        // Ink coverage estimates the original weight: bolder faces put more
-        // non-background pixels in the same box.
-        let total = histogram.values.reduce(0) { $0 + $1.count }
-        let ink = histogram.values.filter { distance($0) > 0.35 }.reduce(0) { $0 + $1.count }
-        let coverage = total > 0 ? CGFloat(ink) / CGFloat(total) : 0
-        let weight: NSFont.Weight = coverage < 0.17 ? .regular
-            : coverage < 0.24 ? .medium
-            : coverage < 0.31 ? .semibold
-            : .bold
-
-        let textEntry = histogram.values
-            .filter { distance($0) > 0.55 }
-            .max { $0.count < $1.count }
-        if let textEntry {
-            return (background, NSColor(
-                red: CGFloat(textEntry.r) / CGFloat(textEntry.count) / 255,
-                green: CGFloat(textEntry.g) / CGFloat(textEntry.count) / 255,
-                blue: CGFloat(textEntry.b) / CGFloat(textEntry.count) / 255,
-                alpha: 1
-            ), weight)
-        }
-        // Fallback by luminance contrast.
-        let luminance = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB
-        return (background, luminance > 0.5 ? .black : .white, weight)
     }
 
     private func enterSubjectPicking(_ session: LiftSession) {

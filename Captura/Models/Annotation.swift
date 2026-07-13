@@ -809,85 +809,198 @@ final class HighlightAnnotation: Annotation {
 /// the sampled surrounding color, translated text auto-fitted to the region.
 final class TranslationPatchAnnotation: Annotation {
     let id = UUID()
-    var bounds: CGRect
-    var color: NSColor          // text color
+    var color: NSColor          // ink color
     var strokeWidth: CGFloat = 0
     var isSelected = false
     var text: String
-    var backgroundColor: NSColor
-    /// The original text's point size and estimated weight: the translation
-    /// mimics them instead of ballooning to fill the box.
-    var preferredPointSize: CGFloat
+    /// The original's measured face and layout: the translation is typeset
+    /// in the matched design (sans/serif/mono), size, weight and slant, on
+    /// the same line grid, with the same alignment, instead of ballooning to
+    /// fill the box.
+    var pointSize: CGFloat
     var weight: NSFont.Weight
+    var design: NSFontDescriptor.SystemDesign
+    var isItalic: Bool
+    var alignment: NSTextAlignment
+    var linePitch: CGFloat
+    /// Measured baseline of the top line (canvas y); nil = box-center.
+    var firstBaselineY: CGFloat?
+    /// Original line boxes (top first) filled with their sampled backgrounds
+    /// (a top-to-bottom gradient per strip): erasing exactly these keeps
+    /// gradients and banners intact.
+    private(set) var eraseStrips: [(rect: CGRect, top: NSColor, bottom: NSColor)]
 
-    init(bounds: CGRect, text: String, textColor: NSColor, backgroundColor: NSColor,
-         preferredPointSize: CGFloat = 14, weight: NSFont.Weight = .regular) {
-        self.bounds = bounds
+    private var paragraphRect: CGRect
+
+    /// Moving/resizing the patch carries the strips and the type scale along.
+    var bounds: CGRect {
+        get { paragraphRect }
+        set {
+            let old = paragraphRect
+            paragraphRect = newValue
+            guard old.width > 0.01, old.height > 0.01 else { return }
+            let sx = newValue.width / old.width
+            let sy = newValue.height / old.height
+            eraseStrips = eraseStrips.map { strip in
+                (CGRect(
+                    x: newValue.minX + (strip.rect.minX - old.minX) * sx,
+                    y: newValue.minY + (strip.rect.minY - old.minY) * sy,
+                    width: strip.rect.width * sx,
+                    height: strip.rect.height * sy
+                ), strip.top, strip.bottom)
+            }
+            linePitch *= sy
+            pointSize *= sy
+            if let baseline = firstBaselineY {
+                firstBaselineY = newValue.minY + (baseline - old.minY) * sy
+            }
+        }
+    }
+
+    init(bounds: CGRect, text: String, typography: ParagraphTypography) {
+        self.paragraphRect = bounds
         self.text = text
-        self.color = textColor
-        self.backgroundColor = backgroundColor
-        self.preferredPointSize = preferredPointSize
-        self.weight = weight
+        self.color = typography.textColor
+        self.pointSize = typography.pointSize
+        self.weight = typography.weight
+        self.design = typography.design
+        self.isItalic = typography.isItalic
+        self.alignment = typography.alignment
+        self.linePitch = max(typography.linePitch, 4)
+        self.firstBaselineY = typography.firstBaselineY
+        self.eraseStrips = typography.eraseStrips
     }
 
     func duplicated() -> Annotation {
-        TranslationPatchAnnotation(
-            bounds: bounds, text: text, textColor: color, backgroundColor: backgroundColor,
-            preferredPointSize: preferredPointSize, weight: weight
+        let typography = ParagraphTypography(
+            pointSize: pointSize, weight: weight, design: design, isItalic: isItalic,
+            textColor: color, alignment: alignment, linePitch: linePitch,
+            firstBaselineY: firstBaselineY, eraseStrips: eraseStrips
         )
+        return TranslationPatchAnnotation(bounds: bounds, text: text, typography: typography)
     }
 
-    /// The original size when it fits; shrinks only on overflow.
-    private func fittedAttributes() -> [NSAttributedString.Key: Any] {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byWordWrapping
-        func attributes(_ size: CGFloat) -> [NSAttributedString.Key: Any] {
-            [
-                .font: NSFont.systemFont(ofSize: size, weight: weight),
+    private func font(ofSize size: CGFloat) -> NSFont {
+        TranslationTypography.resolveFont(size: size, weight: weight, design: design, italic: isItalic)
+    }
+
+    /// Text layout in three preference tiers: the original size on the
+    /// original line grid; a slightly smaller size still on the grid; and
+    /// only for extreme overflow, tighter ungridded lines.
+    private func fittedLayout() -> (attributes: [NSAttributedString.Key: Any], target: NSRect) {
+        let topLine = eraseStrips.first?.rect ?? paragraphRect
+
+        func attributes(size: CGFloat, gridLocked: Bool) -> [NSAttributedString.Key: Any] {
+            let style = NSMutableParagraphStyle()
+            style.alignment = alignment
+            style.lineBreakMode = .byWordWrapping
+            if gridLocked {
+                style.minimumLineHeight = linePitch
+                style.maximumLineHeight = linePitch
+            }
+            return [
+                .font: font(ofSize: size),
                 .foregroundColor: color,
-                .paragraphStyle: paragraph,
+                .paragraphStyle: style,
             ]
         }
-        func fits(_ size: CGFloat) -> Bool {
-            let measured = (text as NSString).boundingRect(
-                with: NSSize(width: bounds.width, height: .greatestFiniteMagnitude),
-                options: [.usesLineFragmentOrigin],
-                attributes: attributes(size)
+
+        /// Anchored so the first rendered baseline lands on the measured
+        /// baseline when we have one (baseline sits `|descender|` above the
+        /// fragment bottom); otherwise the first line's glyphs center on the
+        /// original first line box.
+        func target(size: CGFloat, gridLocked: Bool) -> NSRect {
+            let font = font(ofSize: size)
+            let fragment = gridLocked ? linePitch : font.ascender - font.descender + font.leading
+            let top: CGFloat
+            if let baseline = firstBaselineY {
+                top = baseline + fragment + font.descender
+            } else {
+                top = topLine.midY + fragment + font.descender - font.capHeight / 2
+            }
+            let bottom = paragraphRect.minY - max(4, linePitch * 0.4)
+            return NSRect(
+                x: paragraphRect.minX,
+                y: bottom,
+                width: paragraphRect.width,
+                height: max(fragment, top - bottom)
             )
-            return measured.height <= bounds.height + 2 && measured.width <= bounds.width + 1
         }
 
-        if fits(preferredPointSize) {
-            return attributes(preferredPointSize)
+        func fits(size: CGFloat, gridLocked: Bool) -> Bool {
+            let rect = target(size: size, gridLocked: gridLocked)
+            let measured = (text as NSString).boundingRect(
+                with: NSSize(width: rect.width, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin],
+                attributes: attributes(size: size, gridLocked: gridLocked)
+            )
+            return measured.height <= rect.height + 0.5 && measured.width <= rect.width + 1.5
         }
-        var low: CGFloat = 6
-        var high = preferredPointSize
-        while high - low > 0.5 {
-            let mid = (low + high) / 2
-            if fits(mid) { low = mid } else { high = mid }
+
+        func layout(size: CGFloat, gridLocked: Bool) -> (attributes: [NSAttributedString.Key: Any], target: NSRect) {
+            (attributes(size: size, gridLocked: gridLocked), target(size: size, gridLocked: gridLocked))
         }
-        return attributes(low)
+        func search(low: CGFloat, high: CGFloat, gridLocked: Bool) -> CGFloat {
+            var low = low, high = high
+            while high - low > 0.4 {
+                let mid = (low + high) / 2
+                if fits(size: mid, gridLocked: gridLocked) { low = mid } else { high = mid }
+            }
+            return low
+        }
+
+        if fits(size: pointSize, gridLocked: true) {
+            return layout(size: pointSize, gridLocked: true)
+        }
+        let floorSize = pointSize * 0.72
+        if fits(size: floorSize, gridLocked: true) {
+            return layout(size: search(low: floorSize, high: pointSize, gridLocked: true), gridLocked: true)
+        }
+        return layout(size: search(low: 6, high: pointSize, gridLocked: false), gridLocked: false)
     }
 
     func draw(in ctx: CGContext, imageSize: CGSize) {
-        ctx.setFillColor(backgroundColor.cgColor)
-        ctx.fill(bounds.insetBy(dx: -3, dy: -2))
+        for strip in eraseStrips {
+            let pad = strip.rect.insetBy(
+                dx: -max(2, strip.rect.height * 0.16),
+                dy: -max(2, strip.rect.height * 0.12)
+            )
+            let path = CGPath(
+                roundedRect: pad,
+                cornerWidth: min(3, pad.height * 0.15),
+                cornerHeight: min(3, pad.height * 0.15),
+                transform: nil
+            )
+            ctx.saveGState()
+            ctx.addPath(path)
+            ctx.clip()
+            if let gradient = CGGradient(
+                colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
+                colors: [strip.top.cgColor, strip.bottom.cgColor] as CFArray,
+                locations: [0, 1]
+            ) {
+                // Strip padding sits outside the sampled band; extend the end
+                // colors across it.
+                ctx.drawLinearGradient(
+                    gradient,
+                    start: CGPoint(x: pad.midX, y: strip.rect.maxY),
+                    end: CGPoint(x: pad.midX, y: strip.rect.minY),
+                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+                )
+            } else {
+                ctx.setFillColor(strip.top.cgColor)
+                ctx.fill(pad)
+            }
+            ctx.restoreGState()
+        }
+        guard !text.isEmpty else { return }
 
+        let layout = fittedLayout()
         let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
+        let previous = NSGraphicsContext.current
         NSGraphicsContext.current = nsCtx
-        let attrs = fittedAttributes()
-        let measured = (text as NSString).boundingRect(
-            with: NSSize(width: bounds.width, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin],
-            attributes: attrs
-        )
-        let target = NSRect(
-            x: bounds.minX,
-            y: bounds.minY + max(0, (bounds.height - measured.height) / 2),
-            width: bounds.width,
-            height: min(bounds.height, measured.height)
-        )
-        (text as NSString).draw(in: target, withAttributes: attrs)
+        (text as NSString).draw(in: layout.target, withAttributes: layout.attributes)
+        NSGraphicsContext.current = previous
     }
 
     func hitTest(_ point: CGPoint) -> Bool {

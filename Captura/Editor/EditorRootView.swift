@@ -145,16 +145,24 @@ final class EditorState: ObservableObject {
     var translationTexts: [String] = []
     var onTranslationResults: (([String]?) -> Void)?
 
+    /// Language pair popover shown before translating; the defaults preselect
+    /// its pickers (source nil = auto-detect).
+    @Published var translationPickerShown = false
+    var translationDefaultSource: Locale.Language?
+    var translationDefaultTarget: Locale.Language?
+
+    private var lastTranslationSource: Locale.Language?
     private var lastTranslationTarget: Locale.Language?
 
-    func requestTranslation(_ texts: [String], target: Locale.Language?, completion: @escaping ([String]?) -> Void) {
+    func requestTranslation(_ texts: [String], source: Locale.Language?, target: Locale.Language?, completion: @escaping ([String]?) -> Void) {
         translationTexts = texts
         onTranslationResults = completion
-        if translationConfig != nil, target == lastTranslationTarget {
+        if translationConfig != nil, source == lastTranslationSource, target == lastTranslationTarget {
             translationConfig?.invalidate()
         } else {
-            translationConfig = TranslationSession.Configuration(source: nil, target: target)
+            translationConfig = TranslationSession.Configuration(source: source, target: target)
         }
+        lastTranslationSource = source
         lastTranslationTarget = target
     }
     @Published private(set) var toast: Toast?
@@ -191,6 +199,9 @@ struct EditorActions {
     var openQR: () -> Void = {}
     var blurFaces: () -> Void = {}
     var translate: () -> Void = {}
+    /// Runs the translation with the pair picked in the popover
+    /// (source nil = auto-detect).
+    var performTranslate: (Locale.Language?, Locale.Language?) -> Void = { _, _ in }
 }
 
 /// Drag payload that renders the annotated capture to a PNG file on drop.
@@ -512,6 +523,95 @@ private struct BackgroundPopover: View {
     }
 }
 
+// MARK: - Translate language pair
+
+private struct TranslateLanguagePopover: View {
+    @ObservedObject var state: EditorState
+    let onTranslate: (Locale.Language?, Locale.Language?) -> Void
+
+    /// Languages the on-device Translation framework supports, sorted by
+    /// localized display name. Loaded async when the popover appears.
+    @State private var languages: [Locale.Language] = []
+    @State private var source: Locale.Language?
+    @State private var target: Locale.Language?
+
+    private var samePair: Bool {
+        source != nil && source == target
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Grid(alignment: .leading, verticalSpacing: 8) {
+                GridRow {
+                    Text("From")
+                        .foregroundStyle(.secondary)
+                    Picker("From", selection: $source) {
+                        Text("Auto-detect").tag(Locale.Language?.none)
+                        Divider()
+                        ForEach(languages, id: \.maximalIdentifier) { language in
+                            Text(Self.displayName(language)).tag(Optional(language))
+                        }
+                    }
+                    .labelsHidden()
+                }
+                GridRow {
+                    Text("To")
+                        .foregroundStyle(.secondary)
+                    Picker("To", selection: $target) {
+                        ForEach(languages, id: \.maximalIdentifier) { language in
+                            Text(Self.displayName(language)).tag(Optional(language))
+                        }
+                    }
+                    .labelsHidden()
+                }
+            }
+            .font(.system(size: 12))
+
+            Button {
+                state.translationPickerShown = false
+                onTranslate(source, target)
+            } label: {
+                Text("Translate")
+                    .frame(maxWidth: .infinity)
+            }
+            .keyboardShortcut(.defaultAction)
+            .disabled(target == nil || samePair)
+        }
+        .padding(14)
+        .frame(width: 240)
+        .task {
+            let supported = await LanguageAvailability().supportedLanguages
+            languages = supported.sorted { Self.displayName($0) < Self.displayName($1) }
+            source = Self.match(state.translationDefaultSource, in: languages)
+            target = Self.match(state.translationDefaultTarget, in: languages)
+                ?? languages.first { $0.languageCode?.identifier == "en" }
+                ?? languages.first
+        }
+    }
+
+    private static func displayName(_ language: Locale.Language) -> String {
+        Locale.current.localizedString(forIdentifier: language.minimalIdentifier)
+            ?? language.minimalIdentifier
+    }
+
+    /// Maps a preferred language onto the framework's supported list: exact
+    /// identifier first, then same language + script (zh-Hans vs zh-Hant),
+    /// then same language code (en-NZ lands on en-US).
+    private static func match(_ language: Locale.Language?, in supported: [Locale.Language]) -> Locale.Language? {
+        guard let language else { return nil }
+        if let exact = supported.first(where: { $0.maximalIdentifier == language.maximalIdentifier }) {
+            return exact
+        }
+        let code = language.languageCode?.identifier
+        if let script = supported.first(where: {
+            $0.languageCode?.identifier == code && $0.script == language.script
+        }) {
+            return script
+        }
+        return supported.first { $0.languageCode?.identifier == code }
+    }
+}
+
 // MARK: - Drag-out export chip
 
 private struct DragExportChip: View {
@@ -608,6 +708,9 @@ private struct ActionBar: View {
                         tooltipEdge: .bottom,
                         action: actions.translate
                     )
+                    .popover(isPresented: $state.translationPickerShown, arrowEdge: .bottom) {
+                        TranslateLanguagePopover(state: state, onTranslate: actions.performTranslate)
+                    }
                     if state.qrPayload != nil {
                         PaletteButton(
                             icon: "qrcode",

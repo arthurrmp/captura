@@ -14,9 +14,17 @@ final class ColorPickerOverlay {
     private var loupeWindow: NSWindow?
     private var timer: Timer?
     private var snapshots: [DisplaySnapshot] = []
+    private var onFailure: (() -> Void)?
 
-    static func start() {
+    /// True while a picker session is on screen (or capturing its snapshots).
+    static var isActive: Bool { instance != nil }
+
+    static func start(onFailure: (() -> Void)? = nil) {
+        // A second session would orphan the first one's windows and leak its
+        // 60fps loupe timer, the running session already owns the screen.
+        guard instance == nil else { return }
         let picker = ColorPickerOverlay()
+        picker.onFailure = onFailure
         instance = picker
         picker.beginPicking()
     }
@@ -24,7 +32,16 @@ final class ColorPickerOverlay {
     private func beginPicking() {
         Task {
             await captureScreens()
-            await MainActor.run { showOverlay() }
+            await MainActor.run {
+                guard !snapshots.isEmpty else {
+                    // Nothing captured (permission revoked or SCK failure):
+                    // presenting the overlay would swallow the click silently.
+                    ColorPickerOverlay.instance = nil
+                    onFailure?()
+                    return
+                }
+                showOverlay()
+            }
         }
     }
 
@@ -39,11 +56,9 @@ final class ColorPickerOverlay {
 
                 let filter = SCContentFilter(display: display, excludingWindows: [])
                 let scale = CGFloat(filter.pointPixelScale)
-                let config = SCStreamConfiguration()
+                let config = CaptureService.screenshotConfiguration()
                 config.width = Int(CGFloat(display.width) * scale)
                 config.height = Int(CGFloat(display.height) * scale)
-                config.capturesAudio = false
-                config.showsCursor = false
 
                 let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
                 captured.append(DisplaySnapshot(frame: screen.frame, image: cgImage))
@@ -56,7 +71,10 @@ final class ColorPickerOverlay {
     }
 
     private func snapshot(under point: NSPoint) -> DisplaySnapshot? {
-        snapshots.first { NSMouseInRect(point, $0.frame, false) } ?? snapshots.first
+        // Only fall back when there is a single display; with several, the
+        // fallback would read colors from the wrong screen.
+        snapshots.first { NSMouseInRect(point, $0.frame, false) }
+            ?? (snapshots.count == 1 ? snapshots.first : nil)
     }
 
     private func showOverlay() {
@@ -85,6 +103,10 @@ final class ColorPickerOverlay {
                     self.copyColor(color)
                     Task { @MainActor in
                         HUD.show(icon: "eyedropper.full", "\(color.hexString) copied", swatch: color)
+                    }
+                } else {
+                    Task { @MainActor in
+                        HUD.show(icon: "eyedropper", "Couldn't read a color there")
                     }
                 }
             }

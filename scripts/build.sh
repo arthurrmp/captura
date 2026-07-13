@@ -11,10 +11,16 @@ SDK="/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk"
 TARGET="arm64-apple-macos26.0"
 BUILD_DIR="build/cli"
 APP="$BUILD_DIR/Captura.app"
-VERSION="1.1.0"
-BUILD_NUM="2"
+# Version comes from project.yml, the single source of truth.
+VERSION="$(sed -n 's/^ *MARKETING_VERSION: *"\([^"]*\)".*/\1/p' project.yml | head -1)"
+BUILD_NUM="$(sed -n 's/^ *CURRENT_PROJECT_VERSION: *\([0-9][0-9]*\).*/\1/p' project.yml | head -1)"
+if [[ -z "$VERSION" || -z "$BUILD_NUM" ]]; then
+  echo "Could not parse MARKETING_VERSION/CURRENT_PROJECT_VERSION from project.yml" >&2
+  exit 1
+fi
 
-OPT_FLAGS=(-Onone)
+# Debug builds carry the dev/preview CLI hooks (#if DEBUG); release must not.
+OPT_FLAGS=(-Onone -D DEBUG)
 if [[ "$CONFIG" == "release" ]]; then
   OPT_FLAGS=(-O)
 fi

@@ -383,6 +383,9 @@ final class SelectionOverlayView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        // Once the selection is locked the completion has fired; Esc during
+        // the flash would deliver a second, cancelling callback.
+        guard !selectionLocked else { return }
         if event.keyCode == 53 { // Escape
             onCancel?()
         }

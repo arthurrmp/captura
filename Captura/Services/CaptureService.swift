@@ -15,6 +15,11 @@ final class CaptureService {
     private var selectionOverlay: SelectionOverlayWindow?
     private var windowPicker: WindowPickerOverlay?
 
+    /// True while a selection UI (crosshair or window picker) is on screen.
+    /// Entry points must not start a second one: replacing the stored overlay
+    /// drops the only reference to live screenSaver-level windows.
+    var isSelectionActive: Bool { selectionOverlay != nil || windowPicker != nil }
+
     /// The most recent area selection, kept for "repeat last capture".
     var lastRegion: SelectedRegion? {
         didSet {
@@ -34,6 +39,10 @@ final class CaptureService {
     /// `afterFlash` plays the capture flash before dismissing (set false when
     /// the selection leads to another UI, like scrolling capture).
     func selectRegion(afterFlash: Bool = true, cursor: NSCursor = .capture, completion: @escaping (SelectedRegion?) -> Void) {
+        guard !isSelectionActive else {
+            completion(nil)
+            return
+        }
         selectionOverlay = SelectionOverlayWindow(cursor: cursor) { [weak self] region in
             self?.selectionOverlay?.close(afterFlash: afterFlash && region != nil)
             self?.selectionOverlay = nil
@@ -56,6 +65,10 @@ final class CaptureService {
 
     /// Runs the window-picker UI without capturing anything.
     func selectWindow(completion: @escaping (CGWindowID?) -> Void) {
+        guard !isSelectionActive else {
+            completion(nil)
+            return
+        }
         windowPicker = WindowPickerOverlay { [weak self] windowID in
             self?.windowPicker?.close()
             self?.windowPicker = nil
@@ -87,7 +100,9 @@ final class CaptureService {
     func captureRegion(_ region: SelectedRegion, roundedCorners: Bool) async -> NSImage? {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            guard let display = content.displays.first(where: { $0.displayID == region.displayID }) ?? content.displays.first else {
+            // No fallback to another display: region.rect is display-local, so
+            // substituting a different screen captures the wrong content.
+            guard let display = content.displays.first(where: { $0.displayID == region.displayID }) else {
                 return nil
             }
 
@@ -147,7 +162,7 @@ final class CaptureService {
             // Capture the display the cursor is on.
             let mouse = NSEvent.mouseLocation
             let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
-            guard let display = content.displays.first(where: { $0.displayID == screen?.displayID }) ?? content.displays.first else {
+            guard let display = content.displays.first(where: { $0.displayID == screen?.displayID }) else {
                 return nil
             }
 
@@ -176,6 +191,12 @@ final class CaptureService {
         config.capturesAudio = false
         config.showsCursor = false
         config.captureResolution = .best
+        // SDR sRGB output: SCK otherwise returns 16-bit wide-gamut images,
+        // which triple PNG sizes with no visible benefit (every editing path
+        // flattens to 8-bit sRGB anyway).
+        config.pixelFormat = kCVPixelFormatType_32BGRA
+        config.colorSpaceName = CGColorSpace.sRGB
+        config.captureDynamicRange = .SDR
         return config
     }
 
