@@ -1,11 +1,24 @@
 import SwiftUI
 
+/// Externally drivable step state: a capture failure can push an already-open
+/// onboarding window to the permission step, and the app can read where the
+/// user was when they closed the window.
+@MainActor
+final class OnboardingModel: ObservableObject {
+    @Published var step: Int
+    init(step: Int = 0) {
+        self.step = step
+    }
+}
+
 struct OnboardingWindow: View {
-    @State private var step: Int
+    @ObservedObject private var model: OnboardingModel
     @State private var permissionState: PermissionState = .notGranted
     @State private var accessibilityTrusted = false
     @ObservedObject var preferences: Preferences
     var onComplete: () -> Void
+
+    private var step: Int { model.step }
 
     private var stepTransition: AnyTransition {
         .asymmetric(
@@ -20,8 +33,8 @@ struct OnboardingWindow: View {
         case granted
     }
 
-    init(preferences: Preferences, initialStep: Int = 0, onComplete: @escaping () -> Void) {
-        _step = State(initialValue: initialStep)
+    init(model: OnboardingModel, preferences: Preferences, onComplete: @escaping () -> Void) {
+        _model = ObservedObject(wrappedValue: model)
         _preferences = ObservedObject(wrappedValue: preferences)
         self.onComplete = onComplete
     }
@@ -104,7 +117,7 @@ struct OnboardingWindow: View {
             Spacer()
 
             Button("Get Started") {
-                step = 1
+                model.step = 1
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
@@ -196,10 +209,10 @@ struct OnboardingWindow: View {
             Spacer()
 
             HStack {
-                Button("Back") { step = 0 }
+                Button("Back") { model.step = 0 }
                     .buttonStyle(.bordered)
                 Spacer()
-                Button("Continue") { step = 2 }
+                Button("Continue") { model.step = 2 }
                     .buttonStyle(.borderedProminent)
                     .disabled(permissionState != .granted)
             }

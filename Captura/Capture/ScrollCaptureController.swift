@@ -330,6 +330,7 @@ final class ScrollCaptureController {
 
     private var borderWindow: NSWindow?
     private var controlPanel: NSPanel?
+    private var escapeMonitors: [Any] = []
     private var timer: Timer?
     private var autoScrollTimer: Timer?
     private var unchangedStreak = 0
@@ -385,7 +386,9 @@ final class ScrollCaptureController {
         Task {
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-                guard let display = content.displays.first(where: { $0.displayID == region.displayID }) ?? content.displays.first else {
+                // No fallback: region.rect is display-local, another screen
+                // would stitch the wrong content.
+                guard let display = content.displays.first(where: { $0.displayID == region.displayID }) else {
                     fail("Display not found")
                     return
                 }
@@ -619,9 +622,35 @@ final class ScrollCaptureController {
         panel.setFrameOrigin(origin)
         panel.orderFrontRegardless()
         controlPanel = panel
+        installEscapeMonitors()
+    }
+
+    /// Esc cancels the session like every other capture overlay. The user is
+    /// typing into ANOTHER app while scrolling, so a local monitor alone
+    /// never sees the key; the global one covers that whenever Accessibility
+    /// is granted (the same permission auto-scroll uses). The Cancel button
+    /// remains the fallback without it.
+    private func installEscapeMonitors() {
+        if let local = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
+            guard event.keyCode == 53 else { return event }
+            self?.cancel()
+            return nil
+        }) {
+            escapeMonitors.append(local)
+        }
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
+            guard event.keyCode == 53 else { return }
+            Task { @MainActor in self?.cancel() }
+        }) {
+            escapeMonitors.append(global)
+        }
     }
 
     private func tearDownUI() {
+        for monitor in escapeMonitors {
+            NSEvent.removeMonitor(monitor)
+        }
+        escapeMonitors.removeAll()
         borderWindow?.orderOut(nil)
         borderWindow = nil
         controlPanel?.orderOut(nil)

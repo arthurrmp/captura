@@ -59,6 +59,7 @@ final class AppState: ObservableObject {
     let historyService = HistoryService()
 
     private var onboardingWindow: NSWindow?
+    private var onboardingModel: OnboardingModel?
     private var preferencesWindow: NSWindow?
     private var cancellables = Set<AnyCancellable>()
 
@@ -68,11 +69,11 @@ final class AppState: ObservableObject {
         let arguments = ProcessInfo.processInfo.arguments
 
         // Dev flag: relive the onboarding (clears the completed marker).
-        if arguments.contains("--reset-onboarding") {
+        if Self.devHooksEnabled, arguments.contains("--reset-onboarding") {
             UserDefaults.standard.removeObject(forKey: "onboardingCompleted")
         }
 
-        let isPreview = arguments.contains {
+        let isPreview = Self.devHooksEnabled && arguments.contains {
             $0.hasPrefix("--preview") || $0.hasPrefix("--test-") || $0.hasPrefix("--dump-") || $0 == "--capture-menubar"
         }
 
@@ -87,6 +88,17 @@ final class AppState: ObservableObject {
         // Dev/preview instances must NOT register global hotkeys: they would
         // steal them from the installed app while tests run.
         if !isPreview {
+            hotkeyService.onRegistrationFailures = { failed in
+                Task { @MainActor in
+                    HUD.show(
+                        icon: "keyboard",
+                        failed.count == 1
+                            ? "Shortcut \(failed[0]) is in use by another app"
+                            : "Shortcuts in use by another app: \(failed.joined(separator: "  "))",
+                        duration: 3.5
+                    )
+                }
+            }
             hotkeyService.register(preferences: preferences)
 
             // Re-register global hotkeys whenever any preference changes so
@@ -161,6 +173,16 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Preview/test CLI hooks only exist in debug builds; release binaries
+    /// must not carry reachable test paths, exit() calls, or /tmp writes.
+    nonisolated static let devHooksEnabled: Bool = {
+        #if DEBUG
+        return true
+        #else
+        return false
+        #endif
+    }()
+
     /// Diagnostics are opt-in for normal runs (--verbose or CAPTURA_DEBUG=1)
     /// and automatic for dev hooks; stdout is block-buffered when piped, so
     /// logging goes to a file.
@@ -168,7 +190,7 @@ final class AppState: ObservableObject {
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains("--verbose") { return true }
         if ProcessInfo.processInfo.environment["CAPTURA_DEBUG"] != nil { return true }
-        return arguments.contains {
+        return devHooksEnabled && arguments.contains {
             $0.hasPrefix("--preview") || $0.hasPrefix("--test-") || $0.hasPrefix("--dump-")
                 || $0.hasPrefix("--probe-") || $0 == "--capture-menubar" || $0.hasPrefix("--snapshot")
         }
@@ -226,6 +248,11 @@ final class AppState: ObservableObject {
 
     func showOnboarding(startAtPermission: Bool = false) {
         if let existing = onboardingWindow, existing.isVisible {
+            if startAtPermission {
+                // A capture just failed: an existing window sitting on the
+                // welcome step would show marketing instead of the fix.
+                onboardingModel?.step = 1
+            }
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -239,15 +266,33 @@ final class AppState: ObservableObject {
         window.title = "Welcome to Captura"
         window.center()
         window.isReleasedWhenClosed = false
+        let model = OnboardingModel(step: startAtPermission ? 1 : 0)
         window.contentView = NSHostingView(rootView: OnboardingWindow(
-            preferences: preferences,
-            initialStep: startAtPermission ? 1 : 0
+            model: model,
+            preferences: preferences
         ) {
             window.close()
         })
+        // Closing the window at the final step counts as done: everything
+        // after the permission grant is optional, and re-running onboarding
+        // on every launch reads as a bug.
+        var closeObserver: NSObjectProtocol?
+        closeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: window,
+            queue: .main
+        ) { [weak model] _ in
+            if let closeObserver {
+                NotificationCenter.default.removeObserver(closeObserver)
+            }
+            if model?.step == 2 {
+                UserDefaults.standard.set(true, forKey: "onboardingCompleted")
+            }
+        }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         onboardingWindow = window
+        onboardingModel = model
     }
 
     func dismissOnboarding() {
@@ -303,11 +348,27 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// A capture UI is already on screen (selection, picker, scroll session,
+    /// or timer countdown). Starting another would orphan the first overlay
+    /// stack with no dismissal path, so every entry point checks this first.
+    private var captureUIBusy: Bool {
+        captureService.isSelectionActive
+            || ColorPickerOverlay.isActive
+            || ScrollCaptureController.active != nil
+            || CountdownHUD.isRunning
+    }
+
     /// A capture failed AFTER a region/window was chosen, a real error, not
-    /// a cancel. Route to the permission step, which shows the right state
-    /// (grant, or relaunch when a fresh grant hasn't applied yet).
+    /// a cancel. If Screen Recording access is missing, route to the
+    /// permission step (grant, or relaunch when a fresh grant hasn't applied
+    /// yet); otherwise it was a transient failure and the permission screen
+    /// would only mislead.
     private func captureFailed() {
-        showOnboarding(startAtPermission: true)
+        if ScreenPermissions.hasAccess {
+            HUD.show(icon: "exclamationmark.triangle", "Capture failed, please try again")
+        } else {
+            showOnboarding(startAtPermission: true)
+        }
     }
 
     /// Every successful capture lands here: history, optional auto-save, editor.
@@ -321,23 +382,45 @@ final class AppState: ObservableObject {
 
     private func autoSave(_ image: NSImage) {
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        let pointSize = image.size
         let format = preferences.imageFormat
+        let directory = preferences.saveDirectory
         let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd-HHmmss"
-        let url = preferences.saveDirectory
-            .appendingPathComponent("Captura-\(formatter.string(from: Date())).\(format.rawValue)")
+        formatter.dateFormat = "yyyy-MM-dd-HHmmss-SSS"
+        let base = "Captura-\(formatter.string(from: Date()))"
+
+        // Never clobber an earlier capture: bump a suffix on collision.
+        var url = directory.appendingPathComponent("\(base).\(format.rawValue)")
+        var counter = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = directory.appendingPathComponent("\(base)-\(counter).\(format.rawValue)")
+            counter += 1
+        }
+
         // Encoding a full-resolution capture is slow, keep it off the main thread.
         Task.detached(priority: .utility) {
             let rep = NSBitmapImageRep(cgImage: cgImage)
+            // Carry the point size so the file opens at its on-screen size
+            // (144 DPI on retina) instead of pixel-doubled.
+            rep.size = pointSize
             let data: Data? = switch format {
             case .png: rep.representation(using: .png, properties: [:])
             case .jpg: rep.representation(using: .jpeg, properties: [.compressionFactor: 0.9])
             }
-            try? data?.write(to: url)
+            do {
+                guard let data else { throw CocoaError(.fileWriteUnknown) }
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try data.write(to: url, options: .withoutOverwriting)
+            } catch {
+                await MainActor.run {
+                    HUD.show(icon: "exclamationmark.triangle", "Couldn't auto-save to \(directory.lastPathComponent)")
+                }
+            }
         }
     }
 
     func startAreaCapture() {
+        guard !captureUIBusy else { return }
         requireScreenAccess { [weak self] in
             guard let self else { return }
             // Select first, then run any timer, then capture, a nil region is
@@ -360,6 +443,7 @@ final class AppState: ObservableObject {
     }
 
     func startWindowCapture() {
+        guard !captureUIBusy else { return }
         requireScreenAccess { [weak self] in
             guard let self else { return }
             captureService.selectWindow { [weak self] windowID in
@@ -379,6 +463,7 @@ final class AppState: ObservableObject {
     }
 
     func startFullscreenCapture() {
+        guard !captureUIBusy else { return }
         requireScreenAccess { [weak self] in
             guard let self else { return }
             withDelay { [weak self] in
@@ -397,6 +482,7 @@ final class AppState: ObservableObject {
 
     /// Instantly re-captures the last selected area, no selection UI.
     func repeatLastCapture() {
+        guard !captureUIBusy else { return }
         requireScreenAccess { [weak self] in
             guard let self else { return }
             guard captureService.lastRegion != nil else {
@@ -419,6 +505,7 @@ final class AppState: ObservableObject {
 
     /// Select an area, OCR it, and put the text straight on the clipboard.
     func startOCRCapture() {
+        guard !captureUIBusy else { return }
         requireScreenAccess { [weak self] in
             guard let self else { return }
             captureService.selectRegion(cursor: .textCapture) { [weak self] region in
@@ -443,7 +530,7 @@ final class AppState: ObservableObject {
 
     /// Capture an entire scrolling page: select a region, scroll, stitch.
     func startScrollCapture() {
-        guard ScrollCaptureController.active == nil else { return }
+        guard !captureUIBusy else { return }
         requireScreenAccess { [weak self] in
             guard let self else { return }
             ScrollCaptureController.start(captureService: captureService) { [weak self] image in
@@ -454,8 +541,9 @@ final class AppState: ObservableObject {
     }
 
     func startColorPicker() {
-        requireScreenAccess {
-            ColorPickerOverlay.start()
+        guard !captureUIBusy else { return }
+        requireScreenAccess { [weak self] in
+            ColorPickerOverlay.start(onFailure: { self?.captureFailed() })
         }
     }
 
@@ -479,6 +567,10 @@ final class AppState: ObservableObject {
     private func runPreviewHooks(arguments: [String]) {
         if arguments.contains("--test-stitch") {
             let ok = ScrollStitcherTests.run()
+            exit(ok ? 0 : 1)
+        }
+        if arguments.contains("--test-typography") {
+            let ok = TypographyTests.run()
             exit(ok ? 0 : 1)
         }
         if arguments.contains("--test-sensitivity") {
@@ -547,6 +639,24 @@ final class AppState: ObservableObject {
             let controller = openEditor(with: Self.translatePreviewImage())
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 controller.translateInPlace { texts in texts.map { $0.uppercased() } }
+            }
+        }
+        if arguments.contains("--preview-translate-picker") {
+            let controller = openEditor(with: Self.translatePreviewImage())
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                controller.translateCapture()
+            }
+            // The generic --snapshot-dir pass can miss popover windows, so
+            // render the popover's content view explicitly.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) {
+                for window in NSApp.windows where window.className.contains("Popover") {
+                    guard let view = window.contentView,
+                          let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+                    view.cacheDisplay(in: view.bounds, to: rep)
+                    if let data = rep.representation(using: .png, properties: [:]) {
+                        try? data.write(to: URL(fileURLWithPath: "/tmp/captura-translate-popover.png"))
+                    }
+                }
             }
         }
         if arguments.contains("--preview-qr") {
@@ -707,6 +817,8 @@ final class AppState: ObservableObject {
 
     /// A capture-like image with text paragraphs on varied backgrounds
     /// (dev hook for in-place translation).
+    /// Exercises the typography matcher: mixed sizes, weights, colors,
+    /// center/right alignment and a gradient banner.
     private static func translatePreviewImage() -> NSImage {
         let size = NSSize(width: 900, height: 640)
         let image = NSImage(size: size)
@@ -714,23 +826,40 @@ final class AppState: ObservableObject {
         NSColor(calibratedWhite: 0.96, alpha: 1).setFill()
         NSRect(origin: .zero, size: size).fill()
 
-        let dark: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 20, weight: .regular),
-            .foregroundColor: NSColor(calibratedWhite: 0.15, alpha: 1),
-        ]
-        ("Bem-vindo ao Captura, a melhor ferramenta de captura" as NSString).draw(at: NSPoint(x: 60, y: 540), withAttributes: dark)
-        ("de tela para o seu Mac. Rapida, bonita e privada." as NSString).draw(at: NSPoint(x: 60, y: 512), withAttributes: dark)
+        func attrs(_ pointSize: CGFloat, _ weight: NSFont.Weight, _ color: NSColor) -> [NSAttributedString.Key: Any] {
+            [.font: NSFont.systemFont(ofSize: pointSize, weight: weight), .foregroundColor: color]
+        }
 
-        ("Todas as traducoes acontecem no seu computador." as NSString).draw(at: NSPoint(x: 60, y: 420), withAttributes: dark)
+        ("Design que respeita seu foco" as NSString)
+            .draw(at: NSPoint(x: 60, y: 560), withAttributes: attrs(34, .bold, NSColor(calibratedWhite: 0.1, alpha: 1)))
 
-        NSColor(calibratedRed: 0.13, green: 0.15, blue: 0.32, alpha: 1).setFill()
-        NSRect(x: 60, y: 160, width: 780, height: 180).fill()
-        let light: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 22, weight: .medium),
-            .foregroundColor: NSColor(calibratedWhite: 0.95, alpha: 1),
-        ]
-        ("Nenhum dado sai da sua maquina." as NSString).draw(at: NSPoint(x: 90, y: 280), withAttributes: light)
-        ("A privacidade vem em primeiro lugar." as NSString).draw(at: NSPoint(x: 90, y: 246), withAttributes: light)
+        let body = attrs(20, .regular, NSColor(calibratedWhite: 0.3, alpha: 1))
+        ("Bem-vindo ao Captura, a melhor ferramenta de captura" as NSString).draw(at: NSPoint(x: 60, y: 500), withAttributes: body)
+        ("de tela para o seu Mac. Rapida, bonita e privada." as NSString).draw(at: NSPoint(x: 60, y: 472), withAttributes: body)
+
+        // Centered pair around x = 450.
+        let caption = attrs(17, .medium, NSColor(calibratedRed: 0.25, green: 0.3, blue: 0.75, alpha: 1))
+        for (text, y) in [("Todas as traducoes acontecem", CGFloat(404)), ("no seu computador.", CGFloat(378))] {
+            let width = (text as NSString).size(withAttributes: caption).width
+            (text as NSString).draw(at: NSPoint(x: 450 - width / 2, y: y), withAttributes: caption)
+        }
+
+        // Gradient banner: per-line background sampling has to track it.
+        let banner = NSRect(x: 60, y: 130, width: 780, height: 190)
+        NSGradient(
+            starting: NSColor(calibratedRed: 0.10, green: 0.12, blue: 0.32, alpha: 1),
+            ending: NSColor(calibratedRed: 0.38, green: 0.16, blue: 0.45, alpha: 1)
+        )?.draw(in: banner, angle: 90)
+        let light = attrs(22, .bold, NSColor(calibratedWhite: 0.97, alpha: 1))
+        ("Nenhum dado sai da sua maquina." as NSString).draw(at: NSPoint(x: 90, y: 250), withAttributes: light)
+        ("A privacidade vem em primeiro lugar." as NSString).draw(at: NSPoint(x: 90, y: 214), withAttributes: light)
+
+        // Right-aligned pair ending at x = 840.
+        let footer = attrs(15, .semibold, NSColor(calibratedRed: 0.55, green: 0.28, blue: 0.1, alpha: 1))
+        for (text, y) in [("Feito em Sao Paulo", CGFloat(84)), ("com carinho", CGFloat(60))] {
+            let width = (text as NSString).size(withAttributes: footer).width
+            (text as NSString).draw(at: NSPoint(x: 840 - width, y: y), withAttributes: footer)
+        }
 
         image.unlockFocus()
         return image

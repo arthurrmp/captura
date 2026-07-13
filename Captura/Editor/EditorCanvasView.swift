@@ -97,6 +97,34 @@ final class EditorCanvasView: NSView {
     private(set) var undoActions: [UndoAction] = []
     private(set) var redoActions: [UndoAction] = []
 
+    /// History caps. Entries are only ever dropped from the BOTTOM of the
+    /// stack (oldest history), never the middle, dropping a middle .crop
+    /// would desync annotation offsets from the image on deep undo. Image
+    /// transitions get a much tighter cap: each .crop retains a full-res
+    /// bitmap, so toggling subject-lift on a 6K capture would otherwise
+    /// accumulate gigabytes.
+    private static let maxUndoDepth = 60
+    private static let maxImageUndoDepth = 10
+
+    /// Every user-initiated mutation funnels through here: push, clear redo,
+    /// trim to the caps.
+    private func recordUndo(_ action: UndoAction) {
+        undoActions.append(action)
+        redoActions.removeAll()
+        if undoActions.count > Self.maxUndoDepth {
+            undoActions.removeFirst(undoActions.count - Self.maxUndoDepth)
+        }
+        var cropIndices: [Int] = []
+        for (index, entry) in undoActions.enumerated() {
+            if case .crop = entry { cropIndices.append(index) }
+        }
+        let excess = cropIndices.count - Self.maxImageUndoDepth
+        if excess > 0 {
+            // Truncate history up to and including the oldest over-cap crop.
+            undoActions.removeFirst(cropIndices[excess - 1] + 1)
+        }
+    }
+
     // Interaction state
     private var dragStart: CGPoint?
     private var activeAnnotation: Annotation?
@@ -114,6 +142,8 @@ final class EditorCanvasView: NSView {
 
     // Blur
     private let ciContext = CIContext()
+    /// Rendered blur tiles keyed by annotation id; see drawBlurRegion.
+    private var blurRenderCache: [UUID: (bounds: CGRect, radius: CGFloat, image: CGImage)] = [:]
 
     /// Working margin around the image: annotations may overhang the capture
     /// (the export grows to include them) but can never escape the canvas.
@@ -561,18 +591,37 @@ final class EditorCanvasView: NSView {
         )
 
         let clampedRect = imgRect.intersection(CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
-        guard clampedRect.width > 0, clampedRect.height > 0,
-              let cropped = cgImage.cropping(to: clampedRect) else { return }
+        guard clampedRect.width > 0, clampedRect.height > 0 else { return }
 
-        let ciImage = CIImage(cgImage: cropped)
-        let blurred = ciImage.applyingGaussianBlur(sigma: Double(blur.blurRadius))
-            .cropped(to: ciImage.extent)
-
-        if let output = ciContext.createCGImage(blurred, from: blurred.extent) {
-            ctx.saveGState()
-            ctx.draw(output, in: blur.bounds)
-            ctx.restoreGState()
+        // The Gaussian blur is far too slow to re-run on every needsDisplay
+        // (each drag frame re-blurs every region); cache per annotation and
+        // invalidate on geometry/radius/base-image change.
+        let output: CGImage
+        if let cached = blurRenderCache[blur.id],
+           cached.bounds == blur.bounds, cached.radius == blur.blurRadius {
+            output = cached.image
+        } else {
+            guard let cropped = cgImage.cropping(to: clampedRect) else { return }
+            let ciImage = CIImage(cgImage: cropped)
+            let blurred = ciImage.applyingGaussianBlur(sigma: Double(blur.blurRadius))
+                .cropped(to: ciImage.extent)
+            guard let rendered = ciContext.createCGImage(blurred, from: blurred.extent) else { return }
+            blurRenderCache[blur.id] = (bounds: blur.bounds, radius: blur.blurRadius, image: rendered)
+            output = rendered
         }
+
+        // Draw into the view-space equivalent of the CLAMPED rect: for a
+        // region straddling the image edge, drawing into blur.bounds would
+        // stretch the in-image crop across the whole region.
+        let drawRect = CGRect(
+            x: clampedRect.minX / scaleX,
+            y: (CGFloat(cgImage.height) - clampedRect.maxY) / scaleY,
+            width: clampedRect.width / scaleX,
+            height: clampedRect.height / scaleY
+        )
+        ctx.saveGState()
+        ctx.draw(output, in: drawRect)
+        ctx.restoreGState()
     }
 
     // MARK: - Mouse Events
@@ -825,8 +874,7 @@ final class EditorCanvasView: NSView {
 
     private func handleSelectionMouseUp() {
         if didDragSelection, let annotation = activeAnnotation, let restore = pendingGeometryRestore {
-            undoActions.append(.edit(revert: restore, reapply: annotation.captureGeometry()))
-            redoActions.removeAll()
+            recordUndo(.edit(revert: restore, reapply: annotation.captureGeometry()))
             onAnnotationsChanged?()
             // Stroke-dot edits become the default for the next annotations.
             if activeHandle == .strokeControl {
@@ -880,6 +928,9 @@ final class EditorCanvasView: NSView {
     /// Enters text-selection mode with blocks given in image-pixel coordinates
     /// (top-left origin), as produced by OCRService.
     func enterTextSelection(pixelBlocks: [RecognizedTextBlock]) {
+        // Symmetric with enterPicking (which exits text selection): the two
+        // overlay modes fight over mouseDown if both are active.
+        exitPicking()
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
         let scaleX = image.size.width / CGFloat(cgImage.width)
         let scaleY = image.size.height / CGFloat(cgImage.height)
@@ -1021,8 +1072,7 @@ final class EditorCanvasView: NSView {
               let croppedCG = cgImage.cropping(to: pixelRect) else { return false }
 
         let newImage = NSImage(cgImage: croppedCG, size: rect.size)
-        undoActions.append(.crop(previous: image, current: newImage, origin: rect.origin))
-        redoActions.removeAll()
+        recordUndo(.crop(previous: image, current: newImage, origin: rect.origin))
 
         for annotation in annotations {
             annotation.move(by: CGSize(width: -rect.minX, height: -rect.minY))
@@ -1043,8 +1093,7 @@ final class EditorCanvasView: NSView {
     /// in one undoable step. Subject lift uses it for its auto-trim and for
     /// restoring the untrimmed original.
     func applyImageTransition(to newImage: NSImage, shiftingAnnotationsBy origin: CGPoint) {
-        undoActions.append(.crop(previous: image, current: newImage, origin: origin))
-        redoActions.removeAll()
+        recordUndo(.crop(previous: image, current: newImage, origin: origin))
         for annotation in annotations {
             annotation.move(by: CGSize(width: -origin.x, height: -origin.y))
         }
@@ -1054,6 +1103,8 @@ final class EditorCanvasView: NSView {
 
     private func replaceImage(with newImage: NSImage) {
         image = newImage
+        // Blur tiles were rendered from the old pixels.
+        blurRenderCache.removeAll()
         edgeFillColor = Self.dominantEdgeColor(of: newImage)
         imageHasTransparency = Self.hasTransparency(newImage)
         let margin = Self.contentMargin
@@ -1203,7 +1254,12 @@ final class EditorCanvasView: NSView {
 
         if let existing {
             editingTextAnnotation = existing
-            removeAnnotation(existing)
+            // Lift the annotation out WITHOUT touching undo/redo history:
+            // the commit records the whole re-edit as one step, and a
+            // cancelled edit must leave both stacks exactly as they were.
+            annotations.removeAll { $0.id == existing.id }
+            onAnnotationsChanged?()
+            needsDisplay = true
         }
     }
 
@@ -1214,14 +1270,38 @@ final class EditorCanvasView: NSView {
     func commitTextEditing() {
         guard let field = textField else { return }
         let text = field.stringValue
+        let editing = editingTextAnnotation
         if !text.isEmpty {
             let annotation = TextAnnotation(
                 origin: CGPoint(x: field.frame.origin.x, y: field.frame.origin.y),
                 text: text,
-                color: editingTextAnnotation?.color ?? currentColor,
-                fontSize: editingTextAnnotation?.fontSize ?? 16
+                color: editing?.color ?? currentColor,
+                fontSize: editing?.fontSize ?? 16
             )
-            addAnnotation(annotation)
+            if let editing {
+                // Re-edit is ONE undo step: revert swaps the new text back
+                // out for the original, instead of remove+add (which took
+                // two undos and exposed an empty intermediate state).
+                annotations.append(annotation)
+                recordUndo(.edit(
+                    revert: { [weak self] in
+                        self?.annotations.removeAll { $0.id == annotation.id }
+                        self?.annotations.append(editing)
+                    },
+                    reapply: { [weak self] in
+                        self?.annotations.removeAll { $0.id == editing.id }
+                        self?.annotations.append(annotation)
+                    }
+                ))
+                onAnnotationsChanged?()
+            } else {
+                addAnnotation(annotation)
+            }
+        } else if let editing {
+            // Text cleared: the edit IS the removal (the annotation was
+            // already lifted out by beginTextEditing).
+            recordUndo(.remove(editing))
+            onAnnotationsChanged?()
         }
         editingTextAnnotation = nil
         field.removeFromSuperview()
@@ -1230,13 +1310,10 @@ final class EditorCanvasView: NSView {
     }
 
     func cancelTextEditing() {
-        // If we were re-editing an existing annotation, restore it untouched
-        // (and drop the .remove entry that beginTextEditing pushed).
+        // If we were re-editing an existing annotation, restore it untouched.
+        // beginTextEditing left history alone, so there's nothing to unwind.
         if let editing = editingTextAnnotation {
             annotations.append(editing)
-            if case .remove(let removed)? = undoActions.last, removed.id == editing.id {
-                undoActions.removeLast()
-            }
             editingTextAnnotation = nil
             onAnnotationsChanged?()
         }
@@ -1249,8 +1326,7 @@ final class EditorCanvasView: NSView {
 
     func addAnnotation(_ annotation: Annotation) {
         annotations.append(annotation)
-        undoActions.append(.add(annotation))
-        redoActions.removeAll()
+        recordUndo(.add(annotation))
         onAnnotationsChanged?()
         needsDisplay = true
     }
@@ -1260,11 +1336,10 @@ final class EditorCanvasView: NSView {
         guard !batch.isEmpty else { return }
         annotations.append(contentsOf: batch)
         let ids = Set(batch.map(\.id))
-        undoActions.append(.edit(
+        recordUndo(.edit(
             revert: { [weak self] in self?.annotations.removeAll { ids.contains($0.id) } },
             reapply: { [weak self] in self?.annotations.append(contentsOf: batch) }
         ))
-        redoActions.removeAll()
         onAnnotationsChanged?()
         needsDisplay = true
     }
@@ -1275,11 +1350,10 @@ final class EditorCanvasView: NSView {
         let removed = annotations.filter { ids.contains($0.id) }
         guard !removed.isEmpty else { return [] }
         annotations.removeAll { ids.contains($0.id) }
-        undoActions.append(.edit(
+        recordUndo(.edit(
             revert: { [weak self] in self?.annotations.append(contentsOf: removed) },
             reapply: { [weak self] in self?.annotations.removeAll { ids.contains($0.id) } }
         ))
-        redoActions.removeAll()
         onAnnotationsChanged?()
         needsDisplay = true
         return removed
@@ -1287,8 +1361,7 @@ final class EditorCanvasView: NSView {
 
     func removeAnnotation(_ annotation: Annotation) {
         annotations.removeAll { $0.id == annotation.id }
-        undoActions.append(.remove(annotation))
-        redoActions.removeAll()
+        recordUndo(.remove(annotation))
         onAnnotationsChanged?()
         needsDisplay = true
     }
@@ -1318,11 +1391,10 @@ final class EditorCanvasView: NSView {
             annotation.move(by: delta)
         }
         let reapplies = selected.map { $0.captureGeometry() }
-        undoActions.append(.edit(
+        recordUndo(.edit(
             revert: { for restore in restores { restore() } },
             reapply: { for reapply in reapplies { reapply() } }
         ))
-        redoActions.removeAll()
         onAnnotationsChanged?()
         needsDisplay = true
     }
@@ -1360,6 +1432,7 @@ final class EditorCanvasView: NSView {
         let selected = selectedAnnotations
         guard !selected.isEmpty else { return }
         deselectAll()
+        var clones: [Annotation] = []
         for annotation in selected {
             let clone = annotation.duplicated()
             if let number = clone as? NumberAnnotation {
@@ -1368,20 +1441,23 @@ final class EditorCanvasView: NSView {
             }
             clone.move(by: CGSize(width: 16, height: -16))
             clone.isSelected = true
-            annotations.append(clone)
-            undoActions.append(.add(clone))
+            clones.append(clone)
         }
-        redoActions.removeAll()
+        // One undoable step for the whole batch, not one per clone.
+        annotations.append(contentsOf: clones)
+        let ids = Set(clones.map(\.id))
+        recordUndo(.edit(
+            revert: { [weak self] in self?.annotations.removeAll { ids.contains($0.id) } },
+            reapply: { [weak self] in self?.annotations.append(contentsOf: clones) }
+        ))
         onAnnotationsChanged?()
         onSelectionChanged?()
         needsDisplay = true
     }
 
     func deleteSelected() {
-        let selected = annotations.filter(\.isSelected)
-        for annotation in selected {
-            removeAnnotation(annotation)
-        }
+        // One undoable step for the whole selection.
+        removeAnnotations(ids: Set(annotations.filter(\.isSelected).map(\.id)))
     }
 
     func performUndo() {

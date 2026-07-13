@@ -57,14 +57,30 @@ enum ScreenPermissions {
     }
 
     /// Relaunches the app (needed for a Screen Recording grant to apply).
+    /// Terminates only once the replacement instance actually launched,
+    /// otherwise quitting here reads as a crash at the exact moment the user
+    /// granted permission.
     @MainActor
     static func relaunch() {
         let url = Bundle.main.bundleURL
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { _, _ in }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-            NSApp.terminate(nil)
+        NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, error in
+            DispatchQueue.main.async {
+                if app != nil, error == nil {
+                    // Small delay so the new instance is on its feet before
+                    // this one disappears.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        NSApp.terminate(nil)
+                    }
+                } else {
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "Couldn't Relaunch Captura"
+                    alert.informativeText = "Please quit and reopen Captura manually so the permission takes effect."
+                    alert.runModal()
+                }
+            }
         }
     }
 }

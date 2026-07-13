@@ -52,8 +52,12 @@ final class HistoryService: ObservableObject {
         prune()
 
         let analyze = censorEnabled
+        let pointSize = image.size
         Task.detached(priority: .utility) { [weak self] in
             let rep = NSBitmapImageRep(cgImage: cgImage)
+            // Carry the point size so exported files open at their on-screen
+            // size (144 DPI on retina) instead of pixel-doubled.
+            rep.size = pointSize
             guard let data = rep.representation(using: .png, properties: [:]) else {
                 await MainActor.run { [weak self] in self?.items.removeAll { $0.id == name } }
                 return
@@ -141,17 +145,23 @@ final class HistoryService: ObservableObject {
             options: .skipsHiddenFiles
         ) else { return }
 
-        let dated = urls
+        let sorted = urls
             .filter { $0.pathExtension.lowercased() == "png" }
             .compactMap { url -> (URL, Date)? in
                 let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
                 return date.map { (url, $0) }
             }
             .sorted { $0.1 > $1.1 }
-            .prefix(maxItems)
+        let dated = sorted.prefix(maxItems)
+        // Files beyond the cap would otherwise be invisible AND immortal:
+        // prune() only deletes what made it into `items`.
+        let orphans = sorted.dropFirst(maxItems).map(\.0)
 
         let flagged = Set(UserDefaults.standard.stringArray(forKey: "sensitiveCaptures") ?? [])
         Task.detached(priority: .utility) { [weak self] in
+            for url in orphans {
+                try? FileManager.default.removeItem(at: url)
+            }
             var loaded: [HistoryItem] = []
             for (url, date) in dated {
                 guard let thumbnail = Self.thumbnail(for: url) else { continue }

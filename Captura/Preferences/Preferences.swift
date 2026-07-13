@@ -50,6 +50,23 @@ private func keyCodeToString(_ keyCode: UInt32) -> String {
         UInt32(kVK_ANSI_3): "3", UInt32(kVK_ANSI_4): "4", UInt32(kVK_ANSI_5): "5",
         UInt32(kVK_ANSI_6): "6", UInt32(kVK_ANSI_7): "7", UInt32(kVK_ANSI_8): "8",
         UInt32(kVK_ANSI_9): "9",
+        UInt32(kVK_Space): "Space", UInt32(kVK_Return): "\u{21A9}",
+        UInt32(kVK_Tab): "\u{21E5}", UInt32(kVK_Delete): "\u{232B}",
+        UInt32(kVK_ForwardDelete): "\u{2326}", UInt32(kVK_Escape): "\u{238B}",
+        UInt32(kVK_Home): "\u{2196}", UInt32(kVK_End): "\u{2198}",
+        UInt32(kVK_PageUp): "\u{21DE}", UInt32(kVK_PageDown): "\u{21DF}",
+        UInt32(kVK_LeftArrow): "\u{2190}", UInt32(kVK_RightArrow): "\u{2192}",
+        UInt32(kVK_UpArrow): "\u{2191}", UInt32(kVK_DownArrow): "\u{2193}",
+        UInt32(kVK_F1): "F1", UInt32(kVK_F2): "F2", UInt32(kVK_F3): "F3",
+        UInt32(kVK_F4): "F4", UInt32(kVK_F5): "F5", UInt32(kVK_F6): "F6",
+        UInt32(kVK_F7): "F7", UInt32(kVK_F8): "F8", UInt32(kVK_F9): "F9",
+        UInt32(kVK_F10): "F10", UInt32(kVK_F11): "F11", UInt32(kVK_F12): "F12",
+        UInt32(kVK_ANSI_Minus): "-", UInt32(kVK_ANSI_Equal): "=",
+        UInt32(kVK_ANSI_LeftBracket): "[", UInt32(kVK_ANSI_RightBracket): "]",
+        UInt32(kVK_ANSI_Semicolon): ";", UInt32(kVK_ANSI_Quote): "'",
+        UInt32(kVK_ANSI_Comma): ",", UInt32(kVK_ANSI_Period): ".",
+        UInt32(kVK_ANSI_Slash): "/", UInt32(kVK_ANSI_Backslash): "\\",
+        UInt32(kVK_ANSI_Grave): "`",
     ]
     return mapping[keyCode] ?? "?"
 }
@@ -104,6 +121,14 @@ final class Preferences: ObservableObject {
     @Published var translationTarget: String {
         didSet { save() }
     }
+    /// Last pair picked in the editor's translate popover. Source is a BCP-47
+    /// identifier or "auto" (detect); target is empty until first use.
+    @Published var translationLastSource: String {
+        didSet { save() }
+    }
+    @Published var translationLastTarget: String {
+        didSet { save() }
+    }
     @Published var launchAtLogin: Bool {
         didSet {
             save()
@@ -123,7 +148,12 @@ final class Preferences: ObservableObject {
 
     init() {
         let defaults = UserDefaults.standard
-        let hasExisting = defaults.data(forKey: "areaHotkey") != nil
+        // Presence of the marker (not of any one hotkey's data) decides
+        // whether stored values win: `saveHotkey` removes the key for a
+        // cleared shortcut, so key-presence would resurrect defaults for all
+        // four core hotkeys the moment the user clears the Area one.
+        // The areaHotkey check keeps upgrades from pre-marker builds working.
+        let hasExisting = defaults.bool(forKey: "hasCoreHotkeys") || defaults.data(forKey: "areaHotkey") != nil
 
         if hasExisting {
             self.areaHotkey = Self.loadHotkey(defaults, key: "areaHotkey")
@@ -164,10 +194,15 @@ final class Preferences: ObservableObject {
         self.showMenuBarIcon = defaults.object(forKey: "showMenuBarIcon") as? Bool ?? true
         self.censorSensitiveCaptures = defaults.object(forKey: "censorSensitiveCaptures") as? Bool ?? true
         self.translationTarget = defaults.string(forKey: "translationTarget") ?? "auto"
+        self.translationLastSource = defaults.string(forKey: "translationLastSource") ?? "auto"
+        self.translationLastTarget = defaults.string(forKey: "translationLastTarget") ?? ""
         self.launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 
+    private var revertingLaunchAtLogin = false
+
     private func applyLaunchAtLogin() {
+        guard !revertingLaunchAtLogin else { return }
         do {
             if launchAtLogin {
                 try SMAppService.mainApp.register()
@@ -175,7 +210,11 @@ final class Preferences: ObservableObject {
                 try SMAppService.mainApp.unregister()
             }
         } catch {
-            print("Failed to update launch at login: \(error)")
+            // Revert the toggle so the UI doesn't claim a state the system
+            // rejected (the flag suppresses the didSet re-entry).
+            revertingLaunchAtLogin = true
+            launchAtLogin = SMAppService.mainApp.status == .enabled
+            revertingLaunchAtLogin = false
         }
     }
 
@@ -188,6 +227,7 @@ final class Preferences: ObservableObject {
         Self.saveHotkey(defaults, key: "ocrCaptureHotkey", combo: ocrCaptureHotkey)
         Self.saveHotkey(defaults, key: "repeatLastHotkey", combo: repeatLastHotkey)
         Self.saveHotkey(defaults, key: "scrollCaptureHotkey", combo: scrollCaptureHotkey)
+        defaults.set(true, forKey: "hasCoreHotkeys")
         defaults.set(true, forKey: "hasNewToolHotkeys")
         defaults.set(saveDirectory.absoluteString, forKey: "saveDirectory")
         defaults.set(imageFormat.rawValue, forKey: "imageFormat")
@@ -198,6 +238,8 @@ final class Preferences: ObservableObject {
         defaults.set(showMenuBarIcon, forKey: "showMenuBarIcon")
         defaults.set(censorSensitiveCaptures, forKey: "censorSensitiveCaptures")
         defaults.set(translationTarget, forKey: "translationTarget")
+        defaults.set(translationLastSource, forKey: "translationLastSource")
+        defaults.set(translationLastTarget, forKey: "translationLastTarget")
         defaults.set(launchAtLogin, forKey: "launchAtLogin")
     }
 

@@ -70,6 +70,25 @@ struct ShortcutRecorder: View {
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.12)) { isHovered = hovering }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Keyboard shortcut")
+        .accessibilityValue(combo?.displayString ?? "None")
+        .accessibilityHint(isRecording ? "Recording, press the new shortcut now" : "Starts recording a new shortcut")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { isRecording = true }
+        .accessibilityAction(named: "Remove Shortcut") { combo = nil }
+    }
+
+    /// Global hotkeys need cmd, control, or option; bare keys or shift-only
+    /// combos would steal ordinary typing. F-keys are allowed on their own.
+    private static func isAcceptable(_ combo: HotkeyCombo) -> Bool {
+        let functionKeys: Set<UInt32> = [
+            UInt32(kVK_F1), UInt32(kVK_F2), UInt32(kVK_F3), UInt32(kVK_F4),
+            UInt32(kVK_F5), UInt32(kVK_F6), UInt32(kVK_F7), UInt32(kVK_F8),
+            UInt32(kVK_F9), UInt32(kVK_F10), UInt32(kVK_F11), UInt32(kVK_F12),
+        ]
+        if functionKeys.contains(combo.keyCode) { return true }
+        return combo.modifiers & UInt32(cmdKey | controlKey | optionKey) != 0
     }
 
     private var capsField: some View {
@@ -126,13 +145,25 @@ struct ShortcutRecorder: View {
         .onTapGesture {
             isRecording = true
         }
+        // Keyboard path to the recorder (the tap gesture is mouse-only).
+        .focusable()
+        .onKeyPress(.space) {
+            isRecording = true
+            return .handled
+        }
+        .onKeyPress(.return) {
+            isRecording = true
+            return .handled
+        }
         .background(
             RecorderProxy(
                 isRecording: $isRecording,
                 onModifiers: { heldModifiers = $0 },
                 onAttempt: { attempt in
-                    // Reject modifier-less keys and duplicates with a shake.
-                    guard attempt.modifiers != 0, !others.contains(attempt) else {
+                    // Reject duplicates and combos without a real modifier
+                    // (shift-only Shift+A would hijack typing "A" system-wide;
+                    // F-keys are conventionally fine on their own).
+                    guard Self.isAcceptable(attempt), !others.contains(attempt) else {
                         withAnimation(.linear(duration: 0.4)) { shakePhase += 1 }
                         return
                     }
@@ -237,6 +268,16 @@ final class RecorderNSView: NSView {
     override func flagsChanged(with event: NSEvent) {
         guard isRecording else { return }
         onModifiers?(event.modifierFlags.carbonFlags)
+    }
+
+    /// While recording, key equivalents belong to the recorder: without this,
+    /// pressing cmd+W to record it closes the Settings window and cmd+Q quits.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard isRecording, event.type == .keyDown else {
+            return super.performKeyEquivalent(with: event)
+        }
+        keyDown(with: event)
+        return true
     }
 
     override func resignFirstResponder() -> Bool {
