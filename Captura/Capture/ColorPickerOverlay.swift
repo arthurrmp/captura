@@ -78,7 +78,6 @@ final class ColorPickerOverlay {
     }
 
     private func showOverlay() {
-        NSApp.activate(ignoringOtherApps: true)
         for screen in NSScreen.screens {
             let window = KeyableOverlayWindow(
                 contentRect: screen.frame,
@@ -149,6 +148,10 @@ final class ColorPickerOverlay {
 
     private func updateLoupe() {
         guard let loupeView = loupeWindow?.contentView as? LoupeView else { return }
+
+        // Non-activating overlay: Captura stays inactive, so cursor rects
+        // aren't honored; re-assert the crosshair from the tracking loop.
+        NSCursor.crosshair.set()
 
         let mouseLocation = NSEvent.mouseLocation
         guard let snapshot = snapshot(under: mouseLocation) else { return }

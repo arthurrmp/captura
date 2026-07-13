@@ -218,6 +218,9 @@ final class SelectionOverlayView: NSView {
     override func mouseMoved(with event: NSEvent) {
         guard !selectionLocked else { return }
         mouseLocation = convert(event.locationInWindow, from: nil)
+        // The overlay panel is non-activating, so Captura stays inactive and
+        // cursor rects aren't honored; re-assert the reticle on every move.
+        cursor.set()
         needsDisplay = true
     }
 
