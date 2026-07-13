@@ -57,7 +57,6 @@ final class WindowPickerOverlay {
     }
 
     private func showOverlay() {
-        NSApp.activate(ignoringOtherApps: true)
         for screen in NSScreen.screens {
             let window = KeyableOverlayWindow(
                 contentRect: screen.frame,
@@ -182,6 +181,9 @@ private final class WindowPickerView: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
+        // Non-activating overlay: Captura stays inactive, so cursor rects
+        // aren't honored; re-assert the cursor on every move.
+        NSCursor.pointingHand.set()
         let point = convert(event.locationInWindow, from: nil)
         // Local Cocoa point → CG-global (top-left origin) to match SCWindow frames.
         let screenPoint = NSPoint(

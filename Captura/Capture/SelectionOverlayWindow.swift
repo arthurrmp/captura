@@ -1,8 +1,18 @@
 import AppKit
 
-final class KeyableOverlayWindow: NSWindow {
+/// A borderless panel that takes keyboard focus (Esc, arrows) WITHOUT
+/// activating Captura. Activating would deactivate the app being captured,
+/// which both dismisses transient UI there (fullscreen media viewers, menus)
+/// and leaves focus stranded on Captura after clipboard-only flows like OCR.
+final class KeyableOverlayWindow: NSPanel {
     override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
+
+    override init(contentRect: NSRect, styleMask style: NSWindow.StyleMask, backing: NSWindow.BackingStoreType, defer flag: Bool) {
+        super.init(contentRect: contentRect, styleMask: style.union(.nonactivatingPanel), backing: backing, defer: flag)
+        // Panels default to hiding when the app deactivates; the overlay's
+        // whole point is to live while another app stays active.
+        hidesOnDeactivate = false
+    }
 }
 
 final class SelectionOverlayWindow {
@@ -57,7 +67,6 @@ final class SelectionOverlayWindow {
             overlayViews.append(overlayView)
         }
 
-        NSApp.activate(ignoringOtherApps: true)
         cursor.push()
     }
 
