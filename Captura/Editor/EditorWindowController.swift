@@ -11,11 +11,24 @@ final class EditorWindowController: NSWindowController {
     private var cancellables = Set<AnyCancellable>()
     private var keyMonitor: Any?
 
+    /// Sidecar path this session persists its editable annotations to, so
+    /// reopening the capture from history restores them. Nil for previews.
+    private let documentURL: URL?
+    private var saveWorkItem: DispatchWorkItem?
+    /// Whether the user changed anything this session (annotations or framing),
+    /// gating the Recents thumbnail refresh on close.
+    private var didEdit = false
+
+    /// Receives the edited render (annotations + framing) so the Recents
+    /// thumbnail can be refreshed. Set by the opener that owns the history item.
+    var onExportPreview: ((NSImage) -> Void)?
+
     private static var controllers: [EditorWindowController] = []
 
-    init(image: NSImage, ocrService: OCRService, preferences: Preferences) {
+    init(image: NSImage, ocrService: OCRService, preferences: Preferences, documentURL: URL? = nil) {
         self.ocrService = ocrService
         self.preferences = preferences
+        self.documentURL = documentURL
         self.canvasView = EditorCanvasView(image: image)
 
         let windowSize = Self.windowSize(for: image.size)
@@ -39,6 +52,7 @@ final class EditorWindowController: NSWindowController {
         window.delegate = self
         setupUI()
         bindState()
+        restoreDocument()
 
         // The app has no main menu (menu bar agent), so command shortcuts are
         // dispatched with a local monitor; SwiftUI's hosting view would
@@ -78,6 +92,8 @@ final class EditorWindowController: NSWindowController {
 
         canvasView.currentColor = NSColor(state.color)
         canvasView.currentStrokeWidth = CGFloat(state.strokeWidth)
+        canvasView.background = state.background
+        canvasView.backgroundPadding = CGFloat(state.backgroundPadding)
 
         state.backdropImage = canvasView.image
 
@@ -85,6 +101,7 @@ final class EditorWindowController: NSWindowController {
             guard let self else { return }
             state.canUndo = !canvasView.undoActions.isEmpty
             state.canRedo = !canvasView.redoActions.isEmpty
+            scheduleDocumentSave()
         }
         canvasView.onImageChanged = { [weak self] image in
             guard let self else { return }
@@ -120,7 +137,6 @@ final class EditorWindowController: NSWindowController {
             save: { [weak self] in self?.saveToFile() },
             share: { [weak self] anchor in self?.share(from: anchor) },
             ocr: { [weak self] in self?.performOCR() },
-            pin: { [weak self] in self?.pinToScreen() },
             liftSubject: { [weak self] in self?.liftSubject() },
             openQR: { [weak self] in self?.openQR() },
             blurFaces: { [weak self] in self?.blurFaces() },
@@ -132,11 +148,7 @@ final class EditorWindowController: NSWindowController {
 
         detectQRCode()
 
-        let export = CaptureExport(exportFile: { [weak self] in
-            await MainActor.run { self?.writeTemporaryPNG() }
-        })
-
-        let rootView = EditorRootView(state: state, canvasView: canvasView, actions: actions, export: export)
+        let rootView = EditorRootView(state: state, canvasView: canvasView, actions: actions)
         let hosting = NSHostingView(rootView: rootView)
         hosting.frame = window.contentView!.bounds
         hosting.autoresizingMask = [.width, .height]
@@ -193,6 +205,71 @@ final class EditorWindowController: NSWindowController {
                 canvasView.applyArrowHeadLengthToSelection(CGFloat(length))
             }
             .store(in: &cancellables)
+
+        state.$background
+            .dropFirst()
+            .sink { [weak self] background in
+                self?.canvasView.background = background
+                self?.scheduleDocumentSave()
+            }
+            .store(in: &cancellables)
+
+        state.$backgroundPadding
+            .dropFirst()
+            .sink { [weak self] padding in
+                self?.canvasView.backgroundPadding = CGFloat(padding)
+                self?.scheduleDocumentSave()
+            }
+            .store(in: &cancellables)
+    }
+
+    // MARK: - Editable document persistence
+
+    /// Loads the sidecar (if any) and restores annotations + framing as the
+    /// session's clean baseline.
+    private func restoreDocument() {
+        guard let documentURL,
+              let data = try? Data(contentsOf: documentURL),
+              let document = try? JSONDecoder().decode(AnnotationDocument.self, from: data)
+        else { return }
+
+        let restored = document.annotations.compactMap(AnnotationStore.decode)
+        if !restored.isEmpty {
+            canvasView.loadAnnotations(restored)
+        }
+        // Framing flows to the canvas through the state bindings.
+        state.backgroundPadding = document.backgroundPadding
+        state.background = AnnotationStore.background(for: document.backgroundID)
+    }
+
+    /// Coalesces rapid edits into a single write shortly after activity settles.
+    private func scheduleDocumentSave() {
+        guard documentURL != nil else { return }
+        didEdit = true
+        saveWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.saveDocument() }
+        saveWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+
+    /// Writes the current annotations + framing to the sidecar, or removes it
+    /// when there is nothing worth restoring.
+    private func saveDocument() {
+        guard let documentURL else { return }
+        saveWorkItem?.cancel()
+        saveWorkItem = nil
+
+        let document = AnnotationStore.makeDocument(
+            annotations: canvasView.annotations,
+            background: state.background,
+            padding: state.backgroundPadding
+        )
+        if document.isEmpty {
+            try? FileManager.default.removeItem(at: documentURL)
+            return
+        }
+        guard let data = try? JSONEncoder().encode(document) else { return }
+        try? data.write(to: documentURL)
     }
 
     /// Reflects the selected annotation's style into the palette controls so
@@ -312,9 +389,6 @@ final class EditorWindowController: NSWindowController {
         case "c":
             state.tool = .crop
             return true
-        case "p":
-            pinToScreen()
-            return true
         case "u":
             liftSubject()
             return true
@@ -370,6 +444,34 @@ final class EditorWindowController: NSWindowController {
         )
         canvasView.addAnnotation(badge)
         canvasView.needsDisplay = true
+    }
+
+    /// Dev hook (--preview-background): applies an export background + padding
+    /// so the live editor framing can be verified in snapshots.
+    func applyPreviewBackground() {
+        state.background = CaptureBackground.presets.first { $0.id == "Twilight" } ?? .none
+        state.backgroundPadding = 96
+    }
+
+    /// Dev hook (--test-persist-io): seeds annotations + framing, writes the
+    /// sidecar, wipes the canvas, then restores from disk, confirming the whole
+    /// save/reopen path (not just the encoder). Returns true on a clean round trip.
+    func runPersistIOTest() -> Bool {
+        addPreviewOverhangAnnotations()
+        state.background = CaptureBackground.presets.first { $0.id == "Ocean" } ?? .none
+        state.backgroundPadding = 80
+        let before = canvasView.annotations.count
+
+        saveDocument()
+        canvasView.loadAnnotations([])
+        state.background = .none
+        state.backgroundPadding = 48
+
+        restoreDocument()
+        let after = canvasView.annotations.count
+        let ok = before > 0 && after == before && state.background.id == "Ocean" && state.backgroundPadding == 80
+        print("persist-io: before=\(before) afterReload=\(after) bg=\(state.background.id) pad=\(Int(state.backgroundPadding)) -> \(ok ? "PASS" : "FAIL")")
+        return ok
     }
 
     /// One computed lift per source image: detection results plus the
@@ -867,12 +969,6 @@ final class EditorWindowController: NSWindowController {
         AppState.debugLog("lift-undo check: applied=\(applied) flag=\(transparencyFlag) restored=\(restored) flagBack=\(flagBack) redone=\(redone)")
     }
 
-    func pinToScreen() {
-        PinnedCapture.pin(finalImage(), near: window)
-        Haptics.tap()
-        state.showToast(icon: "pin.fill", "Pinned. Drag to move, double-click to dismiss")
-    }
-
     private func applyCrop() {
         guard canvasView.applyCrop() else { return }
         Haptics.tap()
@@ -881,20 +977,6 @@ final class EditorWindowController: NSWindowController {
         state.showToast(icon: "crop", "Cropped to \(Int(size.width)) × \(Int(size.height))")
     }
 
-    private func writeTemporaryPNG() -> URL? {
-        let image = finalImage()
-        guard let tiff = image.tiffRepresentation,
-              let bitmap = NSBitmapImageRep(data: tiff),
-              let data = bitmap.representation(using: .png, properties: [:]) else { return nil }
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Captura-\(Self.timestamp()).png")
-        do {
-            try data.write(to: url)
-            return url
-        } catch {
-            return nil
-        }
-    }
 
     // MARK: - Actions
 
@@ -997,90 +1079,6 @@ final class EditorWindowController: NSWindowController {
     }
 }
 
-// MARK: - Pin to screen
-
-/// Floating always-on-top panels showing pinned captures.
-@MainActor
-enum PinnedCapture {
-    private static var panels: [NSPanel] = []
-
-    static func pin(_ image: NSImage, near window: NSWindow?) {
-        let screen = window?.screen ?? NSScreen.main
-        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
-
-        var size = image.size
-        let maxW = visible.width * 0.5
-        let maxH = visible.height * 0.5
-        let scale = min(1, maxW / max(size.width, 1), maxH / max(size.height, 1))
-        size = NSSize(width: size.width * scale, height: size.height * scale)
-
-        // Stagger pins so they don't stack exactly.
-        let offset = CGFloat(panels.count % 5) * 24
-        let origin = NSPoint(
-            x: visible.maxX - size.width - 32 - offset,
-            y: visible.maxY - size.height - 32 - offset
-        )
-
-        let panel = NSPanel(
-            contentRect: NSRect(origin: origin, size: size),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.level = .floating
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.isMovableByWindowBackground = true
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.isReleasedWhenClosed = false
-
-        let view = PinnedCaptureView(image: image) { [weak panel] in
-            guard let panel else { return }
-            panel.orderOut(nil)
-            panels.removeAll { $0 === panel }
-        }
-        panel.contentView = NSHostingView(rootView: view)
-        panel.orderFront(nil)
-        panels.append(panel)
-    }
-}
-
-private struct PinnedCaptureView: View {
-    let image: NSImage
-    let onClose: () -> Void
-
-    @State private var isHovered = false
-
-    var body: some View {
-        Image(nsImage: image)
-            .resizable()
-            .scaledToFit()
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.25), lineWidth: 1))
-            .overlay(alignment: .topLeading) {
-                if isHovered {
-                    Button(action: onClose) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 22, height: 22)
-                            .background(Circle().fill(.black.opacity(0.6)))
-                    }
-                    .buttonStyle(.plain)
-                    .padding(8)
-                    .transition(.opacity)
-                }
-            }
-            .onHover { hovering in
-                withAnimation(.easeOut(duration: 0.15)) { isHovered = hovering }
-            }
-            .onTapGesture(count: 2, perform: onClose)
-            .pointerStyle(.grabIdle)
-            .help("Drag to move · Double-click to dismiss")
-    }
-}
-
 enum Haptics {
     /// Subtle trackpad tick for mode changes and snaps.
     static func tap() {
@@ -1090,6 +1088,13 @@ enum Haptics {
 
 extension EditorWindowController: NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
+        // Flush any pending edits before the session goes away.
+        if saveWorkItem != nil { saveDocument() }
+        // Refresh the Recents thumbnail to the edited result (finalImage()
+        // deselects/commits, which is harmless as the window is closing).
+        if didEdit, let onExportPreview {
+            onExportPreview(finalImage())
+        }
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil

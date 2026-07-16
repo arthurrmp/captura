@@ -191,6 +191,63 @@ struct ScrollStitcher {
         detectionPairs += 1
     }
 
+    /// Scaled-down render of everything stitched so far, for the live preview.
+    /// Bounded on both axes, so the cost stays flat as the capture grows. Bands
+    /// are drawn at fractional heights and abut exactly, so no seams appear.
+    /// Before the fixed-row mask locks nothing is in `segments` yet, so the
+    /// latest frame stands in and the preview is never blank mid-scroll.
+    func composePreview(maxWidth: Int, maxHeight: Int) -> CGImage? {
+        guard width > 0, maxWidth > 0, maxHeight > 0 else { return nil }
+        guard !segments.isEmpty, totalHeight > 0 else {
+            guard let frame = lastFrame else { return nil }
+            return Self.scaledCopy(of: frame, maxWidth: maxWidth, maxHeight: maxHeight)
+        }
+
+        let scale = min(
+            CGFloat(maxWidth) / CGFloat(width),
+            CGFloat(maxHeight) / CGFloat(totalHeight),
+            1
+        )
+        let w = max(1, Int((CGFloat(width) * scale).rounded()))
+        let h = max(1, Int((CGFloat(totalHeight) * scale).rounded()))
+        guard let ctx = CGContext(
+            data: nil, width: w, height: h,
+            bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.interpolationQuality = .low
+
+        for (image, offset) in segments {
+            let y = CGFloat(totalHeight - offset - image.height) * scale
+            ctx.draw(image, in: CGRect(
+                x: 0, y: y,
+                width: CGFloat(w),
+                height: CGFloat(image.height) * scale
+            ))
+        }
+        return ctx.makeImage()
+    }
+
+    private static func scaledCopy(of image: CGImage, maxWidth: Int, maxHeight: Int) -> CGImage? {
+        let scale = min(
+            CGFloat(maxWidth) / CGFloat(max(image.width, 1)),
+            CGFloat(maxHeight) / CGFloat(max(image.height, 1)),
+            1
+        )
+        let w = max(1, Int((CGFloat(image.width) * scale).rounded()))
+        let h = max(1, Int((CGFloat(image.height) * scale).rounded()))
+        guard let ctx = CGContext(
+            data: nil, width: w, height: h,
+            bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.interpolationQuality = .low
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return ctx.makeImage()
+    }
+
     func compose() -> CGImage? {
         guard !segments.isEmpty, totalHeight > 0 else { return nil }
         guard let ctx = CGContext(
@@ -330,6 +387,7 @@ final class ScrollCaptureController {
 
     private var borderWindow: NSWindow?
     private var controlPanel: NSPanel?
+    private var previewPanel: NSPanel?
     private var escapeMonitors: [Any] = []
     private var timer: Timer?
     private var autoScrollTimer: Timer?
@@ -368,6 +426,7 @@ final class ScrollCaptureController {
         active = controller
         if uiOnly {
             controller.showBorder()
+            controller.showPreview()
             controller.showControls()
         } else {
             controller.begin()
@@ -381,6 +440,7 @@ final class ScrollCaptureController {
 
     private func begin() {
         showBorder()
+        showPreview()
         showControls()
 
         Task {
@@ -426,17 +486,31 @@ final class ScrollCaptureController {
             guard !finished, let current = self.stitcher else { return }
 
             // Signature matching is heavy; keep it off the main thread so the
-            // user's scrolling stays fluid.
-            let (updated, result) = await Task.detached(priority: .userInitiated) { () -> (ScrollStitcher, ScrollStitcher.AddResult) in
+            // user's scrolling stays fluid. The live preview is rendered in the
+            // same hop, and only when the frame actually added rows.
+            let (updated, result, preview) = await Task.detached(priority: .userInitiated) { () -> (ScrollStitcher, ScrollStitcher.AddResult, CGImage?) in
                 var stitcher = current
                 let result = stitcher.add(frame)
-                return (stitcher, result)
+                var preview: CGImage?
+                if case .appended = result {
+                    preview = stitcher.composePreview(
+                        maxWidth: Self.previewPixelWidth,
+                        maxHeight: Self.previewPixelHeight
+                    )
+                }
+                return (stitcher, result, preview)
             }.value
 
             guard !finished else { return }
             self.stitcher = updated
             model.capturedPoints = Int(CGFloat(updated.estimatedHeight) / pixelScale)
             model.lostSync = updated.failStreak >= 3
+            if let preview {
+                model.preview = NSImage(
+                    cgImage: preview,
+                    size: NSSize(width: preview.width, height: preview.height)
+                )
+            }
             if updated.isFull {
                 finish()
                 return
@@ -578,6 +652,55 @@ final class ScrollCaptureController {
         borderWindow = window
     }
 
+    // Preview render budget, in pixels. Capping both axes keeps the per-tick
+    // cost flat no matter how tall the capture grows.
+    private static let previewPixelWidth = 340
+    private static let previewPixelHeight = 1400
+
+    /// Live preview of the stitched image, parked beside the region (right when
+    /// there is room, left otherwise) so it never covers the content being
+    /// scrolled. Click-through: the region and the control panel stay usable.
+    private func showPreview() {
+        let regionRect = region.cocoaRect
+        let screen = NSScreen.screens.first { $0.displayID == region.displayID } ?? NSScreen.main
+        let bounds = screen?.visibleFrame ?? regionRect.insetBy(dx: -200, dy: -200)
+
+        let imageWidth: CGFloat = 172
+        let imageHeight = min(max(regionRect.height, 240), 560)
+        let view = ScrollPreviewPanel(model: model, imageWidth: imageWidth, imageHeight: imageHeight)
+        let hosting = NSHostingView(rootView: view)
+        let size = hosting.fittingSize
+        hosting.setFrameSize(size)
+
+        let panel = NSPanel(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.level = .screenSaver
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.ignoresMouseEvents = true
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.isReleasedWhenClosed = false
+        panel.contentView = hosting
+
+        var origin = NSPoint(
+            x: regionRect.maxX + 14,
+            y: regionRect.midY - size.height / 2
+        )
+        if origin.x + size.width > bounds.maxX - 8 {
+            origin.x = regionRect.minX - size.width - 14
+        }
+        origin.x = max(bounds.minX + 8, min(origin.x, bounds.maxX - size.width - 8))
+        origin.y = max(bounds.minY + 8, min(origin.y, bounds.maxY - size.height - 8))
+        panel.setFrameOrigin(origin)
+        panel.orderFrontRegardless()
+        previewPanel = panel
+    }
+
     private func showControls() {
         let view = ScrollControlPanel(
             model: model,
@@ -655,6 +778,8 @@ final class ScrollCaptureController {
         borderWindow = nil
         controlPanel?.orderOut(nil)
         controlPanel = nil
+        previewPanel?.orderOut(nil)
+        previewPanel = nil
     }
 }
 
@@ -663,6 +788,7 @@ private final class ScrollCaptureModel: ObservableObject {
     @Published var capturedPoints = 0
     @Published var lostSync = false
     @Published var autoScrolling = false
+    @Published var preview: NSImage?
 }
 
 private struct ScrollBorderView: View {
@@ -670,6 +796,60 @@ private struct ScrollBorderView: View {
         RoundedRectangle(cornerRadius: 6)
             .strokeBorder(Color.accentColor, lineWidth: 2.5)
             .padding(0.5)
+    }
+}
+
+private struct ScrollPreviewPanel: View {
+    @ObservedObject var model: ScrollCaptureModel
+    let imageWidth: CGFloat
+    let imageHeight: CGFloat
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(.black.opacity(0.16))
+
+                if let preview = model.preview {
+                    // Scaled to fit, so the whole capture stays visible and
+                    // shrinks as it grows; bottom-anchored, so newly stitched
+                    // rows arrive where the eye already is.
+                    Image(nsImage: preview)
+                        .resizable()
+                        .interpolation(.medium)
+                        .scaledToFit()
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(.white.opacity(0.18), lineWidth: 1)
+                        )
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .padding(4)
+                } else {
+                    VStack(spacing: 6) {
+                        Image(systemName: "arrow.up.and.down.text.horizontal")
+                            .font(.system(size: 18, weight: .light))
+                        Text("Preview builds\nas you scroll")
+                            .font(.system(size: 11))
+                            .multilineTextAlignment(.center)
+                    }
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: imageWidth, height: imageHeight)
+            .animation(.easeOut(duration: 0.18), value: model.capturedPoints)
+
+            Text("\(model.capturedPoints) pt")
+                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+        .padding(10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16)
+                .strokeBorder(.white.opacity(0.12), lineWidth: 1)
+        )
+        .fixedSize()
     }
 }
 
