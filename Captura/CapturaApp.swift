@@ -373,11 +373,16 @@ final class AppState: ObservableObject {
 
     /// Every successful capture lands here: history, optional auto-save, editor.
     func handleCapture(_ image: NSImage) {
-        historyService.record(image)
+        let item = historyService.record(image)
         if preferences.autoSaveToFolder {
             autoSave(image)
         }
-        openEditor(with: image)
+        let controller = openEditor(with: image, documentURL: item.map(historyService.documentURL))
+        if let item {
+            controller.onExportPreview = { [weak self] rendered in
+                self?.historyService.updateThumbnail(forCaptureAt: item.url, from: rendered)
+            }
+        }
     }
 
     private func autoSave(_ image: NSImage) {
@@ -548,8 +553,10 @@ final class AppState: ObservableObject {
     }
 
     @discardableResult
-    func openEditor(with image: NSImage) -> EditorWindowController {
-        let controller = EditorWindowController(image: image, ocrService: ocrService, preferences: preferences)
+    func openEditor(with image: NSImage, documentURL: URL? = nil) -> EditorWindowController {
+        let controller = EditorWindowController(
+            image: image, ocrService: ocrService, preferences: preferences, documentURL: documentURL
+        )
         controller.showWindow(nil)
         return controller
     }
@@ -559,7 +566,10 @@ final class AppState: ObservableObject {
             HUD.show(icon: "exclamationmark.triangle", "Capture file is missing")
             return
         }
-        openEditor(with: image)
+        let controller = openEditor(with: image, documentURL: historyService.documentURL(for: item))
+        controller.onExportPreview = { [weak self] rendered in
+            self?.historyService.updateThumbnail(forCaptureAt: item.url, from: rendered)
+        }
     }
 
     // MARK: - Preview hooks (UI verification without real captures)
@@ -572,6 +582,21 @@ final class AppState: ObservableObject {
         if arguments.contains("--test-typography") {
             let ok = TypographyTests.run()
             exit(ok ? 0 : 1)
+        }
+        if arguments.contains("--test-persist") {
+            let ok = PersistenceTests.run()
+            exit(ok ? 0 : 1)
+        }
+        if arguments.contains("--test-persist-io") {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("captura-persist-io.captura")
+            try? FileManager.default.removeItem(at: url)
+            let controller = EditorWindowController(image: Self.previewImage(), ocrService: ocrService, preferences: preferences, documentURL: url)
+            controller.showWindow(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                let ok = controller.runPersistIOTest()
+                try? FileManager.default.removeItem(at: url)
+                exit(ok ? 0 : 1)
+            }
         }
         if arguments.contains("--test-sensitivity") {
             Task {
@@ -629,6 +654,10 @@ final class AppState: ObservableObject {
                     Self.debugLog("hit \(label) @\(point): \(chain.joined(separator: " < "))")
                 }
             }
+        }
+        if arguments.contains("--preview-background") {
+            let controller = openEditor(with: Self.previewImage())
+            controller.applyPreviewBackground()
         }
         if arguments.contains("--preview-overhang") {
             let controller = EditorWindowController(image: Self.previewImage(), ocrService: ocrService, preferences: preferences)

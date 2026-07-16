@@ -8,13 +8,16 @@ struct HistoryItem: Identifiable, Equatable {
     let id: String
     let url: URL
     let date: Date
-    let thumbnail: NSImage
+    var thumbnail: NSImage
     /// Flagged by SensitiveContentAnalysis (the iMessage "Sensitive Content
     /// Warning" model), thumbnails render blurred.
     var isSensitive = false
+    /// Bumped when the thumbnail is re-rendered after edits, so views that diff
+    /// on equality refresh even though id/url are unchanged.
+    var revision = 0
 
     static func == (lhs: HistoryItem, rhs: HistoryItem) -> Bool {
-        lhs.id == rhs.id && lhs.isSensitive == rhs.isSensitive
+        lhs.id == rhs.id && lhs.isSensitive == rhs.isSensitive && lhs.revision == rhs.revision
     }
 }
 
@@ -41,14 +44,16 @@ final class HistoryService: ObservableObject {
     /// Saves a capture into history. The published list updates IMMEDIATELY
     /// (thumbnail comes from the in-memory image); the expensive PNG encode,
     /// disk write, and sensitivity analysis run in the background.
-    func record(_ image: NSImage) {
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+    @discardableResult
+    func record(_ image: NSImage) -> HistoryItem? {
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
 
         let name = "Capture-\(Self.timestamp()).png"
         let url = directory.appendingPathComponent(name)
 
-        guard let thumbnail = Self.makeThumbnail(from: cgImage) else { return }
-        items.insert(HistoryItem(id: name, url: url, date: Date(), thumbnail: thumbnail), at: 0)
+        guard let thumbnail = Self.makeThumbnail(from: cgImage) else { return nil }
+        let item = HistoryItem(id: name, url: url, date: Date(), thumbnail: thumbnail)
+        items.insert(item, at: 0)
         prune()
 
         let analyze = censorEnabled
@@ -74,6 +79,14 @@ final class HistoryService: ObservableObject {
                 }
             }
         }
+        return item
+    }
+
+    /// Sidecar path holding a capture's editable annotations (see
+    /// `AnnotationStore`). Sits beside the PNG with a `.captura` extension, so
+    /// `load()`'s PNG filter never mistakes it for a capture.
+    func documentURL(for item: HistoryItem) -> URL {
+        item.url.deletingPathExtension().appendingPathExtension("captura")
     }
 
     /// Fast downscale straight from the capture, no encode/decode round trip.
@@ -123,14 +136,29 @@ final class HistoryService: ObservableObject {
         NSImage(contentsOf: item.url)
     }
 
+    /// Refreshes a capture's Recents thumbnail from an edited render (annotations
+    /// + framing), so the menu reflects the tools the user applied. The capture
+    /// file on disk stays the untouched original; only the in-memory thumbnail
+    /// changes.
+    func updateThumbnail(forCaptureAt url: URL, from image: NSImage) {
+        guard let index = items.firstIndex(where: { $0.url == url }),
+              let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let thumbnail = Self.makeThumbnail(from: cgImage)
+        else { return }
+        items[index].thumbnail = thumbnail
+        items[index].revision += 1
+    }
+
     func delete(_ item: HistoryItem) {
         try? FileManager.default.removeItem(at: item.url)
+        try? FileManager.default.removeItem(at: documentURL(for: item))
         items.removeAll { $0.id == item.id }
     }
 
     func clear() {
         for item in items {
             try? FileManager.default.removeItem(at: item.url)
+            try? FileManager.default.removeItem(at: documentURL(for: item))
         }
         items.removeAll()
     }
@@ -185,6 +213,7 @@ final class HistoryService: ObservableObject {
         while items.count > maxItems {
             let removed = items.removeLast()
             try? FileManager.default.removeItem(at: removed.url)
+            try? FileManager.default.removeItem(at: documentURL(for: removed))
         }
     }
 

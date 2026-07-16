@@ -51,7 +51,7 @@ private struct GeneralTab: View {
                 }
                 Toggle(isOn: $appState.preferences.censorSensitiveCaptures) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Blur sensitive captures in Recents \u{1F648}")
+                        Text("Blur sensitive captures in Recents")
                         Text("Detected fully on-device by Apple's Sensitive Content Analysis. Nothing ever leaves your Mac.")
                             .font(.caption)
                             .foregroundStyle(.secondary)

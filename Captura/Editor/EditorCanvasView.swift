@@ -14,6 +14,28 @@ final class EditorCanvasView: NSView {
     var currentStrokeWidth: CGFloat = 2
     var currentArrowHeadLength: CGFloat = 18
     var numberCounter = 1
+
+    /// Export background drawn live around the capture, so the editor matches
+    /// what a copy/save produces. `.none` keeps the classic edge-to-edge view.
+    var background: CaptureBackground = .none {
+        didSet {
+            guard background != oldValue else { return }
+            needsDisplay = true
+            onFitRequested?()
+        }
+    }
+    /// Padding around the capture inside `background`, in image points.
+    var backgroundPadding: CGFloat = 48 {
+        didSet {
+            guard backgroundPadding != oldValue, background != .none else { return }
+            needsDisplay = true
+            onFitRequested?()
+        }
+    }
+    /// Fired when the framing (background/padding) changes so the host scroll
+    /// view can re-fit the padded content into the viewport.
+    var onFitRequested: (() -> Void)?
+
     var onAnnotationsChanged: (() -> Void)?
     var onImageChanged: ((NSImage) -> Void)?
     var onSelectionChanged: (() -> Void)?
@@ -165,6 +187,15 @@ final class EditorCanvasView: NSView {
     /// The image's rect in canvas coordinates.
     var imageRect: CGRect {
         CGRect(origin: .zero, size: image.size)
+    }
+
+    /// The rect the viewport should try to keep visible: the image, plus the
+    /// live background padding when a background is active. Kept off the
+    /// annotation-driven `expandedContentRect` so the zoom is stable while
+    /// drawing.
+    var previewFitRect: CGRect {
+        guard background != .none else { return imageRect }
+        return imageRect.insetBy(dx: -backgroundPadding, dy: -backgroundPadding)
     }
 
     /// True when the image genuinely has see-through pixels (after subject
@@ -382,6 +413,19 @@ final class EditorCanvasView: NSView {
         // images (after subject lift) get a checkerboard instead, and no
         // color fill.
         let content = expandedContentRect(includeTemp: true)
+
+        // WYSIWYG export framing: when a background is chosen, draw it (with the
+        // same padding, rounded card and shadow the export uses) and clip the
+        // capture to the rounded card, so the editor shows the copied result.
+        let framed = background != .none && !imageHasTransparency
+        if framed {
+            drawExportBackdrop(in: ctx, card: content)
+            ctx.saveGState()
+            let radius = min(Self.exportCornerRadius, content.width / 4, content.height / 4)
+            ctx.addPath(CGPath(roundedRect: content, cornerWidth: radius, cornerHeight: radius, transform: nil))
+            ctx.clip()
+        }
+
         if imageHasTransparency {
             drawCheckerboard(in: content, ctx: ctx)
         } else if content != imageRect {
@@ -393,6 +437,10 @@ final class EditorCanvasView: NSView {
 
         if let temp = tempAnnotation {
             temp.draw(in: ctx, imageSize: image.size)
+        }
+
+        if framed {
+            ctx.restoreGState() // drop the rounded clip before handles/overlays
         }
 
         // Arrow/line handles are always visible (dimmed until selected);
@@ -421,6 +469,52 @@ final class EditorCanvasView: NSView {
         if isPickingActive {
             drawPickOverlay(in: ctx)
         }
+    }
+
+    /// Corner radius of the capture card, matching `CaptureBackground.render`.
+    private static let exportCornerRadius: CGFloat = 14
+
+    /// Fills the export background behind `card` and casts the card's shadow,
+    /// mirroring `CaptureBackground.render` so the live editor matches the file.
+    private func drawExportBackdrop(in ctx: CGContext, card: CGRect) {
+        let padded = card.insetBy(dx: -backgroundPadding, dy: -backgroundPadding)
+        switch background {
+        case .none:
+            return
+        case .solid(_, let color):
+            ctx.setFillColor(color.cgColor)
+            ctx.fill(padded)
+        case .gradient(_, let colors, let angle):
+            ctx.saveGState()
+            ctx.clip(to: padded)
+            let cgColors = colors.map(\.cgColor) as CFArray
+            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: cgColors, locations: nil) {
+                let radians = angle * .pi / 180
+                let dx = cos(radians), dy = sin(radians)
+                let half = hypot(padded.width, padded.height) / 2
+                let center = CGPoint(x: padded.midX, y: padded.midY)
+                ctx.drawLinearGradient(
+                    gradient,
+                    start: CGPoint(x: center.x - dx * half, y: center.y - dy * half),
+                    end: CGPoint(x: center.x + dx * half, y: center.y + dy * half),
+                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+                )
+            }
+            ctx.restoreGState()
+        }
+
+        // Soft drop shadow cast by the rounded card (filled white behind it).
+        let radius = min(Self.exportCornerRadius, card.width / 4, card.height / 4)
+        ctx.saveGState()
+        ctx.setShadow(
+            offset: CGSize(width: 0, height: -10),
+            blur: 32,
+            color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.4)
+        )
+        ctx.addPath(CGPath(roundedRect: card, cornerWidth: radius, cornerHeight: radius, transform: nil))
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.fillPath()
+        ctx.restoreGState()
     }
 
     /// The classic transparency checkerboard, drawn behind see-through images.
@@ -887,39 +981,48 @@ final class EditorCanvasView: NSView {
         activeHandle = nil
     }
 
-    /// Picks a badge spot near the target with room: inside the image and
-    /// clear of other number badges, preferring up-right.
+    /// Picks a badge spot near the target: inside the image and clear of other
+    /// number badges, preferring up-right. Searches outward in rings so a
+    /// crowded or edge click still lands the badge in open space with a visible
+    /// leader, instead of dropping it on the click point where it is useless.
     private func numberBadgeCenter(for target: CGPoint) -> CGPoint {
         let radius: CGFloat = 14
-        let offsets: [CGSize] = [
-            CGSize(width: 32, height: 32), CGSize(width: -32, height: 32),
-            CGSize(width: 32, height: -32), CGSize(width: -32, height: -32),
-            CGSize(width: 0, height: 44), CGSize(width: 44, height: 0),
-            CGSize(width: 0, height: -44), CGSize(width: -44, height: 0),
-        ]
+        // Keep the badge at least this far from the target so the balloon
+        // pointer always draws (it is suppressed below radius + 2).
+        let minGap = radius + 20
         let others = annotations.compactMap { ($0 as? NumberAnnotation)?.badgeRect }
         let room = imageRect.insetBy(dx: radius + 2, dy: radius + 2)
 
         func badgeRect(_ center: CGPoint) -> CGRect {
             CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
         }
+        func isClear(_ center: CGPoint) -> Bool {
+            !others.contains { $0.insetBy(dx: -4, dy: -4).intersects(badgeRect(center)) }
+        }
 
-        for offset in offsets {
-            let center = CGPoint(x: target.x + offset.width, y: target.y + offset.height)
-            guard room.contains(center) else { continue }
-            if !others.contains(where: { $0.insetBy(dx: -4, dy: -4).intersects(badgeRect(center)) }) {
-                return center
+        // Angles sweep out from up-right (image y grows upward, so +y is up).
+        let angles: [CGFloat] = [45, 0, 90, -45, 135, -90, 180, -135].map { $0 * .pi / 180 }
+        var fallback: CGPoint?
+        var distance = minGap
+        while distance <= 240 {
+            for angle in angles {
+                let center = CGPoint(
+                    x: target.x + cos(angle) * distance,
+                    y: target.y + sin(angle) * distance
+                )
+                guard room.contains(center) else { continue }
+                if isClear(center) { return center }
+                // First in-room-but-crowded spot: used only if nothing is clear.
+                if fallback == nil { fallback = center }
             }
+            distance += 22
         }
-        // No overlap-free spot: settle for any in-image spot.
-        for offset in offsets {
-            let center = CGPoint(x: target.x + offset.width, y: target.y + offset.height)
-            if room.contains(center) { return center }
-        }
-        // Target is at a corner: clamp the preferred spot into the image.
+        if let fallback { return fallback }
+        // Image too small for any offset: clamp a preferred up-right spot in,
+        // keeping the gap so the pointer still shows.
         return CGPoint(
-            x: min(max(target.x + 32, room.minX), room.maxX),
-            y: min(max(target.y + 32, room.minY), room.maxY)
+            x: min(max(target.x + minGap * 0.7, room.minX), room.maxX),
+            y: min(max(target.y + minGap * 0.7, room.minY), room.maxY)
         )
     }
 
@@ -1331,6 +1434,19 @@ final class EditorCanvasView: NSView {
         needsDisplay = true
     }
 
+    /// Replaces the annotation set with restored ones (from a saved document),
+    /// as the editor's clean baseline: no undo entry, and the number counter is
+    /// advanced past the highest restored badge so new badges keep counting up.
+    func loadAnnotations(_ restored: [Annotation]) {
+        annotations = restored
+        undoActions.removeAll()
+        redoActions.removeAll()
+        let highestBadge = restored.compactMap { ($0 as? NumberAnnotation)?.number }.max() ?? 0
+        numberCounter = highestBadge + 1
+        onAnnotationsChanged?()
+        needsDisplay = true
+    }
+
     /// Adds several annotations as ONE undoable step (face blur batch).
     func addAnnotations(_ batch: [Annotation]) {
         guard !batch.isEmpty else { return }
@@ -1345,14 +1461,26 @@ final class EditorCanvasView: NSView {
     }
 
     /// Removes annotations by id as ONE undoable step. Returns the removed.
+    /// Deleting a numbered badge renumbers the survivors so the sequence stays
+    /// 1..N; undo/redo restore the exact numbers on either side.
     @discardableResult
     func removeAnnotations(ids: Set<UUID>) -> [Annotation] {
         let removed = annotations.filter { ids.contains($0.id) }
         guard !removed.isEmpty else { return [] }
+        let renumber = removed.contains { $0 is NumberAnnotation }
+        let (numbersBefore, counterBefore) = badgeNumberSnapshot()
         annotations.removeAll { ids.contains($0.id) }
+        if renumber { renumberBadges() }
+        let (numbersAfter, counterAfter) = badgeNumberSnapshot()
         recordUndo(.edit(
-            revert: { [weak self] in self?.annotations.append(contentsOf: removed) },
-            reapply: { [weak self] in self?.annotations.removeAll { ids.contains($0.id) } }
+            revert: { [weak self] in
+                self?.annotations.append(contentsOf: removed)
+                if renumber { self?.applyBadgeNumbers(numbersBefore, counter: counterBefore) }
+            },
+            reapply: { [weak self] in
+                self?.annotations.removeAll { ids.contains($0.id) }
+                if renumber { self?.applyBadgeNumbers(numbersAfter, counter: counterAfter) }
+            }
         ))
         onAnnotationsChanged?()
         needsDisplay = true
@@ -1360,10 +1488,42 @@ final class EditorCanvasView: NSView {
     }
 
     func removeAnnotation(_ annotation: Annotation) {
+        if annotation is NumberAnnotation {
+            removeAnnotations(ids: [annotation.id])
+            return
+        }
         annotations.removeAll { $0.id == annotation.id }
         recordUndo(.remove(annotation))
         onAnnotationsChanged?()
         needsDisplay = true
+    }
+
+    /// Reassigns number badges 1..N in their current draw order, and points the
+    /// counter at the next free value so new badges keep counting up.
+    private func renumberBadges() {
+        var next = 1
+        for case let badge as NumberAnnotation in annotations {
+            badge.number = next
+            next += 1
+        }
+        numberCounter = next
+    }
+
+    /// Captures every badge's value (keyed by id) plus the counter, so a delete
+    /// can be undone/redone without the numbers drifting.
+    private func badgeNumberSnapshot() -> ([UUID: Int], Int) {
+        var map: [UUID: Int] = [:]
+        for case let badge as NumberAnnotation in annotations {
+            map[badge.id] = badge.number
+        }
+        return (map, numberCounter)
+    }
+
+    private func applyBadgeNumbers(_ snapshot: [UUID: Int], counter: Int) {
+        for case let badge as NumberAnnotation in annotations {
+            if let value = snapshot[badge.id] { badge.number = value }
+        }
+        numberCounter = counter
     }
 
     func deselectAll() {

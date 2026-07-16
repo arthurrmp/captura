@@ -194,7 +194,6 @@ struct EditorActions {
     var save: () -> Void = {}
     var share: (NSView?) -> Void = { _ in }
     var ocr: () -> Void = {}
-    var pin: () -> Void = {}
     var liftSubject: () -> Void = {}
     var openQR: () -> Void = {}
     var blurFaces: () -> Void = {}
@@ -204,27 +203,12 @@ struct EditorActions {
     var performTranslate: (Locale.Language?, Locale.Language?) -> Void = { _, _ in }
 }
 
-/// Drag payload that renders the annotated capture to a PNG file on drop.
-struct CaptureExport: Transferable {
-    let exportFile: @Sendable () async -> URL?
-
-    static var transferRepresentation: some TransferRepresentation {
-        FileRepresentation(exportedContentType: .png) { item in
-            guard let url = await item.exportFile() else {
-                throw CocoaError(.fileWriteUnknown)
-            }
-            return SentTransferredFile(url, allowAccessingOriginalFile: false)
-        }
-    }
-}
-
 // MARK: - Root view
 
 struct EditorRootView: View {
     @ObservedObject var state: EditorState
     let canvasView: EditorCanvasView
     let actions: EditorActions
-    let export: CaptureExport
 
     var body: some View {
         ZStack {
@@ -245,10 +229,6 @@ struct EditorRootView: View {
 
                 ToolPalette(state: state)
                     .frame(maxWidth: .infinity)
-                    .overlay(alignment: .leading) {
-                        DragExportChip(image: state.backdropImage ?? canvasView.image, export: export)
-                            .padding(.leading, 16)
-                    }
                     .padding(.bottom, 16)
             }
 
@@ -336,39 +316,31 @@ private struct ToolPalette: View {
                 .padding(6)
                 .glassEffect(.regular, in: .capsule)
 
-                HStack(spacing: 12) {
-                    Button {
+                HStack(spacing: 6) {
+                    PaletteAccessoryButton(help: "Annotation color") {
                         colorPopoverShown.toggle()
                     } label: {
                         Circle()
                             .fill(state.color)
                             .frame(width: 20, height: 20)
                             .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 1))
-                            .contentShape(Circle())
                     }
-                    .buttonStyle(.plain)
-                    .help("Annotation color")
                     .popover(isPresented: $colorPopoverShown, arrowEdge: .top) {
                         ColorSwatchPopover(selection: $state.color)
                     }
 
-                    Button {
+                    PaletteAccessoryButton(help: "Export background") {
                         backgroundPopoverShown.toggle()
                     } label: {
                         Image(systemName: "sparkles")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(state.background == .none ? AnyShapeStyle(.primary) : AnyShapeStyle(Color.accentColor))
-                            .frame(width: 26, height: 26)
-                            .contentShape(Circle())
                     }
-                    .buttonStyle(.plain)
-                    .help("Export background")
                     .popover(isPresented: $backgroundPopoverShown, arrowEdge: .top) {
                         BackgroundPopover(state: state)
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .padding(6)
                 .glassEffect(.regular, in: .capsule)
             }
         }
@@ -385,6 +357,7 @@ private struct ToolPalette: View {
 
 private struct ColorSwatchPopover: View {
     @Binding var selection: Color
+    @Environment(\.dismiss) private var dismiss
 
     private static let presets: [Color] = [
         Color(nsColor: .systemRed),
@@ -405,6 +378,7 @@ private struct ColorSwatchPopover: View {
                 ForEach(Array(Self.presets.enumerated()), id: \.offset) { _, color in
                     Button {
                         selection = color
+                        dismiss()
                     } label: {
                         Circle()
                             .fill(color)
@@ -612,33 +586,6 @@ private struct TranslateLanguagePopover: View {
     }
 }
 
-// MARK: - Drag-out export chip
-
-private struct DragExportChip: View {
-    let image: NSImage
-    let export: CaptureExport
-
-    @State private var isHovered = false
-
-    var body: some View {
-        Image(nsImage: image)
-            .resizable()
-            .scaledToFill()
-            .frame(width: 58, height: 40)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.25), lineWidth: 1))
-            .padding(5)
-            .glassEffect(.regular, in: .rect(cornerRadius: 13))
-            .draggable(export)
-            .scaleEffect(isHovered ? 1.06 : 1)
-            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: isHovered)
-            .onHover { isHovered = $0 }
-            .pointerStyle(.grabIdle)
-            .help("Drag out to export as PNG")
-            .accessibilityLabel("Capture thumbnail, drag out to export")
-    }
-}
-
 // MARK: - Action bar
 
 private struct ActionBar: View {
@@ -686,13 +633,6 @@ private struct ActionBar: View {
                         isSelected: state.isSubjectLifted,
                         tooltipEdge: .bottom,
                         action: actions.liftSubject
-                    )
-                    PaletteButton(
-                        icon: "pin",
-                        label: "Pin to Screen",
-                        shortcut: "P",
-                        tooltipEdge: .bottom,
-                        action: actions.pin
                     )
                     PaletteButton(
                         icon: "face.dashed",
@@ -817,6 +757,33 @@ private struct PaletteButton: View {
     }
 }
 
+/// Palette button for the color/background accessories: same hover highlight
+/// as the tool buttons, wrapped around an arbitrary label (a swatch, a glyph).
+private struct PaletteAccessoryButton<Label: View>: View {
+    let help: String
+    let action: () -> Void
+    @ViewBuilder var label: Label
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            label
+                .frame(width: 30, height: 30)
+                .background {
+                    if isHovered {
+                        Circle().fill(.primary.opacity(0.28))
+                    }
+                }
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .onHover { isHovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovered)
+    }
+}
+
 /// Small floating name + shortcut chip shown when hovering a tool.
 private struct TooltipChip: View {
     let label: String
@@ -901,6 +868,12 @@ struct CanvasHost: NSViewRepresentable {
 
         scrollView.documentView = canvasView
 
+        // Re-fit whenever the live framing (background/padding) changes so the
+        // padded card stays fully visible.
+        canvasView.onFitRequested = { [weak scrollView] in
+            scrollView?.fitContent()
+        }
+
         return scrollView
     }
 
@@ -936,25 +909,36 @@ final class FittingScrollView: NSScrollView {
               canvas.image.size.width > 0
         else { return }
         didInitialFit = true
+        fitContent()
+    }
+
+    /// Zooms and centers so the capture (plus any live background padding) fits
+    /// the viewport. Called on first layout and whenever the framing changes.
+    func fitContent() {
+        guard contentView.frame.width > 1,
+              let canvas = documentView as? EditorCanvasView,
+              canvas.image.size.width > 0
+        else { return }
 
         let clipSize = contentView.frame.size
-        let image = canvas.image.size
-        let padding: CGFloat = 48
+        let target = canvas.previewFitRect
+        guard target.width > 0, target.height > 0 else { return }
+
+        let viewportPad: CGFloat = 48
         let fit = min(
-            (clipSize.width - padding) / image.width,
-            (clipSize.height - padding) / image.height
+            (clipSize.width - viewportPad) / target.width,
+            (clipSize.height - viewportPad) / target.height
         )
-        if fit < 1 {
-            magnification = max(fit, minMagnification)
-        }
+        // Never enlarge past 100%; only shrink to fit.
+        magnification = max(min(fit, 1), minMagnification)
 
         // contentView.bounds may not reflect the new magnification yet;
         // derive the visible size in document coordinates directly.
         let m = max(magnification, 0.001)
         let margin = EditorCanvasView.contentMargin
         contentView.setBoundsOrigin(NSPoint(
-            x: margin + image.width / 2 - (clipSize.width / m) / 2,
-            y: margin + image.height / 2 - (clipSize.height / m) / 2
+            x: margin + target.midX - (clipSize.width / m) / 2,
+            y: margin + target.midY - (clipSize.height / m) / 2
         ))
         reflectScrolledClipView(contentView)
     }

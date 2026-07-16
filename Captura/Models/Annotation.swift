@@ -45,7 +45,7 @@ enum AnnotationTool: String, CaseIterable, Identifiable {
         case .text: return "textformat"
         case .blur: return "aqi.medium"
         case .highlight: return "highlighter"
-        case .number: return "number"
+        case .number: return "1.circle"
         }
     }
 }
