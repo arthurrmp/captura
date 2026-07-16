@@ -5,7 +5,16 @@ import SwiftUI
 /// user was when they closed the window.
 @MainActor
 final class OnboardingModel: ObservableObject {
-    @Published var step: Int
+    /// Persisted so the relaunch a fresh Screen Recording grant requires
+    /// resumes onboarding where the user left off, not at the welcome step.
+    static let stepKey = "onboardingStep"
+
+    @Published var step: Int {
+        didSet {
+            UserDefaults.standard.set(step, forKey: Self.stepKey)
+        }
+    }
+
     init(step: Int = 0) {
         self.step = step
     }
@@ -15,6 +24,9 @@ struct OnboardingWindow: View {
     @ObservedObject private var model: OnboardingModel
     @State private var permissionState: PermissionState = .notGranted
     @State private var accessibilityTrusted = false
+    /// Conflicts the user just fixed, so the row can stay and say "Fixed"
+    /// instead of vanishing under the cursor.
+    @State private var fixedConflicts: [SystemShortcuts.Conflict] = []
     @ObservedObject var preferences: Preferences
     var onComplete: () -> Void
 
@@ -54,7 +66,7 @@ struct OnboardingWindow: View {
             }
         }
         .animation(.spring(response: 0.5, dampingFraction: 0.86), value: step)
-        .frame(width: 520, height: 560)
+        .frame(width: 520, height: 640)
         .background(.ultraThickMaterial)
         .task { await refreshPermissionState() }
         // Event-driven refresh: coming back from System Settings re-activates
@@ -225,7 +237,10 @@ struct OnboardingWindow: View {
     // MARK: - Ready
 
     private var readyStep: some View {
-        VStack(spacing: 20) {
+        // Recomputed on every body pass: editing a ShortcutRow below can
+        // create or clear a collision live.
+        let conflicts = SystemShortcuts.conflicts(with: preferences.allHotkeys)
+        return VStack(spacing: 20) {
             Spacer()
 
             Image(systemName: "checkmark.seal.fill")
@@ -261,10 +276,50 @@ struct OnboardingWindow: View {
                 .foregroundStyle(.tertiary)
                 .entrance(0.44)
 
+            // A Captura hotkey macOS also owns (the default fullscreen
+            // \u{21E7}\u{2318}3, say) fires both apps at once. Surface the
+            // collision right next to the shortcuts it involves and offer to
+            // turn off just the colliding built-in.
+            if !conflicts.isEmpty || !fixedConflicts.isEmpty {
+                let shown = conflicts.isEmpty ? fixedConflicts : conflicts
+                let combos = shown.map(\.combo.displayString).joined(separator: " and ")
+                PermissionRow(
+                    icon: "keyboard",
+                    tint: .orange,
+                    title: "Shortcut Conflict",
+                    badge: combos,
+                    detail: conflicts.isEmpty
+                        ? "The built-in macOS shortcut is off; only Captura answers now. Re-enable it anytime in System Settings > Keyboard."
+                        : conflicts.count == 1
+                            ? "\(combos) is also macOS's built-in screenshot shortcut, so pressing it would trigger both apps. Turn the built-in one off? You can re-enable it anytime in System Settings."
+                            : "\(combos) are also macOS's built-in screenshot shortcuts, so pressing them would trigger both apps. Turn the built-in ones off? You can re-enable them anytime in System Settings."
+                ) {
+                    if conflicts.isEmpty {
+                        Label("Fixed", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                            .font(.callout.weight(.medium))
+                    } else {
+                        Button("Turn Off") {
+                            fixedConflicts = conflicts
+                            SystemShortcuts.turnOff(conflicts)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .padding(.horizontal, 52)
+                .entrance(0.5)
+                .onAppear {
+                    // Seeing the row counts as the one-time offer: don't
+                    // re-raise it as an alert on later launches.
+                    UserDefaults.standard.set(true, forKey: SystemShortcuts.offeredKey)
+                }
+            }
+
             Spacer()
 
             Button("Start Using Captura") {
                 UserDefaults.standard.set(true, forKey: "onboardingCompleted")
+                UserDefaults.standard.removeObject(forKey: OnboardingModel.stepKey)
                 onComplete()
             }
             .buttonStyle(.borderedProminent)

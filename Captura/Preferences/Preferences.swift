@@ -93,6 +93,13 @@ final class Preferences: ObservableObject {
     @Published var scrollCaptureHotkey: HotkeyCombo? {
         didSet { save() }
     }
+
+    /// Every assigned hotkey, for conflict checks against the system's own.
+    var allHotkeys: [HotkeyCombo] {
+        [areaHotkey, windowHotkey, fullscreenHotkey, scrollCaptureHotkey,
+         repeatLastHotkey, ocrCaptureHotkey, colorPickerHotkey].compactMap { $0 }
+    }
+
     @Published var saveDirectory: URL {
         didSet { save() }
     }

@@ -147,15 +147,19 @@ final class AppState: ObservableObject {
         // work in any text field.
         DispatchQueue.main.async { Self.installMainMenu() }
 
-        if !isPreview, !UserDefaults.standard.bool(forKey: "onboardingCompleted") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                self.showOnboarding()
-            }
-        }
-
+        // The shortcut-conflict alert must never land on top of onboarding
+        // (a modal over the welcome step is the first thing a new user would
+        // see); new users get the fix inline on onboarding's shortcuts step,
+        // the launch alert only covers users onboarded before it existed.
         if !isPreview {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                SystemShortcuts.offerTakeoverIfNeeded()
+            if UserDefaults.standard.bool(forKey: "onboardingCompleted") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    SystemShortcuts.offerTakeoverIfNeeded(hotkeys: self.preferences.allHotkeys)
+                }
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    self.showOnboarding()
+                }
             }
         }
 
@@ -258,7 +262,7 @@ final class AppState: ObservableObject {
             return
         }
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 560),
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 640),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -266,7 +270,11 @@ final class AppState: ObservableObject {
         window.title = "Welcome to Captura"
         window.center()
         window.isReleasedWhenClosed = false
-        let model = OnboardingModel(step: startAtPermission ? 1 : 0)
+        // Resume where a previous run left off: granting Screen Recording
+        // forces a relaunch mid-onboarding, and starting over at the welcome
+        // step reads as lost progress.
+        let savedStep = min(max(UserDefaults.standard.integer(forKey: OnboardingModel.stepKey), 0), 2)
+        let model = OnboardingModel(step: startAtPermission ? 1 : savedStep)
         window.contentView = NSHostingView(rootView: OnboardingWindow(
             model: model,
             preferences: preferences
@@ -287,6 +295,7 @@ final class AppState: ObservableObject {
             }
             if model?.step == 2 {
                 UserDefaults.standard.set(true, forKey: "onboardingCompleted")
+                UserDefaults.standard.removeObject(forKey: OnboardingModel.stepKey)
             }
         }
         window.makeKeyAndOrderFront(nil)

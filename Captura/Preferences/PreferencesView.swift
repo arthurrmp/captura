@@ -86,7 +86,6 @@ private struct GeneralTab: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                SystemShortcutsRow()
                 Toggle(isOn: $appState.preferences.showMenuBarIcon) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Always show in menu bar")
@@ -102,33 +101,58 @@ private struct GeneralTab: View {
     }
 }
 
-private struct SystemShortcutsRow: View {
-    @State private var systemActive = SystemShortcuts.anyEnabled
+/// Visible only while a Captura hotkey collides with a still-enabled macOS
+/// screenshot shortcut (both would fire on one keypress), plus a "Fixed"
+/// confirmation after turning the built-in off. Lives at the top of the
+/// Shortcuts tab: right where a collision gets created.
+private struct ShortcutConflictBanner: View {
+    @EnvironmentObject var appState: AppState
+    @State private var fixedConflicts: [SystemShortcuts.Conflict] = []
 
     var body: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("macOS screenshot shortcuts")
-                Text(systemActive
-                    ? "The built-in \u{21E7}\u{2318}3/4/5 still fire alongside Captura."
-                    : "Captura owns the screenshot shortcuts. Re-enable the built-ins in System Settings > Keyboard.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            if systemActive {
-                Button("Take Over") {
-                    SystemShortcuts.takeOver()
-                    systemActive = SystemShortcuts.anyEnabled
+        // Computed inline on every body pass (recording a hotkey below
+        // republishes preferences and re-renders this tab): a hidden banner
+        // resolves to EmptyView, where onAppear/onReceive may never fire.
+        let conflicts = SystemShortcuts.conflicts(with: appState.preferences.allHotkeys)
+        if !conflicts.isEmpty || !fixedConflicts.isEmpty {
+                let shown = conflicts.isEmpty ? fixedConflicts : conflicts
+                let combos = shown.map(\.combo.displayString).joined(separator: " and ")
+                HStack(spacing: 11) {
+                    Image(systemName: "keyboard")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 27, height: 27)
+                        .background(RoundedRectangle(cornerRadius: 7).fill(Color.orange.gradient))
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(conflicts.isEmpty ? "Conflict fixed" : "Shortcut conflict")
+                            .font(.system(size: 13, weight: .medium))
+                        Text(conflicts.isEmpty
+                            ? "Only Captura fires on \(combos) now. Re-enable the built-in in System Settings > Keyboard."
+                            : conflicts.count == 1
+                                ? "\(combos) is also macOS's built-in screenshot shortcut; pressing it fires both."
+                                : "\(combos) are also macOS's built-in screenshot shortcuts; pressing them fires both.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Spacer(minLength: 12)
+
+                    if conflicts.isEmpty {
+                        Label("Fixed", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                            .font(.callout)
+                    } else {
+                        Button("Turn Off") {
+                            fixedConflicts = conflicts
+                            SystemShortcuts.turnOff(conflicts)
+                        }
+                    }
                 }
-            } else {
-                Label("Owned", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-                    .font(.callout)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            systemActive = SystemShortcuts.anyEnabled
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 12).fill(.quinary))
+                .padding(.bottom, 6)
         }
     }
 }
@@ -139,6 +163,8 @@ private struct HotkeysTab: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
+                ShortcutConflictBanner()
+
                 sectionHeader("Capture")
                 card {
                     ShortcutRow(icon: "rectangle.dashed", tint: .blue, title: "Area Capture",
