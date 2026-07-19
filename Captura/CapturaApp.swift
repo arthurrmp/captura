@@ -77,13 +77,13 @@ final class AppState: ObservableObject {
             $0.hasPrefix("--preview") || $0.hasPrefix("--test-") || $0.hasPrefix("--dump-") || $0 == "--capture-menubar"
         }
 
-        hotkeyService.onAreaCapture = { [weak self] in self?.startAreaCapture() }
-        hotkeyService.onWindowCapture = { [weak self] in self?.startWindowCapture() }
-        hotkeyService.onFullscreenCapture = { [weak self] in self?.startFullscreenCapture() }
+        hotkeyService.onAreaCapture = { [weak self] in self?.hotkeyCapture(.area) }
+        hotkeyService.onWindowCapture = { [weak self] in self?.hotkeyCapture(.window) }
+        hotkeyService.onFullscreenCapture = { [weak self] in self?.hotkeyCapture(.screen) }
         hotkeyService.onColorPicker = { [weak self] in self?.startColorPicker() }
-        hotkeyService.onOCRCapture = { [weak self] in self?.startOCRCapture() }
+        hotkeyService.onOCRCapture = { [weak self] in self?.hotkeyCapture(.text) }
         hotkeyService.onRepeatLast = { [weak self] in self?.repeatLastCapture() }
-        hotkeyService.onScrollCapture = { [weak self] in self?.startScrollCapture() }
+        hotkeyService.onScrollCapture = { [weak self] in self?.hotkeyCapture(.scroll) }
 
         // Dev/preview instances must NOT register global hotkeys: they would
         // steal them from the installed app while tests run.
@@ -433,26 +433,98 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Global capture hotkeys: normally start a flow, but while a selection
+    /// overlay is up they switch the live mode (pressing the window-capture
+    /// hotkey with the area overlay open means "window mode now", not
+    /// "ignore me"). Re-triggering the mode already on screen is a no-op.
+    private func hotkeyCapture(_ mode: CaptureMode) {
+        let switching = captureService.isSelectionActive
+        if switching {
+            guard CaptureModePicker.selectedMode != mode else { return }
+            captureService.dismissSelectionUI()
+        }
+        switch mode {
+        case .area: startAreaCapture()
+        case .window: startWindowCapture()
+        case .scroll: startScrollCapture()
+        case .text: startOCRCapture()
+        case .screen:
+            // Direct hotkey keeps the instant fullscreen shot; as a mode
+            // switch it arms click-to-capture like the bar's Screen segment.
+            switching ? startScreenPick() : startFullscreenCapture()
+        }
+    }
+
+    /// Shows the floating mode picker alongside the current selection UI.
+    /// Selecting another mode tears the current selection down (without
+    /// resolving it) and starts the chosen flow, whose own `showModePicker`
+    /// call slides the thumb over, the panel itself never flickers.
+    private func showModePicker(current: CaptureMode) {
+        CaptureModePicker.show(selected: current, onSelect: { [weak self] mode in
+            guard let self, mode != current else { return }
+            captureService.dismissSelectionUI()
+            switch mode {
+            case .area: startAreaCapture()
+            case .window: startWindowCapture()
+            case .scroll: startScrollCapture()
+            case .text: startOCRCapture()
+            case .screen: startScreenPick()
+            }
+        }, onDrag: { [weak self] phase, point, modifiers in
+            guard let self else { return }
+            if phase == .began {
+                ensureAreaSelectionForBarDrag()
+                NSCursor.capture.set()
+            }
+            captureService.driveSelectionDrag(phase, at: point, modifiers: modifiers)
+        })
+    }
+
+    /// Pressing a bar segment and dragging out draws an area selection right
+    /// away. If another mode's overlay is up, swap it for the crosshair one
+    /// first (skipping the busy guard: replacing the live selection is the
+    /// point here).
+    private func ensureAreaSelectionForBarDrag() {
+        guard !captureService.isAreaSelectionActive else { return }
+        captureService.dismissSelectionUI()
+        captureService.selectRegion { [weak self] region in
+            CaptureModePicker.hide()
+            guard let self, let region else { return }
+            captureSelectedRegion(region)
+        }
+        showModePicker(current: .area)
+    }
+
+    /// Shared tail of every area-style selection (crosshair mode, or a drag
+    /// inside the window/screen pickers): remember it for "repeat last",
+    /// honor the timer, capture, and hand off. A nil image here is a real
+    /// failure, the selection already happened.
+    private func captureSelectedRegion(_ region: SelectedRegion) {
+        captureService.lastRegion = region
+        withDelay { [weak self] in
+            guard let self else { return }
+            Task {
+                if let image = await self.captureService.captureRegion(region, roundedCorners: self.preferences.roundedAreaCorners) {
+                    self.handleCapture(image)
+                } else {
+                    self.captureFailed()
+                }
+            }
+        }
+    }
+
     func startAreaCapture() {
         guard !captureUIBusy else { return }
         requireScreenAccess { [weak self] in
             guard let self else { return }
-            // Select first, then run any timer, then capture, a nil region is
-            // a cancel, but a nil image after selection is a real failure.
+            // Select first, then run any timer, then capture, a nil region
+            // is a cancel.
             captureService.selectRegion { [weak self] region in
+                CaptureModePicker.hide()
                 guard let self, let region else { return }
-                captureService.lastRegion = region
-                withDelay { [weak self] in
-                    guard let self else { return }
-                    Task {
-                        if let image = await self.captureService.captureRegion(region, roundedCorners: self.preferences.roundedAreaCorners) {
-                            self.handleCapture(image)
-                        } else {
-                            self.captureFailed()
-                        }
-                    }
-                }
+                captureSelectedRegion(region)
             }
+            showModePicker(current: .area)
         }
     }
 
@@ -461,6 +533,7 @@ final class AppState: ObservableObject {
         requireScreenAccess { [weak self] in
             guard let self else { return }
             captureService.selectWindow { [weak self] windowID in
+                CaptureModePicker.hide()
                 guard let self, let windowID else { return }
                 withDelay { [weak self] in
                     guard let self else { return }
@@ -473,6 +546,34 @@ final class AppState: ObservableObject {
                     }
                 }
             }
+            showModePicker(current: .window)
+        }
+    }
+
+    /// "Screen" mode reached via the mode picker: arms a click-to-capture
+    /// overlay instead of firing instantly, so cycling modes with Tab can
+    /// pass through Screen without taking a shot. The fullscreen hotkey and
+    /// menu item keep their immediate capture.
+    func startScreenPick() {
+        guard !captureUIBusy else { return }
+        requireScreenAccess { [weak self] in
+            guard let self else { return }
+            captureService.selectScreen { [weak self] screen in
+                CaptureModePicker.hide()
+                guard let self, let screen else { return }
+                withDelay { [weak self] in
+                    guard let self else { return }
+                    captureService.captureFullscreen(screen: screen) { [weak self] image in
+                        guard let self else { return }
+                        if let image {
+                            handleCapture(image)
+                        } else {
+                            captureFailed()
+                        }
+                    }
+                }
+            }
+            showModePicker(current: .screen)
         }
     }
 
@@ -523,6 +624,7 @@ final class AppState: ObservableObject {
         requireScreenAccess { [weak self] in
             guard let self else { return }
             captureService.selectRegion(cursor: .textCapture) { [weak self] region in
+                CaptureModePicker.hide()
                 guard let self, let region else { return }
                 Task {
                     guard let image = await self.captureService.captureRegion(region, roundedCorners: false) else {
@@ -539,6 +641,7 @@ final class AppState: ObservableObject {
                     }
                 }
             }
+            showModePicker(current: .text)
         }
     }
 
@@ -551,6 +654,7 @@ final class AppState: ObservableObject {
                 guard let self, let image else { return }
                 handleCapture(image)
             }
+            showModePicker(current: .scroll)
         }
     }
 
@@ -714,7 +818,8 @@ final class AppState: ObservableObject {
             startFullscreenCapture()
         }
         if arguments.contains("--preview-selection") {
-            captureService.selectRegion { _ in }
+            captureService.selectRegion { _ in CaptureModePicker.hide() }
+            showModePicker(current: .area)
         }
         if arguments.contains("--preview-scroll") {
             let screen = NSScreen.main ?? NSScreen.screens[0]

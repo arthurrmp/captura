@@ -45,17 +45,7 @@ final class SelectionOverlayWindow {
             let overlayView = SelectionOverlayView(frame: screen.frame)
             overlayView.cursor = cursor
             overlayView.onSelection = { [weak self] rect in
-                guard let self else { return }
-                // `rect` is local to this screen's overlay (bottom-left origin);
-                // SCK wants display-local coordinates with a top-left origin.
-                let captureRect = CGRect(
-                    x: rect.origin.x,
-                    y: screen.frame.height - rect.maxY,
-                    width: rect.width,
-                    height: rect.height
-                )
-                let cocoaRect = rect.offsetBy(dx: screen.frame.origin.x, dy: screen.frame.origin.y)
-                self.completion(SelectedRegion(rect: captureRect, displayID: screen.displayID, cocoaRect: cocoaRect))
+                self?.completion(SelectedRegion(localRect: rect, on: screen))
             }
             overlayView.onCancel = { [weak self] in
                 self?.completion(nil)
@@ -68,6 +58,30 @@ final class SelectionOverlayWindow {
         }
 
         cursor.push()
+    }
+
+    /// The overlay view hosting a bar-initiated drag; the drag stays bound to
+    /// the screen it began on, like a native drag would.
+    private weak var externalDragView: SelectionOverlayView?
+
+    /// Drives a selection drag from global mouse coordinates (see
+    /// `CaptureService.driveSelectionDrag`).
+    func driveDrag(_ phase: SelectionDragPhase, at globalPoint: NSPoint, modifiers: NSEvent.ModifierFlags) {
+        if phase == .began {
+            externalDragView = overlayViews.first { view in
+                guard let frame = view.window?.frame else { return false }
+                return NSMouseInRect(globalPoint, frame, false)
+            }
+        }
+        guard let view = externalDragView, let window = view.window else { return }
+        let local = NSPoint(
+            x: globalPoint.x - window.frame.origin.x,
+            y: globalPoint.y - window.frame.origin.y
+        )
+        view.externalDrag(phase, at: local, modifiers: modifiers)
+        if phase == .ended {
+            externalDragView = nil
+        }
     }
 
     /// Closes the overlay. With `afterFlash`, the windows linger briefly so the
@@ -88,6 +102,12 @@ final class SelectionOverlayWindow {
             }
         }
     }
+}
+
+/// Phases of a selection drag driven from outside the overlay's own event
+/// stream (a drag that started on the mode picker bar).
+enum SelectionDragPhase {
+    case began, moved, ended
 }
 
 extension NSCursor {

@@ -117,7 +117,7 @@ final class SelectionOverlayView: NSView {
 
     private func drawHint() {
         guard mouseLocation != nil, startPoint == nil else { return }
-        let text = "Drag to select an area  ·  Esc to cancel"
+        let text = "Drag to select an area  ·  Tab switches mode  ·  Esc to cancel"
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 13, weight: .medium),
             .foregroundColor: NSColor.white.withAlphaComponent(0.9),
@@ -226,20 +226,38 @@ final class SelectionOverlayView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         guard !selectionLocked else { return }
-        let point = convert(event.locationInWindow, from: nil)
+        beginDrag(at: convert(event.locationInWindow, from: nil), modifiers: event.modifierFlags)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard !selectionLocked else { return }
+        continueDrag(to: convert(event.locationInWindow, from: nil), modifiers: event.modifierFlags)
+    }
+
+    /// A selection drag that started on the mode picker bar: AppKit delivers
+    /// those events to the bar's panel, so the picker forwards them here.
+    func externalDrag(_ phase: SelectionDragPhase, at point: NSPoint, modifiers: NSEvent.ModifierFlags) {
+        guard !selectionLocked else { return }
+        switch phase {
+        case .began: beginDrag(at: point, modifiers: modifiers)
+        case .moved: continueDrag(to: point, modifiers: modifiers)
+        case .ended: finishDrag()
+        }
+    }
+
+    private func beginDrag(at point: NSPoint, modifiers: NSEvent.ModifierFlags) {
         startPoint = point
         lastDragPoint = point
         currentRect = nil
         optionAnchor = nil
-        updateOptionAnchor(modifiers: event.modifierFlags)
+        updateOptionAnchor(modifiers: modifiers)
     }
 
-    override func mouseDragged(with event: NSEvent) {
-        guard !selectionLocked, let start = startPoint else { return }
-        let current = convert(event.locationInWindow, from: nil)
+    private func continueDrag(to current: NSPoint, modifiers: NSEvent.ModifierFlags) {
+        guard let start = startPoint else { return }
         lastDragPoint = current
-        updateOptionAnchor(modifiers: event.modifierFlags)
-        let target = selectionRect(from: start, to: current, modifiers: event.modifierFlags)
+        updateOptionAnchor(modifiers: modifiers)
+        let target = selectionRect(from: start, to: current, modifiers: modifiers)
         animationTargetRect = target
         if animationStartTime == nil {
             currentRect = target
@@ -368,6 +386,10 @@ final class SelectionOverlayView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         guard !selectionLocked else { return }
+        finishDrag()
+    }
+
+    private func finishDrag() {
         defer {
             startPoint = nil
             lastDragPoint = nil

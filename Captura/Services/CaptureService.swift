@@ -10,15 +10,35 @@ struct SelectedRegion: Codable, Equatable {
     var cocoaRect: CGRect
 }
 
+extension SelectedRegion {
+    /// Builds a region from a rect local to a full-screen overlay on `screen`
+    /// (bottom-left origin): SCK wants display-local top-left coordinates,
+    /// overlay placement wants global Cocoa.
+    init(localRect: NSRect, on screen: NSScreen) {
+        self.init(
+            rect: CGRect(
+                x: localRect.origin.x,
+                y: screen.frame.height - localRect.maxY,
+                width: localRect.width,
+                height: localRect.height
+            ),
+            displayID: screen.displayID,
+            cocoaRect: localRect.offsetBy(dx: screen.frame.origin.x, dy: screen.frame.origin.y)
+        )
+    }
+}
+
+
 @MainActor
 final class CaptureService {
     private var selectionOverlay: SelectionOverlayWindow?
     private var windowPicker: WindowPickerOverlay?
+    private var screenPicker: ScreenPickerOverlay?
 
-    /// True while a selection UI (crosshair or window picker) is on screen.
-    /// Entry points must not start a second one: replacing the stored overlay
-    /// drops the only reference to live screenSaver-level windows.
-    var isSelectionActive: Bool { selectionOverlay != nil || windowPicker != nil }
+    /// True while a selection UI (crosshair, window picker, or screen picker)
+    /// is on screen. Entry points must not start a second one: replacing the
+    /// stored overlay drops the only reference to live screenSaver-level windows.
+    var isSelectionActive: Bool { selectionOverlay != nil || windowPicker != nil || screenPicker != nil }
 
     /// The most recent area selection, kept for "repeat last capture".
     var lastRegion: SelectedRegion? {
@@ -49,6 +69,43 @@ final class CaptureService {
             completion(region)
         }
         selectionOverlay?.beginSelection()
+    }
+
+    /// Tears down any live selection UI without firing its completion.
+    /// Used by the capture mode picker: swapping one selection mode for
+    /// another is not a cancel, and must not resolve the original request.
+    func dismissSelectionUI() {
+        selectionOverlay?.close()
+        selectionOverlay = nil
+        windowPicker?.close()
+        windowPicker = nil
+        screenPicker?.close()
+        screenPicker = nil
+    }
+
+    /// Runs the click-to-capture screen picker UI without capturing anything.
+    func selectScreen(completion: @escaping (NSScreen?) -> Void) {
+        guard !isSelectionActive else {
+            completion(nil)
+            return
+        }
+        screenPicker = ScreenPickerOverlay { [weak self] screen in
+            self?.screenPicker?.close()
+            self?.screenPicker = nil
+            completion(screen)
+        }
+        screenPicker?.beginSelection()
+    }
+
+    /// True only while the crosshair (area) selection overlay is up.
+    var isAreaSelectionActive: Bool { selectionOverlay != nil }
+
+    /// Forwards a drag that started on the mode picker bar into the live
+    /// crosshair overlay. AppKit binds the event stream to the window that
+    /// received the mouse-down (the bar's panel), so the overlay never sees
+    /// these events itself.
+    func driveSelectionDrag(_ phase: SelectionDragPhase, at globalPoint: NSPoint, modifiers: NSEvent.ModifierFlags) {
+        selectionOverlay?.driveDrag(phase, at: globalPoint, modifiers: modifiers)
     }
 
     /// Re-captures the last selected area instantly (no selection UI).
@@ -90,9 +147,10 @@ final class CaptureService {
         }
     }
 
-    func captureFullscreen(completion: @escaping (NSImage?) -> Void) {
+    /// Captures a full display: the given screen, or the one under the cursor.
+    func captureFullscreen(screen: NSScreen? = nil, completion: @escaping (NSImage?) -> Void) {
         Task {
-            let image = await captureFullscreenImage()
+            let image = await captureFullscreenImage(preferred: screen)
             await MainActor.run { completion(image) }
         }
     }
@@ -155,13 +213,15 @@ final class CaptureService {
         }
     }
 
-    private func captureFullscreenImage() async -> NSImage? {
+    private func captureFullscreenImage(preferred: NSScreen? = nil) async -> NSImage? {
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
 
-            // Capture the display the cursor is on.
+            // Capture the requested display, else the one the cursor is on.
             let mouse = NSEvent.mouseLocation
-            let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
+            let screen = preferred
+                ?? NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
+                ?? NSScreen.main
             guard let display = content.displays.first(where: { $0.displayID == screen?.displayID }) else {
                 return nil
             }

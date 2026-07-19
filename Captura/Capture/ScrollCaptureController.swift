@@ -402,6 +402,9 @@ final class ScrollCaptureController {
     static func start(captureService: CaptureService, completion: @escaping (NSImage?) -> Void) {
         guard active == nil else { return }
         captureService.selectRegion(afterFlash: false) { regionOrNil in
+            // Selection phase is over (chosen or cancelled); the scroll
+            // session has its own chrome, the mode picker would only overlap.
+            CaptureModePicker.hide()
             guard let region = regionOrNil else {
                 completion(nil)
                 return

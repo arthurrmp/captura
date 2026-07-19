@@ -1,0 +1,323 @@
+import AppKit
+import SwiftUI
+
+/// The capture modes the floating mode picker can switch between.
+enum CaptureMode: CaseIterable, Identifiable {
+    case area, window, screen, scroll, text
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .area: "Area"
+        case .window: "Window"
+        case .screen: "Screen"
+        case .scroll: "Scroll"
+        case .text: "Text"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .area: "rectangle.dashed"
+        case .window: "macwindow"
+        case .screen: "desktopcomputer"
+        case .scroll: "arrow.up.and.down.text.horizontal"
+        case .text: "text.viewfinder"
+        }
+    }
+}
+
+/// Floating glass segmented control shown at the bottom edge of the screen
+/// while a capture selection overlay is up, so the user can hop between
+/// capture modes without cancelling and re-triggering a hotkey.
+///
+/// Non-activating like every capture surface: taking focus would deactivate
+/// the app being captured. Sits one level above the selection overlays so it
+/// receives clicks through them, and fades out of the way while a selection
+/// drag is in progress.
+@MainActor
+final class CaptureModePicker {
+    private static var current: CaptureModePicker?
+
+    /// The bar idles well below full opacity: it's an affordance, not the
+    /// subject, and the dimmed screen behind it should stay readable.
+    private static let restingAlpha: CGFloat = 0.65
+
+    private var panel: NSPanel?
+    private let model: ModePickerModel
+    private var mouseMonitor: Any?
+    private var keyMonitor: Any?
+
+    /// Shows the picker, or, when already visible, animates the thumb to the
+    /// new mode and swaps the handlers in place (no flicker when one capture
+    /// mode replaces another).
+    static func show(
+        selected: CaptureMode,
+        onSelect: @escaping (CaptureMode) -> Void,
+        onDrag: @escaping (SelectionDragPhase, NSPoint, NSEvent.ModifierFlags) -> Void
+    ) {
+        if let current {
+            current.model.onSelect = onSelect
+            current.model.onDrag = onDrag
+            current.model.selected = selected
+            return
+        }
+        let picker = CaptureModePicker(selected: selected, onSelect: onSelect, onDrag: onDrag)
+        current = picker
+        picker.present()
+    }
+
+    static func hide() {
+        current?.tearDown()
+        current = nil
+    }
+
+    /// The mode the visible bar has selected, nil when the bar is hidden.
+    /// Lets hotkey handling tell "switch the live mode" from "re-trigger the
+    /// mode that is already up".
+    static var selectedMode: CaptureMode? { current?.model.selected }
+
+    private init(
+        selected: CaptureMode,
+        onSelect: @escaping (CaptureMode) -> Void,
+        onDrag: @escaping (SelectionDragPhase, NSPoint, NSEvent.ModifierFlags) -> Void
+    ) {
+        model = ModePickerModel(selected: selected, onSelect: onSelect, onDrag: onDrag)
+    }
+
+    private func present() {
+        let hosting = NSHostingView(rootView: ModePickerView(model: model))
+        hosting.setFrameSize(hosting.fittingSize)
+
+        let panel = NSPanel(
+            contentRect: NSRect(origin: .zero, size: hosting.fittingSize),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        // The selection overlays live at .screenSaver; one above them keeps
+        // the picker clickable while they cover every screen.
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.ignoresMouseEvents = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.isReleasedWhenClosed = false
+        panel.contentView = hosting
+
+        // Bottom-right corner: selection drags essentially never start there,
+        // so the bar steals as few first-clicks as possible (it can never
+        // appear in the capture itself, Captura's windows are excluded).
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
+        panel.setFrameOrigin(NSPoint(
+            x: visible.maxX - hosting.fittingSize.width - 16,
+            y: visible.minY + 16
+        ))
+
+        panel.alphaValue = 0
+        panel.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            panel.animator().alphaValue = Self.restingAlpha
+        }
+        self.panel = panel
+
+        // A selection drag elsewhere on screen shouldn't have to fight the
+        // picker for pixels: fade it out for the duration of any mouse-down
+        // outside the panel. Drags that START on a bar segment are handled by
+        // the segments' own DragGesture (an event monitor never sees them:
+        // control tracking pulls those events off the queue directly).
+        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
+            if let self, event.window !== self.panel {
+                setPanelAlpha(event.type == .leftMouseDown ? 0.12 : Self.restingAlpha)
+            }
+            return event
+        }
+
+        // Keyboard switching: 1-5 jump straight to a mode, Tab cycles. The
+        // key overlay window owns keyDown (Esc), so intercept before dispatch
+        // and swallow only what the picker handles.
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [model] event in
+            guard event.modifierFlags.intersection([.command, .option, .control]).isEmpty else {
+                return event
+            }
+            let modes = CaptureMode.allCases
+            if event.keyCode == 48 { // Tab
+                let index = modes.firstIndex(of: model.selected) ?? 0
+                model.onSelect(modes[(index + 1) % modes.count])
+                return nil
+            }
+            if let digit = event.charactersIgnoringModifiers.flatMap(Int.init),
+               (1...modes.count).contains(digit) {
+                let mode = modes[digit - 1]
+                if mode != model.selected { model.onSelect(mode) }
+                return nil
+            }
+            return event
+        }
+    }
+
+    /// Pointer over the bar: bring it to full opacity while it's being used,
+    /// back to resting translucency when left alone.
+    fileprivate static func setBarHovered(_ hovered: Bool) {
+        current?.setPanelAlpha(hovered ? 1 : restingAlpha)
+    }
+
+    /// A drag that started on a bar segment: fade the bar while it lives and
+    /// forward each phase to the active handler.
+    fileprivate static func barDrag(_ phase: SelectionDragPhase, at point: NSPoint) {
+        guard let current else { return }
+        if phase == .began {
+            current.setPanelAlpha(0.12)
+        }
+        current.model.onDrag(phase, point, NSEvent.modifierFlags)
+        // A completed selection tears the picker down inside onDrag; only
+        // restore the bar when it survived (e.g. an aborted micro-drag).
+        if phase == .ended {
+            Self.current?.setPanelAlpha(restingAlpha)
+        }
+    }
+
+    private func setPanelAlpha(_ alpha: CGFloat) {
+        guard let panel else { return }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.15
+            panel.animator().alphaValue = alpha
+        }
+    }
+
+    private func tearDown() {
+        if let mouseMonitor {
+            NSEvent.removeMonitor(mouseMonitor)
+            self.mouseMonitor = nil
+        }
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+        guard let panel else { return }
+        self.panel = nil
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.15
+            panel.animator().alphaValue = 0
+        }, completionHandler: {
+            panel.orderOut(nil)
+        })
+    }
+}
+
+@MainActor
+private final class ModePickerModel: ObservableObject {
+    @Published var selected: CaptureMode
+    var onSelect: (CaptureMode) -> Void
+    var onDrag: (SelectionDragPhase, NSPoint, NSEvent.ModifierFlags) -> Void
+
+    init(
+        selected: CaptureMode,
+        onSelect: @escaping (CaptureMode) -> Void,
+        onDrag: @escaping (SelectionDragPhase, NSPoint, NSEvent.ModifierFlags) -> Void
+    ) {
+        self.selected = selected
+        self.onSelect = onSelect
+        self.onDrag = onDrag
+    }
+}
+
+private struct ModePickerView: View {
+    @ObservedObject var model: ModePickerModel
+    @Namespace private var thumbNamespace
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(CaptureMode.allCases) { mode in
+                SegmentButton(
+                    mode: mode,
+                    isSelected: mode == model.selected,
+                    namespace: thumbNamespace
+                ) {
+                    model.onSelect(mode)
+                }
+            }
+        }
+        .padding(5)
+        .glassEffect(.regular, in: .capsule)
+        .overlay(Capsule().strokeBorder(.white.opacity(0.08), lineWidth: 1))
+        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: model.selected)
+        .fixedSize()
+        .onHover { CaptureModePicker.setBarHovered($0) }
+    }
+}
+
+private struct SegmentButton: View {
+    let mode: CaptureMode
+    let isSelected: Bool
+    let namespace: Namespace.ID
+    let action: () -> Void
+
+    @State private var hovering = false
+    @State private var pressed = false
+    @State private var draggingOut = false
+    @State private var pressStart: NSPoint?
+
+    var body: some View {
+        Image(systemName: mode.icon)
+            .font(.system(size: 13, weight: .semibold))
+            .frame(width: 20, height: 16)
+            .foregroundStyle(isSelected ? .white : .white.opacity(0.7))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 7)
+            .background {
+                if isSelected {
+                    Capsule()
+                        .fill(.white.opacity(0.24))
+                        .matchedGeometryEffect(id: "thumb", in: namespace)
+                } else if hovering || pressed {
+                    Capsule().fill(.white.opacity(pressed ? 0.14 : 0.08))
+                }
+            }
+            .contentShape(Capsule())
+            .scaleEffect(pressed && !draggingOut ? 0.92 : 1)
+            .animation(.spring(response: 0.2, dampingFraction: 0.7), value: pressed)
+        // Not a Button: control tracking would swallow the drag events this
+        // gesture needs. Release without real movement = click (switch mode);
+        // any real movement = draw an area selection immediately, anchored at
+        // the press point, in one continuous motion.
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    pressed = true
+                    let point = NSEvent.mouseLocation
+                    if pressStart == nil { pressStart = point }
+                    if draggingOut {
+                        CaptureModePicker.barDrag(.moved, at: point)
+                    } else if let start = pressStart,
+                              hypot(point.x - start.x, point.y - start.y) > 5 {
+                        draggingOut = true
+                        CaptureModePicker.barDrag(.began, at: start)
+                        CaptureModePicker.barDrag(.moved, at: point)
+                    }
+                }
+                .onEnded { _ in
+                    if draggingOut {
+                        CaptureModePicker.barDrag(.ended, at: NSEvent.mouseLocation)
+                    } else {
+                        action()
+                    }
+                    pressed = false
+                    draggingOut = false
+                    pressStart = nil
+                }
+        )
+        .onHover { inside in
+            hovering = inside
+            // The overlay underneath pushed a crosshair cursor; give the
+            // picker a normal arrow while the pointer is over it (the
+            // overlay re-asserts its cursor on the next move outside).
+            if inside { NSCursor.arrow.set() }
+        }
+    }
+}

@@ -148,13 +148,16 @@ private final class WindowPickerView: NSView {
                 height: hovered.frame.height
             )
 
+            // Trace the window's actual shape: macOS windows have rounded
+            // corners, a square highlight ring reads as misaligned.
+            let cornerRadius: CGFloat = 16
+            let shape = NSBezierPath(roundedRect: windowRect, xRadius: cornerRadius, yRadius: cornerRadius)
             NSColor.white.withAlphaComponent(0.15).setFill()
-            windowRect.fill()
+            shape.fill()
 
             NSColor.controlAccentColor.setStroke()
-            let border = NSBezierPath(rect: windowRect)
-            border.lineWidth = 2
-            border.stroke()
+            shape.lineWidth = 2
+            shape.stroke()
 
             let text = hovered.appName.isEmpty ? hovered.title : hovered.appName
             if !text.isEmpty {
