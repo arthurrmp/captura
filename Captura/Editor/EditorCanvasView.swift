@@ -102,6 +102,34 @@ final class EditorCanvasView: NSView {
 
     private(set) var cropRect: CGRect?
 
+    /// How the current crop-mode drag started: rubber-banding a new box,
+    /// moving the existing one, or resizing it by one of its handles.
+    private enum CropDrag {
+        case new
+        case move(grab: CGSize)
+        case resize(CropHandle)
+    }
+    private var cropDrag: CropDrag?
+    /// The crop rect as it stood when a resize drag began; the moved edges
+    /// are recomputed from here so crossing over an edge flips naturally.
+    private var cropDragBaseRect: CGRect?
+
+    private enum CropHandle {
+        case topLeft, top, topRight, right, bottomRight, bottom, bottomLeft, left
+    }
+
+    /// The floating Cancel/Crop chips drawn with the overlay. Drawn (not
+    /// hosted views): a nested NSHostingView inside the canvas blanks the
+    /// whole layer in offscreen renders, and manual drawing keeps hit
+    /// testing and hover in one coordinate space anyway.
+    private enum CropBarButton {
+        case cancel, apply
+    }
+    private var hoveredCropButton: CropBarButton?
+    /// Fired by the Crop chip; the window controller applies the crop (it
+    /// owns the toast and follow-up side effects).
+    var onCropCommit: (() -> Void)?
+
     var mode: EditorMode = .tool(.arrow) {
         didSet {
             if case .tool = mode {
@@ -317,7 +345,17 @@ final class EditorCanvasView: NSView {
             return .iBeam
         }
 
-        if case .crop = mode { return .crosshair }
+        if case .crop = mode {
+            if let buttons = cropButtonRects(),
+               buttons.cancel.contains(point) || buttons.apply.contains(point) {
+                return .pointingHand
+            }
+            if let rect = cropRect {
+                if let handle = cropHandle(at: point, rect: rect) { return cropCursor(for: handle) }
+                if rect.contains(point) { return .openHand }
+            }
+            return .crosshair
+        }
 
         // Grabbable geometry wins in every mode (click-through editing):
         // handles show directional resize, bodies show a hand.
@@ -394,6 +432,18 @@ final class EditorCanvasView: NSView {
             let hovered = targets.indices.last { targets[$0].rect.insetBy(dx: -6, dy: -6).contains(point) }
             if hovered != hoveredPickIndex {
                 hoveredPickIndex = hovered
+                needsDisplay = true
+            }
+        }
+
+        if case .crop = mode {
+            var hovered: CropBarButton?
+            if let buttons = cropButtonRects() {
+                if buttons.cancel.contains(point) { hovered = .cancel }
+                else if buttons.apply.contains(point) { hovered = .apply }
+            }
+            if hovered != hoveredCropButton {
+                hoveredCropButton = hovered
                 needsDisplay = true
             }
         }
@@ -611,6 +661,11 @@ final class EditorCanvasView: NSView {
     }
 
     private func drawCropOverlay(_ rect: CGRect, in ctx: CGContext) {
+        // Never trust the rect: CGRect.null or NaN dimensions reach AppKit
+        // as non-finite bezier points, which throw and take the app down.
+        guard !rect.isNull, rect.origin.x.isFinite, rect.origin.y.isFinite,
+              rect.width.isFinite, rect.height.isFinite else { return }
+
         // Dim everything outside the crop region.
         ctx.saveGState()
         ctx.setFillColor(NSColor.black.withAlphaComponent(0.5).cgColor)
@@ -634,17 +689,50 @@ final class EditorCanvasView: NSView {
             ctx.addLine(to: CGPoint(x: rect.maxX, y: y))
         }
         ctx.strokePath()
+
+        // Grab handles: rounded white arms at the corners plus ticks at the
+        // edge midpoints, the system screenshot UI's visual language for
+        // "this box is adjustable".
+        let arm = min(18, min(rect.width, rect.height) / 3)
+        if arm >= 6 {
+            ctx.setStrokeColor(NSColor.white.cgColor)
+            ctx.setLineWidth(4)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            let o: CGFloat = 1.25 // sit just outside the hairline border
+            let corners: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
+                (rect.minX - o, rect.maxY + o, 1, -1),
+                (rect.maxX + o, rect.maxY + o, -1, -1),
+                (rect.minX - o, rect.minY - o, 1, 1),
+                (rect.maxX + o, rect.minY - o, -1, 1),
+            ]
+            for (x, y, dx, dy) in corners {
+                ctx.move(to: CGPoint(x: x + arm * dx, y: y))
+                ctx.addLine(to: CGPoint(x: x, y: y))
+                ctx.addLine(to: CGPoint(x: x, y: y + arm * dy))
+            }
+            let tick = arm * 0.9
+            ctx.move(to: CGPoint(x: rect.midX - tick / 2, y: rect.maxY + o))
+            ctx.addLine(to: CGPoint(x: rect.midX + tick / 2, y: rect.maxY + o))
+            ctx.move(to: CGPoint(x: rect.midX - tick / 2, y: rect.minY - o))
+            ctx.addLine(to: CGPoint(x: rect.midX + tick / 2, y: rect.minY - o))
+            ctx.move(to: CGPoint(x: rect.minX - o, y: rect.midY - tick / 2))
+            ctx.addLine(to: CGPoint(x: rect.minX - o, y: rect.midY + tick / 2))
+            ctx.move(to: CGPoint(x: rect.maxX + o, y: rect.midY - tick / 2))
+            ctx.addLine(to: CGPoint(x: rect.maxX + o, y: rect.midY + tick / 2))
+            ctx.strokePath()
+        }
         ctx.restoreGState()
 
-        // Size + hint label.
-        let text = "\(Int(rect.width)) × \(Int(rect.height))  ·  ⏎ to crop"
+        // Size label above the box (the action bar owns the space below).
+        let text = "\(Int(rect.width)) × \(Int(rect.height))"
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .medium),
             .foregroundColor: NSColor.white,
         ]
         let size = (text as NSString).size(withAttributes: attrs)
-        var labelY = rect.minY - size.height - 12
-        if labelY < bounds.minY + 4 { labelY = rect.minY + 8 }
+        var labelY = rect.maxY + 14
+        if labelY + size.height > bounds.maxY - 4 { labelY = rect.maxY - size.height - 14 }
         let labelRect = NSRect(
             x: max(bounds.minX + 4, min(rect.midX - size.width / 2 - 8, bounds.maxX - size.width - 20)),
             y: labelY,
@@ -658,6 +746,8 @@ final class EditorCanvasView: NSView {
             at: NSPoint(x: labelRect.origin.x + 8, y: labelRect.origin.y + 3),
             withAttributes: attrs
         )
+
+        drawCropButtons()
     }
 
     private func renderAnnotations(in ctx: CGContext) {
@@ -757,8 +847,26 @@ final class EditorCanvasView: NSView {
         case .tool(let tool):
             handleToolMouseDown(tool: tool, at: point)
         case .crop:
+            if let buttons = cropButtonRects() {
+                if buttons.cancel.contains(point) {
+                    cancelCrop()
+                    return
+                }
+                if buttons.apply.contains(point) {
+                    onCropCommit?()
+                    return
+                }
+            }
             dragStart = point
-            cropRect = nil
+            if let rect = cropRect, let handle = cropHandle(at: point, rect: rect) {
+                cropDrag = .resize(handle)
+                cropDragBaseRect = rect
+            } else if let rect = cropRect, rect.contains(point) {
+                cropDrag = .move(grab: CGSize(width: point.x - rect.minX, height: point.y - rect.minY))
+            } else {
+                cropDrag = .new
+                cropRect = nil
+            }
             needsDisplay = true
         }
     }
@@ -816,6 +924,8 @@ final class EditorCanvasView: NSView {
             if let rect = cropRect, rect.width < 4 || rect.height < 4 {
                 cropRect = nil
             }
+            cropDrag = nil
+            cropDragBaseRect = nil
         }
 
         dragStart = nil
@@ -1122,29 +1232,202 @@ final class EditorCanvasView: NSView {
     // MARK: - Crop
 
     private func handleCropMouseDrag(to rawPoint: CGPoint, modifiers: NSEvent.ModifierFlags = []) {
-        guard let start = dragStart else { return }
-        var point = rawPoint
-        if modifiers.contains(.shift) {
-            let w = point.x - start.x
-            let h = point.y - start.y
-            let side = max(abs(w), abs(h))
-            point = CGPoint(
-                x: start.x + (w < 0 ? -side : side),
-                y: start.y + (h < 0 ? -side : side)
+        switch cropDrag {
+        case .move(let grab):
+            guard let rect = cropRect else { return }
+            let origin = CGPoint(
+                x: min(max(rawPoint.x - grab.width, imageRect.minX), max(imageRect.minX, imageRect.maxX - rect.width)),
+                y: min(max(rawPoint.y - grab.height, imageRect.minY), max(imageRect.minY, imageRect.maxY - rect.height))
             )
+            cropRect = CGRect(origin: origin, size: rect.size)
+
+        case .resize(let handle):
+            guard let base = cropDragBaseRect else { return }
+            let point = CGPoint(
+                x: min(max(rawPoint.x, imageRect.minX), imageRect.maxX),
+                y: min(max(rawPoint.y, imageRect.minY), imageRect.maxY)
+            )
+            var minX = base.minX, maxX = base.maxX
+            var minY = base.minY, maxY = base.maxY
+            switch handle {
+            case .topLeft: minX = point.x; maxY = point.y
+            case .top: maxY = point.y
+            case .topRight: maxX = point.x; maxY = point.y
+            case .right: maxX = point.x
+            case .bottomRight: maxX = point.x; minY = point.y
+            case .bottom: minY = point.y
+            case .bottomLeft: minX = point.x; minY = point.y
+            case .left: minX = point.x
+            }
+            cropRect = CGRect(
+                x: min(minX, maxX), y: min(minY, maxY),
+                width: abs(maxX - minX), height: abs(maxY - minY)
+            )
+
+        case .new, nil:
+            guard let start = dragStart else { return }
+            var point = rawPoint
+            if modifiers.contains(.shift) {
+                let w = point.x - start.x
+                let h = point.y - start.y
+                let side = max(abs(w), abs(h))
+                point = CGPoint(
+                    x: start.x + (w < 0 ? -side : side),
+                    y: start.y + (h < 0 ? -side : side)
+                )
+            }
+            let rect = CGRect(
+                x: min(start.x, point.x),
+                y: min(start.y, point.y),
+                width: abs(point.x - start.x),
+                height: abs(point.y - start.y)
+            )
+            // Cropping only makes sense within the image itself. A drag
+            // entirely outside the image intersects to CGRect.null (infinite
+            // origin!), which must never be stored: the crop overlay draws
+            // this rect and NSBezierPath throws on non-finite coordinates.
+            let clipped = rect.intersection(imageRect)
+            cropRect = clipped.isNull ? nil : clipped
         }
-        let rect = CGRect(
-            x: min(start.x, point.x),
-            y: min(start.y, point.y),
-            width: abs(point.x - start.x),
-            height: abs(point.y - start.y)
+    }
+
+    /// The handle (corner or edge band, ~10pt tolerance) under `point`.
+    private func cropHandle(at point: CGPoint, rect: CGRect) -> CropHandle? {
+        let tolerance: CGFloat = 10
+        guard point.x >= rect.minX - tolerance, point.x <= rect.maxX + tolerance,
+              point.y >= rect.minY - tolerance, point.y <= rect.maxY + tolerance else { return nil }
+        let nearLeft = abs(point.x - rect.minX) <= tolerance
+        let nearRight = abs(point.x - rect.maxX) <= tolerance
+        let nearBottom = abs(point.y - rect.minY) <= tolerance
+        let nearTop = abs(point.y - rect.maxY) <= tolerance
+        switch (nearLeft, nearRight, nearBottom, nearTop) {
+        case (true, _, _, true): return .topLeft
+        case (_, true, _, true): return .topRight
+        case (true, _, true, _): return .bottomLeft
+        case (_, true, true, _): return .bottomRight
+        case (_, _, _, true): return .top
+        case (_, _, true, _): return .bottom
+        case (true, _, _, _): return .left
+        case (_, true, _, _): return .right
+        default: return nil
+        }
+    }
+
+    /// Same inverted frameResize mapping the annotation handles use (the
+    /// canvas is unflipped; the cursor API speaks flipped positions).
+    private func cropCursor(for handle: CropHandle) -> NSCursor {
+        switch handle {
+        case .topLeft: return .frameResize(position: .bottomLeft, directions: .all)
+        case .top: return .frameResize(position: .bottom, directions: .all)
+        case .topRight: return .frameResize(position: .bottomRight, directions: .all)
+        case .right: return .frameResize(position: .right, directions: .all)
+        case .bottomRight: return .frameResize(position: .topRight, directions: .all)
+        case .bottom: return .frameResize(position: .top, directions: .all)
+        case .bottomLeft: return .frameResize(position: .topLeft, directions: .all)
+        case .left: return .frameResize(position: .left, directions: .all)
+        }
+    }
+
+    /// Layout of the floating Cancel/Crop chips: below the selection,
+    /// floated inside its bottom edge when there is no room, clamped to the
+    /// canvas. Nil while dragging or when the selection is too small to act
+    /// on (the chips only exist for settled, croppable boxes).
+    private func cropButtonRects() -> (cancel: CGRect, apply: CGRect)? {
+        guard case .crop = mode, cropDrag == nil, let rect = cropRect,
+              rect.width >= 4, rect.height >= 4 else { return nil }
+        let height: CGFloat = 32
+        let applyWidth: CGFloat = 88
+        let gap: CGFloat = 8
+        let total = height + gap + applyWidth
+        var y = rect.minY - height - 12
+        if y < bounds.minY + 4 { y = rect.minY + 12 }
+        var x = rect.midX - total / 2
+        x = min(max(x, bounds.minX + 4), max(bounds.minX + 4, bounds.maxX - total - 4))
+        return (
+            CGRect(x: x, y: y, width: height, height: height),
+            CGRect(x: x + height + gap, y: y, width: applyWidth, height: height)
         )
-        // Cropping only makes sense within the image itself.
-        cropRect = rect.intersection(imageRect)
+    }
+
+    private func drawCropButtons() {
+        guard let buttons = cropButtonRects() else { return }
+
+        func drawSymbol(_ name: String, centeredIn rect: CGRect, offsetX: CGFloat = 0) {
+            let config = NSImage.SymbolConfiguration(pointSize: 12, weight: .bold)
+                .applying(.init(paletteColors: [.white]))
+            guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+                .withSymbolConfiguration(config) else { return }
+            let size = symbol.size
+            symbol.draw(in: CGRect(
+                x: rect.midX - size.width / 2 + offsetX,
+                y: rect.midY - size.height / 2,
+                width: size.width,
+                height: size.height
+            ))
+        }
+
+        // Cancel: dark circular chip, same language as the size label.
+        let cancelHovered = hoveredCropButton == .cancel
+        NSColor.black.withAlphaComponent(cancelHovered ? 0.8 : 0.65).setFill()
+        NSBezierPath(ovalIn: buttons.cancel).fill()
+        NSColor.white.withAlphaComponent(0.18).setStroke()
+        let cancelRing = NSBezierPath(ovalIn: buttons.cancel.insetBy(dx: 0.5, dy: 0.5))
+        cancelRing.lineWidth = 1
+        cancelRing.stroke()
+        drawSymbol("xmark", centeredIn: buttons.cancel)
+
+        // Apply: accent capsule with icon + label.
+        let applyHovered = hoveredCropButton == .apply
+        let accent = NSColor.controlAccentColor
+        (applyHovered ? accent.blended(withFraction: 0.15, of: .white) ?? accent : accent).setFill()
+        let capsule = NSBezierPath(
+            roundedRect: buttons.apply,
+            xRadius: buttons.apply.height / 2,
+            yRadius: buttons.apply.height / 2
+        )
+        capsule.fill()
+        NSColor.white.withAlphaComponent(0.22).setStroke()
+        let applyRing = NSBezierPath(
+            roundedRect: buttons.apply.insetBy(dx: 0.5, dy: 0.5),
+            xRadius: buttons.apply.height / 2,
+            yRadius: buttons.apply.height / 2
+        )
+        applyRing.lineWidth = 1
+        applyRing.stroke()
+
+        let title = "Crop"
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+            .foregroundColor: NSColor.white,
+        ]
+        let textSize = (title as NSString).size(withAttributes: attrs)
+        let iconWidth: CGFloat = 15
+        let spacing: CGFloat = 5
+        let contentWidth = iconWidth + spacing + textSize.width
+        let contentX = buttons.apply.midX - contentWidth / 2
+        drawSymbol("crop", centeredIn: CGRect(
+            x: contentX, y: buttons.apply.minY,
+            width: iconWidth, height: buttons.apply.height
+        ))
+        (title as NSString).draw(
+            at: NSPoint(
+                x: contentX + iconWidth + spacing,
+                y: buttons.apply.midY - textSize.height / 2
+            ),
+            withAttributes: attrs
+        )
     }
 
     var hasCropSelection: Bool {
         cropRect != nil
+    }
+
+    /// Dev/preview hook: seeds a crop selection without mouse input so the
+    /// overlay chrome (handles, action bar) can be snapshot-verified.
+    func setCropSelection(_ rect: CGRect) {
+        let clipped = rect.intersection(imageRect)
+        cropRect = clipped.isNull ? nil : clipped
+        needsDisplay = true
     }
 
     func cancelCrop() {

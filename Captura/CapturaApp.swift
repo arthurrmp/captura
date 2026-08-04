@@ -732,6 +732,12 @@ final class AppState: ObservableObject {
         if arguments.contains("--preview-editor") {
             openEditor(with: Self.previewImage())
         }
+        if arguments.contains("--preview-crop") {
+            let controller = openEditor(with: Self.previewImage())
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                controller.previewCropSelection()
+            }
+        }
         if arguments.contains("--probe-hittest") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
                 guard let window = NSApp.windows.max(by: { $0.frame.width < $1.frame.width }),
@@ -901,7 +907,9 @@ final class AppState: ObservableObject {
         if let index = arguments.firstIndex(of: "--snapshot-dir"), index + 1 < arguments.count {
             let dir = arguments[index + 1]
             Self.debugLog("snapshot scheduled to \(dir)")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) {
+            // Late enough for the slowest preview (OCR + typography analysis
+            // + background reconstruction in --preview-translate).
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) {
                 Self.debugLog("snapshotting \(NSApp.windows.count) windows")
                 Self.snapshotWindows(to: dir)
                 Self.debugLog("snapshot done, terminating")

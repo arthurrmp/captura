@@ -115,6 +115,9 @@ final class EditorWindowController: NSWindowController {
         canvasView.onSelectionChanged = { [weak self] in
             self?.syncStateFromSelection()
         }
+        canvasView.onCropCommit = { [weak self] in
+            self?.applyCrop()
+        }
         canvasView.onAdjustStrokeWidth = { [weak self] delta in
             guard let self else { return }
             let newWidth = min(12, max(1, state.strokeWidth + delta))
@@ -674,12 +677,14 @@ final class EditorWindowController: NSWindowController {
         Task { [weak self] in
             guard let self else { return }
             let blocks = await ocrService.recognizeText(in: image)
+            AppState.debugLog("translate: OCR returned \(blocks.count) blocks")
             guard !blocks.isEmpty else {
                 state.showToast(icon: "text.magnifyingglass", "No text found")
                 return
             }
 
             let paragraphs = Self.groupIntoParagraphs(blocks, imageSize: image.size, pixelSize: CGSize(width: cgImage.width, height: cgImage.height))
+            AppState.debugLog("translate: \(paragraphs.count) paragraphs")
             let texts = paragraphs.map(\.text)
 
             let imageSize = image.size
@@ -702,6 +707,7 @@ final class EditorWindowController: NSWindowController {
                         TranslationPatchAnnotation(bounds: pair.0.rect, text: text, typography: pair.1)
                     }
                     canvasView.addAnnotations(patches)
+                    AppState.debugLog("translate: \(patches.count) patches applied")
                     translationPatchIds = Set(patches.map(\.id))
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(translated.joined(separator: "\n\n"), forType: .string)
@@ -967,6 +973,17 @@ final class EditorWindowController: NSWindowController {
         let redone = canvasView.image === transparent
         canvasView.performUndo()
         AppState.debugLog("lift-undo check: applied=\(applied) flag=\(transparencyFlag) restored=\(restored) flagBack=\(flagBack) redone=\(redone)")
+    }
+
+    /// Dev hook: enters crop mode with a selection so the overlay chrome can
+    /// be snapshot-verified without mouse input.
+    func previewCropSelection() {
+        state.tool = .crop
+        let size = canvasView.image.size
+        canvasView.setCropSelection(CGRect(
+            x: size.width * 0.18, y: size.height * 0.22,
+            width: size.width * 0.55, height: size.height * 0.5
+        ))
     }
 
     private func applyCrop() {

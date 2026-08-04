@@ -6,7 +6,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-export DEVELOPER_DIR="${DEVELOPER_DIR:-/Users/arthur/Downloads/Xcode-beta.app/Contents/Developer}"
+# Point DEVELOPER_DIR at a different Xcode (e.g. a beta) to override.
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 
 echo "Building with $(xcodebuild -version | head -1)..."
 xcodebuild -scheme Captura -configuration Release \

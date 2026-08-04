@@ -7,6 +7,22 @@ struct ParagraphLine {
     var text: String
 }
 
+/// One line's erase payload. Preferred path: `patch`, a reconstructed
+/// background image covering `patchRect` that is transparent everywhere
+/// except over the (dilated, feathered) glyph ink, so every pixel the
+/// original text didn't touch stays byte-identical (gradients, textures and
+/// JPEG grain survive). Fallback when reconstruction wasn't possible: fill
+/// the strip with the sampled top-to-bottom gradient.
+struct EraseStrip {
+    var rect: CGRect
+    var top: NSColor
+    var bottom: NSColor
+    /// Canvas rect the reconstruction covers (the line box plus the same
+    /// padding the gradient fallback paints).
+    var patchRect: CGRect
+    var patch: CGImage?
+}
+
 /// A paragraph's measured visual voice: face (design/weight/italic), metrics,
 /// ink color and the original line grid, plus the per-line boxes (with the
 /// background sampled behind each) that the patch must erase. Everything a
@@ -24,10 +40,8 @@ struct ParagraphTypography {
     /// Measured baseline of the top line (canvas y), when it could be read
     /// from the pixels. Nil falls back to box-centering.
     var firstBaselineY: CGFloat?
-    /// Original line boxes, top line first, each with the background sampled
-    /// at its top and bottom edge (a vertical gradient per strip, so banners
-    /// and gradient fills survive the erase).
-    var eraseStrips: [(rect: CGRect, top: NSColor, bottom: NSColor)]
+    /// Original line boxes, top line first (see EraseStrip).
+    var eraseStrips: [EraseStrip]
 
     /// The matched font at a given size.
     func font(ofSize size: CGFloat) -> NSFont {
@@ -99,10 +113,27 @@ enum TranslationTypography {
         // Serif evidence from stroke contrast, folded into the shape score:
         // cross-family matches (Georgia vs New York) are coin flips on shape
         // alone.
+        // Measured on a 2x-upsampled mask: at UI sizes the hairline/stem
+        // difference lives in anti-aliased sub-pixels that a native-res
+        // binary mask rounds away (Times at 20pt reads 1.33 binary vs ~1.75
+        // real, squarely in "not serif" territory).
         var serifEvidence: CGFloat = 0.5
-        if let probe = probes.first, let sample = samples[probe], let mask = sample.mask,
-           let contrast = strokeContrast(of: mask, width: sample.maskWidth, height: sample.maskHeight) {
-            serifEvidence = min(1, max(0, (contrast - 1.2) / 0.6))
+        if let probe = probes.first, let sample = samples[probe], let fine = fineMask(of: sample) {
+            let contrast = strokeContrast(of: fine.mask, width: fine.width, height: fine.height)
+            let foot = footSerifRatio(mask: fine.mask, width: fine.width, height: fine.height)
+            // Two independent cues, either one may saturate at UI sizes:
+            // hairline/stem contrast, and the baseline ink spike from foot
+            // serifs. Take the stronger.
+            // Calibrated on the golden set: sans foot ratios top out at 1.10
+            // (monos at 1.27, harmless), serif faces measure 1.40+.
+            let contrastEvidence = contrast.map { min(1, max(0, ($0 - 1.2) / 0.6)) }
+            let footEvidence = foot.map { min(1, max(0, ($0 - 1.2) / 0.25)) }
+            serifEvidence = max(contrastEvidence ?? 0, footEvidence ?? 0)
+            if contrastEvidence == nil, footEvidence == nil { serifEvidence = 0.5 }
+            if ProcessInfo.processInfo.environment["CAPTURA_TYPO_DEBUG"] != nil {
+                print(String(format: "    stroke contrast %.2f, foot ratio %.2f -> serif evidence %.2f",
+                             contrast ?? -1, foot ?? -1, serifEvidence))
+            }
         }
 
         // Analysis by synthesis over design x weight.
@@ -168,8 +199,15 @@ enum TranslationTypography {
             alignment: alignmentHint ?? detectAlignment(of: lines),
             linePitch: pitch,
             firstBaselineY: firstBaselineY,
-            eraseStrips: zip(lines, samples).map {
-                ($0.rect, $1?.backgroundTop ?? fallbackStrip, $1?.backgroundBottom ?? fallbackStrip)
+            eraseStrips: zip(lines, samples).map { line, sample in
+                let reconstruction = reconstructBackground(line: line, in: cgImage, imageSize: imageSize)
+                return EraseStrip(
+                    rect: line.rect,
+                    top: sample?.backgroundTop ?? fallbackStrip,
+                    bottom: sample?.backgroundBottom ?? fallbackStrip,
+                    patchRect: reconstruction?.rect ?? line.rect,
+                    patch: reconstruction?.image
+                )
             }
         )
     }
@@ -437,6 +475,66 @@ enum TranslationTypography {
         let h = CGFloat(horizontalStroke[horizontalStroke.count / 2])
         guard h > 0 else { return nil }
         return v / h
+    }
+
+    /// Baseline ink spike: foot serifs widen every stem at the baseline, so
+    /// the row-projection there overshoots the letter-body rows. Sans faces
+    /// with flat terminals stay near 1.
+    static func footSerifRatio(mask: [UInt8], width: Int, height: Int) -> CGFloat? {
+        guard let baseline = baselineRow(mask: mask, width: width, height: height), baseline >= 8 else { return nil }
+        var rows = [CGFloat](repeating: 0, count: height)
+        for row in 0..<height {
+            for x in 0..<width where mask[row * width + x] == 1 { rows[row] += 1 }
+        }
+        let bodyLow = Int(CGFloat(baseline) * 0.40)
+        let bodyHigh = Int(CGFloat(baseline) * 0.78)
+        guard bodyHigh > bodyLow, bodyHigh < height else { return nil }
+        let body = rows[bodyLow...bodyHigh].reduce(0, +) / CGFloat(bodyHigh - bodyLow + 1)
+        guard body > 0 else { return nil }
+        let foot = max(rows[baseline], rows[max(0, baseline - 1)])
+        return foot / body
+    }
+
+    /// The line's ink mask re-thresholded from a 2x bilinear upsample of the
+    /// sampled pixels. Anti-aliased edges carry sub-pixel stroke geometry;
+    /// upsampling before binarizing recovers it, which stroke-contrast
+    /// measurement needs at UI point sizes.
+    private static func fineMask(of sample: LineSample) -> (mask: [UInt8], width: Int, height: Int)? {
+        guard sample.mask != nil else { return nil }
+        let width = sample.maskWidth * 2
+        let height = sample.maskHeight * 2
+        var source = sample.buffer
+        guard let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+              let sourceCtx = CGContext(
+                  data: &source, width: sample.maskWidth, height: sample.maskHeight,
+                  bitsPerComponent: 8, bytesPerRow: sample.maskWidth * 4,
+                  space: srgb,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ),
+              let image = sourceCtx.makeImage() else { return nil }
+
+        var scaled = [UInt8](repeating: 0, count: width * height * 4)
+        guard let ctx = CGContext(
+            data: &scaled, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: srgb,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        guard let bg = dominantColor(in: scaled, width: width, rows: 0..<height) else { return nil }
+        var maxDistance: CGFloat = 0
+        for i in stride(from: 0, to: scaled.count, by: 4) {
+            maxDistance = max(maxDistance, colorDistance(scaled, i, bg))
+        }
+        guard maxDistance > 0.4 else { return nil }
+        let threshold = maxDistance * 0.45
+        var mask = [UInt8](repeating: 0, count: width * height)
+        for p in 0..<(width * height) where colorDistance(scaled, p * 4, bg) > threshold {
+            mask[p] = 1
+        }
+        return (mask, width, height)
     }
 
     /// Stroke-width/point-size ratios for the SF weights, measured once by
@@ -726,6 +824,242 @@ enum TranslationTypography {
         let ab = directed(a, distanceTransform(b))
         let ba = directed(b, distanceTransform(a))
         return (ab + ba) / 2 / CGFloat(max(height, 1))
+    }
+
+    // MARK: - Background reconstruction (mask-keyed erase)
+
+    /// Rebuilds the background behind a line by inpainting ONLY the glyph
+    /// ink (dilated and edge-feathered). The returned image is transparent
+    /// everywhere else, so compositing it over the original leaves every
+    /// pixel the text didn't touch byte-identical: gradients, textures and
+    /// JPEG grain survive the erase. Nil when the line has no usable
+    /// contrast; callers fall back to the sampled gradient fill.
+    static func reconstructBackground(
+        line: ParagraphLine, in cgImage: CGImage, imageSize: CGSize
+    ) -> (rect: CGRect, image: CGImage)? {
+        // Same padding the gradient fallback paints: anti-aliased halos leak
+        // a couple of pixels past the tight OCR box.
+        let canvasRect = line.rect.insetBy(
+            dx: -max(2, line.rect.height * 0.16),
+            dy: -max(2, line.rect.height * 0.12)
+        )
+        let sx = CGFloat(cgImage.width) / imageSize.width
+        let sy = CGFloat(cgImage.height) / imageSize.height
+        let pixelRect = CGRect(
+            x: canvasRect.minX * sx,
+            y: (imageSize.height - canvasRect.maxY) * sy,
+            width: canvasRect.width * sx,
+            height: canvasRect.height * sy
+        ).integral.intersection(CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
+        guard pixelRect.width > 2, pixelRect.height > 2,
+              let crop = cgImage.cropping(to: pixelRect) else { return nil }
+
+        // Native resolution (sanity-capped): the whole point is repainting
+        // exact neighborhood pixels.
+        let scaleFactor = min(1, 4096 / pixelRect.width, 512 / pixelRect.height)
+        let width = max(8, Int(pixelRect.width * scaleFactor))
+        let height = max(4, Int(pixelRect.height * scaleFactor))
+        var buffer = [UInt8](repeating: 0, count: width * height * 4)
+        guard let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: &buffer, width: width, height: height,
+                  bitsPerComponent: 8, bytesPerRow: width * 4,
+                  space: srgb,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
+        ctx.interpolationQuality = scaleFactor < 1 ? .high : .none
+        ctx.draw(crop, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        guard let bg = dominantColor(in: buffer, width: width, rows: 0..<height) else { return nil }
+        var maxDistance: CGFloat = 0
+        for i in stride(from: 0, to: buffer.count, by: 4) {
+            maxDistance = max(maxDistance, colorDistance(buffer, i, bg))
+        }
+        guard maxDistance > 0.4 else { return nil }
+
+        // Ink mask, more inclusive than the analysis mask (ghosts of missed
+        // anti-aliasing are exactly what an erase must not leave behind),
+        // then dilated to swallow the remaining halo.
+        let threshold = max(0.2, maxDistance * 0.35)
+        var ink = [Bool](repeating: false, count: width * height)
+        for p in 0..<(width * height) where colorDistance(buffer, p * 4, bg) > threshold {
+            ink[p] = true
+        }
+        var unknown = ink
+        for _ in 0..<2 { unknown = dilate(unknown, width: width, height: height) }
+
+        // Inpaint: nearest known pixel along each of the four scanline rays,
+        // blended with 1/d^2 weights. Text-sized holes are narrow, so this
+        // cheap smear reads as the true background.
+        var reconstructed = buffer
+        inpaint(&reconstructed, unknown: unknown, width: width, height: height, fallback: bg)
+
+        // A couple of box-blur passes inside the hole soften the ray cross
+        // pattern; known edge pixels anchor the result.
+        for _ in 0..<2 {
+            smooth(&reconstructed, where: unknown, width: width, height: height)
+        }
+
+        // Compose: transparent base, opaque reconstruction over the dilated
+        // ink, half-alpha on the outermost ring so the seam feathers away.
+        let core = erode(unknown, width: width, height: height)
+        var out = [UInt8](repeating: 0, count: width * height * 4)
+        for p in 0..<(width * height) where unknown[p] {
+            let alpha: CGFloat = core[p] ? 1 : 0.55
+            out[p * 4] = UInt8(CGFloat(reconstructed[p * 4]) * alpha)
+            out[p * 4 + 1] = UInt8(CGFloat(reconstructed[p * 4 + 1]) * alpha)
+            out[p * 4 + 2] = UInt8(CGFloat(reconstructed[p * 4 + 2]) * alpha)
+            out[p * 4 + 3] = UInt8(255 * alpha)
+        }
+        guard let outCtx = CGContext(
+            data: &out, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: srgb,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ), let image = outCtx.makeImage() else { return nil }
+
+        // The intersection may have clipped the padding at image edges; map
+        // the rect actually sampled back to canvas coordinates.
+        let actualRect = CGRect(
+            x: pixelRect.minX / sx,
+            y: imageSize.height - pixelRect.maxY / sy,
+            width: pixelRect.width / sx,
+            height: pixelRect.height / sy
+        )
+        return (actualRect, image)
+    }
+
+    private static func dilate(_ mask: [Bool], width: Int, height: Int) -> [Bool] {
+        var out = mask
+        for row in 0..<height {
+            for x in 0..<width {
+                let i = row * width + x
+                guard !mask[i] else { continue }
+                if (x > 0 && mask[i - 1]) || (x < width - 1 && mask[i + 1])
+                    || (row > 0 && mask[i - width]) || (row < height - 1 && mask[i + width])
+                    || (x > 0 && row > 0 && mask[i - width - 1])
+                    || (x < width - 1 && row > 0 && mask[i - width + 1])
+                    || (x > 0 && row < height - 1 && mask[i + width - 1])
+                    || (x < width - 1 && row < height - 1 && mask[i + width + 1]) {
+                    out[i] = true
+                }
+            }
+        }
+        return out
+    }
+
+    private static func erode(_ mask: [Bool], width: Int, height: Int) -> [Bool] {
+        var out = mask
+        for row in 0..<height {
+            for x in 0..<width {
+                let i = row * width + x
+                guard mask[i] else { continue }
+                if x == 0 || x == width - 1 || row == 0 || row == height - 1
+                    || !mask[i - 1] || !mask[i + 1] || !mask[i - width] || !mask[i + width] {
+                    out[i] = false
+                }
+            }
+        }
+        return out
+    }
+
+    /// Fills `unknown` pixels from the nearest known pixel along each row and
+    /// column direction, 1/d^2 weighted.
+    private static func inpaint(
+        _ buffer: inout [UInt8], unknown: [Bool], width: Int, height: Int,
+        fallback: (CGFloat, CGFloat, CGFloat)
+    ) {
+        let source = buffer
+        // nearest[i] = (index of known pixel, distance) per direction.
+        var left = [Int32](repeating: -1, count: width * height)
+        var right = [Int32](repeating: -1, count: width * height)
+        var up = [Int32](repeating: -1, count: width * height)
+        var down = [Int32](repeating: -1, count: width * height)
+        for row in 0..<height {
+            var lastKnown: Int32 = -1
+            for x in 0..<width {
+                let i = row * width + x
+                if !unknown[i] { lastKnown = Int32(i) }
+                left[i] = lastKnown
+            }
+            lastKnown = -1
+            for x in stride(from: width - 1, through: 0, by: -1) {
+                let i = row * width + x
+                if !unknown[i] { lastKnown = Int32(i) }
+                right[i] = lastKnown
+            }
+        }
+        for x in 0..<width {
+            var lastKnown: Int32 = -1
+            for row in 0..<height {
+                let i = row * width + x
+                if !unknown[i] { lastKnown = Int32(i) }
+                up[i] = lastKnown
+            }
+            lastKnown = -1
+            for row in stride(from: height - 1, through: 0, by: -1) {
+                let i = row * width + x
+                if !unknown[i] { lastKnown = Int32(i) }
+                down[i] = lastKnown
+            }
+        }
+
+        for row in 0..<height {
+            for x in 0..<width {
+                let i = row * width + x
+                guard unknown[i] else { continue }
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, weightSum: CGFloat = 0
+                func accumulate(_ known: Int32, distance: Int) {
+                    guard known >= 0, distance > 0 else { return }
+                    let weight = 1 / CGFloat(distance * distance)
+                    let k = Int(known) * 4
+                    r += CGFloat(source[k]) * weight
+                    g += CGFloat(source[k + 1]) * weight
+                    b += CGFloat(source[k + 2]) * weight
+                    weightSum += weight
+                }
+                accumulate(left[i], distance: left[i] >= 0 ? i - Int(left[i]) : 0)
+                accumulate(right[i], distance: right[i] >= 0 ? Int(right[i]) - i : 0)
+                accumulate(up[i], distance: up[i] >= 0 ? (i - Int(up[i])) / width : 0)
+                accumulate(down[i], distance: down[i] >= 0 ? (Int(down[i]) - i) / width : 0)
+                if weightSum > 0 {
+                    buffer[i * 4] = UInt8(max(0, min(255, r / weightSum)))
+                    buffer[i * 4 + 1] = UInt8(max(0, min(255, g / weightSum)))
+                    buffer[i * 4 + 2] = UInt8(max(0, min(255, b / weightSum)))
+                } else {
+                    buffer[i * 4] = UInt8(fallback.0 * 255)
+                    buffer[i * 4 + 1] = UInt8(fallback.1 * 255)
+                    buffer[i * 4 + 2] = UInt8(fallback.2 * 255)
+                }
+            }
+        }
+    }
+
+    /// One 3x3 box-blur pass applied only to `selected` pixels; all nine
+    /// neighbors contribute, so surrounding known pixels anchor the blur.
+    private static func smooth(_ buffer: inout [UInt8], where selected: [Bool], width: Int, height: Int) {
+        let source = buffer
+        for row in 0..<height {
+            for x in 0..<width {
+                let i = row * width + x
+                guard selected[i] else { continue }
+                var r = 0, g = 0, b = 0, n = 0
+                for dy in -1...1 {
+                    let ny = row + dy
+                    guard ny >= 0, ny < height else { continue }
+                    for dx in -1...1 {
+                        let nx = x + dx
+                        guard nx >= 0, nx < width else { continue }
+                        let k = (ny * width + nx) * 4
+                        r += Int(source[k]); g += Int(source[k + 1]); b += Int(source[k + 2])
+                        n += 1
+                    }
+                }
+                buffer[i * 4] = UInt8(r / n)
+                buffer[i * 4 + 1] = UInt8(g / n)
+                buffer[i * 4 + 2] = UInt8(b / n)
+            }
+        }
     }
 
     // MARK: - Baseline

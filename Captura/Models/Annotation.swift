@@ -825,10 +825,10 @@ final class TranslationPatchAnnotation: Annotation {
     var linePitch: CGFloat
     /// Measured baseline of the top line (canvas y); nil = box-center.
     var firstBaselineY: CGFloat?
-    /// Original line boxes (top first) filled with their sampled backgrounds
-    /// (a top-to-bottom gradient per strip): erasing exactly these keeps
-    /// gradients and banners intact.
-    private(set) var eraseStrips: [(rect: CGRect, top: NSColor, bottom: NSColor)]
+    /// Original line boxes (top first). Preferred erase: the reconstructed
+    /// background patch (transparent off-ink, so untouched pixels survive
+    /// byte-identical); fallback: the sampled gradient fill.
+    private(set) var eraseStrips: [EraseStrip]
 
     private var paragraphRect: CGRect
 
@@ -842,12 +842,18 @@ final class TranslationPatchAnnotation: Annotation {
             let sx = newValue.width / old.width
             let sy = newValue.height / old.height
             eraseStrips = eraseStrips.map { strip in
-                (CGRect(
-                    x: newValue.minX + (strip.rect.minX - old.minX) * sx,
-                    y: newValue.minY + (strip.rect.minY - old.minY) * sy,
-                    width: strip.rect.width * sx,
-                    height: strip.rect.height * sy
-                ), strip.top, strip.bottom)
+                var moved = strip
+                func scale(_ r: CGRect) -> CGRect {
+                    CGRect(
+                        x: newValue.minX + (r.minX - old.minX) * sx,
+                        y: newValue.minY + (r.minY - old.minY) * sy,
+                        width: r.width * sx,
+                        height: r.height * sy
+                    )
+                }
+                moved.rect = scale(strip.rect)
+                moved.patchRect = scale(strip.patchRect)
+                return moved
             }
             linePitch *= sy
             pointSize *= sy
@@ -961,6 +967,15 @@ final class TranslationPatchAnnotation: Annotation {
 
     func draw(in ctx: CGContext, imageSize: CGSize) {
         for strip in eraseStrips {
+            // Mask-keyed reconstruction: only the glyph ink is repainted,
+            // every other pixel of the neighborhood shows through untouched.
+            if let patch = strip.patch {
+                ctx.saveGState()
+                ctx.interpolationQuality = .high
+                ctx.draw(patch, in: strip.patchRect)
+                ctx.restoreGState()
+                continue
+            }
             let pad = strip.rect.insetBy(
                 dx: -max(2, strip.rect.height * 0.16),
                 dy: -max(2, strip.rect.height * 0.12)
