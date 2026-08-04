@@ -12,6 +12,7 @@
   <img src="https://img.shields.io/badge/macOS-26%2B-blue" alt="macOS 26+">
   <img src="https://img.shields.io/badge/Swift-5-orange" alt="Swift 5">
   <img src="https://img.shields.io/badge/UI-SwiftUI%20%2B%20AppKit-purple" alt="SwiftUI + AppKit">
+  <img src="https://img.shields.io/badge/license-GPL--3.0-green" alt="GPL-3.0">
 </p>
 
 <p align="center">
@@ -120,3 +121,11 @@ Dev hooks: launch with `--preview-editor`, `--preview-selection`, `--preview-scr
 - OCR via **Vision** (`VNRecognizeTextRequest`)
 - Editor canvas is AppKit (`NSScrollView` + custom centering clip view) hosted under SwiftUI chrome; state flows through a shared `ObservableObject`
 - Keyboard shortcuts are dispatched by a local `NSEvent` monitor, the app has no main menu
+
+## License
+
+Captura is free software licensed under the **GNU General Public License v3.0**, see [LICENSE](LICENSE).
+
+You may use, study, modify, and redistribute it. If you distribute a modified version, you must release your changes under the GPL too.
+
+Signing is per-developer: `scripts/release.sh` picks up whatever "Developer ID Application" certificate is in your keychain, and no provisioning profile is bundled here. Drop your own at `assets/CapturaDeveloperID.provisionprofile` if you need the `SensitiveContentAnalysis` entitlement; without it that entitlement is stripped and sensitive-capture blurring is disabled. The `DEVELOPMENT_TEAM` in `project.yml` is the upstream team ID, change it to yours before building with Xcode signing.

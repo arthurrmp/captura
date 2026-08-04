@@ -3,3 +3,8 @@ xcuserdata/
 *.xcuserstate
 DerivedData/
 build/
+
+# Signing artifacts are per-developer, never commit them.
+*.provisionprofile
+*.p12
+*.cer
