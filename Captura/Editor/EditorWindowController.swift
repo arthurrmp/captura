@@ -38,6 +38,12 @@ final class EditorWindowController: NSWindowController {
         return true
     }
 
+    static func isOpen(documentURL: URL) -> Bool { controllers.contains { $0.documentURL == documentURL } }
+
+    /// Closing stores the marks and hands on the finished picture; quitting
+    /// alone does neither.
+    static func closeAll() { controllers.forEach { $0.window?.close() } }
+
     /// `copiesOnOpen` is for new captures only: reopening an old one must not
     /// replace what is on the clipboard.
     init(image: NSImage, ocrService: OCRService, preferences: Preferences, documentURL: URL? = nil, copiesOnOpen: Bool = true) {

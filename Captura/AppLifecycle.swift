@@ -4,11 +4,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Captura lives in the menu bar: closing a window never means quitting.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
-    /// Quitting while recording saves the recording first.
+    /// Quitting loses nothing: open editors store their marks, a recording is
+    /// saved, and pictures that are being written get a moment.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard RecordingController.active != nil else { return .terminateNow }
+        EditorWindowController.closeAll()
+        guard RecordingController.active != nil || RunningWrites.count > 0 else { return .terminateNow }
         Task { @MainActor in
             await RecordingController.finishBeforeQuit()
+            await RunningWrites.finish()
             NSApp.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -17,6 +20,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated { Clipboard.settle() }
         AppState.debugLog("app terminating (clean exit)")
+    }
+}
+
+/// Files that are being written right now. Quitting waits for them.
+@MainActor
+enum RunningWrites {
+    static var count = 0
+
+    /// Not for ever: a network disk that is gone must not hold up a shutdown.
+    static func finish(within seconds: Double = 5) async {
+        let end = Date().addingTimeInterval(seconds)
+        while count > 0, Date() < end { try? await Task.sleep(for: .milliseconds(30)) }
     }
 }
 
@@ -37,7 +52,9 @@ enum AppPresence {
             cameFrom = front == .current ? nil : front
         }
         windows.insert(ObjectIdentifier(owner))
-        if !staysOutOfDock { NSApp.setActivationPolicy(.regular) }
+        // Somebody may be working while the tests run.
+        guard !staysOutOfDock else { return }
+        NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
     }
 

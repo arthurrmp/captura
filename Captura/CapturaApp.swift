@@ -141,11 +141,13 @@ final class AppState: ObservableObject {
         ReopenObserver.shared.install()
 
         historyService.exportOptions = preferences.fileOptions
+        historyService.keepsDays = preferences.recentsDays
         preferences.objectWillChange
             .receive(on: RunLoop.main)
             .sink { [weak self] in
                 guard let self else { return }
                 historyService.exportOptions = preferences.fileOptions
+                historyService.keepsDays = preferences.recentsDays
             }
             .store(in: &cancellables)
         if !isPreview {
@@ -390,7 +392,7 @@ final class AppState: ObservableObject {
     func handleCapture(_ capture: Capture) {
         let image = capture.image
         let item = historyService.record(capture)
-        let saving = preferences.autoSaveToFolder ? Task { await save(image, name: capture.name) } : nil
+        let saving = item.flatMap { item in preferences.autoSaveToFolder ? Task { await saveToFolder(item) } : nil }
         guard let item, !preferences.openEditorAfterCapture else {
             let controller = openEditor(with: image, documentURL: item.map(historyService.documentURL))
             if let item {
@@ -411,9 +413,11 @@ final class AppState: ObservableObject {
                     Clipboard.copy(image, options: preferences.clipboardOptions)
                     HUD.show(icon: "doc.on.doc.fill", "Picture copied")
                 },
-                save: { [weak self] in await self?.save(image, name: capture.name) },
+                save: { [weak self] in await self?.saveToFolder(item) },
                 prepare: { [weak self] in self?.historyService.prepareExport(item) },
-                file: { [weak self] in self?.historyService.exportURL(for: item) }
+                file: { [weak self] in self?.historyService.exportURL(for: item) },
+                keepOnTop: { [weak self] in self?.keepOnTop(item, from: $0) },
+                delete: { [weak self] in self?.historyService.delete(item) }
             )
         )
         guard let saving else { return }
@@ -424,7 +428,7 @@ final class AppState: ObservableObject {
     }
 
     /// Writes the picture to the person's folder. Says so when that fails.
-    private func save(_ image: NSImage, name: String) async -> URL? {
+    func save(_ image: NSImage, name: String) async -> URL? {
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
         let pointSize = image.size
         let options = preferences.fileOptions

@@ -42,6 +42,10 @@ struct Capture {
     var name: String { CaptureName.make(source, date: date) }
 }
 
+/// A window of Captura that is a normal thing on the screen, so it is in
+/// pictures and videos like any other window.
+protocol ShownInPictures: NSWindow {}
+
 @MainActor
 final class CaptureService {
     private var selectionOverlay: SelectionOverlayWindow?
@@ -246,14 +250,14 @@ final class CaptureService {
     /// Everything a person sees on `display`, except what must stay out:
     /// Captura's bars, cards and overlays, notifications in a video, and the
     /// files on the desktop when that is chosen. Captura's normal windows (the
-    /// editor, the player, the settings) are there like any other window: what
+    /// editor, the player, the settings, a picture kept on top) are there like any other window: what
     /// is in the frame is what you get.
     ///
     /// `content` has to be read with `shareableContent()`: Notification Center
     /// is not listed while it shows nothing.
     @MainActor
     static func filter(_ display: SCDisplay, in content: SCShareableContent, video: Bool, hidesDesktopFiles: Bool) -> SCContentFilter {
-        let documents = Set(NSApp.windows.filter { $0.isVisible && $0.styleMask.contains(.titled) }.map { CGWindowID($0.windowNumber) })
+        let documents = Set(NSApp.windows.filter { $0.isVisible && isShown($0) }.map { CGWindowID($0.windowNumber) })
         var left = ownApplications(in: content)
         // Shown when their app is left out, left out when it is not.
         var exceptions = content.windows.filter { documents.contains($0.windowID) }
@@ -268,6 +272,8 @@ final class CaptureService {
         if hidesDesktopFiles { exceptions += onDesktop.filter { $0.owningApplication?.bundleIdentifier == "com.apple.finder" } }
         return SCContentFilter(display: display, excludingApplications: left, exceptingWindows: exceptions)
     }
+
+    static func isShown(_ window: NSWindow) -> Bool { window.styleMask.contains(.titled) || window is ShownInPictures }
 
     nonisolated static func shareableContent() async throws -> SCShareableContent {
         try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)

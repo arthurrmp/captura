@@ -1,0 +1,292 @@
+import AppKit
+import SwiftUI
+
+/// A picture that stays above the other windows, to look at while working in
+/// another app. It never takes the keyboard. Unlike the card it is a normal
+/// thing on the screen, so it is in screenshots.
+@MainActor
+final class PinnedPicture: NSPanel, ShownInPictures {
+    private(set) static var all: [PinnedPicture] = []
+
+    private static let longest: CGFloat = 480
+    /// The cross still fits.
+    private static let shortest: CGFloat = 48
+    private static let rim = CaptureCardModel.rim
+
+    let id: String
+    private let model: PinnedPictureModel
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    static func isShowing(_ id: String) -> Bool { all.contains { $0.id == id } }
+
+    /// `card` is where the picture was until now, on the screen.
+    static func show(_ image: NSImage, id: String, from card: NSRect? = nil, copy: @escaping () -> Void, edit: @escaping () -> Void) {
+        // The same picture twice is one too many.
+        if let open = all.first(where: { $0.id == id }) { return open.orderFrontRegardless() }
+        let picture = PinnedPicture(image, id: id, copy: copy, edit: edit)
+        picture.appear(from: card)
+        all.append(picture)
+    }
+
+    /// The picture was edited.
+    static func refresh(_ id: String, _ image: NSImage) { all.first { $0.id == id }?.replace(image) }
+
+    /// The picture was deleted.
+    static func close(_ id: String) { all.first { $0.id == id }?.leave() }
+
+    private init(_ image: NSImage, id: String, copy: @escaping () -> Void, edit: @escaping () -> Void) {
+        self.id = id
+        model = PinnedPictureModel(image)
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        level = .floating
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .fullScreenDisallowsTiling, .ignoresCycle]
+        let menu = [("Copy", copy), ("Edit", edit), ("Close", { [weak self] in self?.leave() })]
+        let host = PinnedPictureHost(rootView: PinnedPictureView(model: model, menu: menu, edit: edit, close: { [weak self] in self?.leave() }))
+        host.sizingOptions = []
+        contentView = host
+        // A display was unplugged, and the picture was on it.
+        NotificationCenter.default.addObserver(self, selector: #selector(comeBack), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+    }
+
+    // MARK: - Place and size
+
+    private func appear(from card: NSRect?) {
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
+        let size = Self.size(for: model.image.size, longest: min(Self.longest, visible.width / 2, visible.height * 0.8))
+        var corner = card.map { NSPoint(x: $0.maxX, y: $0.minY) } ?? NSPoint(x: visible.maxX - CaptureCard.margin, y: visible.minY + CaptureCard.margin)
+        // Another one there: next to it, so that both can be seen.
+        while Self.all.contains(where: { abs($0.frame.maxX - corner.x) < 8 && abs($0.frame.minY - corner.y) < 8 }) {
+            corner.x -= 28
+            corner.y += 28
+        }
+        let place = NSRect(x: corner.x - size.width, y: corner.y, width: size.width, height: size.height)
+        // It grows out of the card.
+        setFrame(Design.reducesMotion ? place : card ?? place, display: true)
+        alphaValue = card == nil ? 0 : 1
+        orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.22
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            animator().alphaValue = 1
+            animator().setFrame(place, display: true)
+        }
+    }
+
+    /// The frame around a picture whose longer side is at most `longest`.
+    static func size(for picture: CGSize, longest: CGFloat) -> CGSize {
+        let width = max(picture.width, 1), height = max(picture.height, 1)
+        let factor = min(max(1, shortest / min(width, height)), longest / max(width, height))
+        return CGSize(width: max(width * factor, shortest).rounded() + 2 * rim, height: max(height * factor, shortest).rounded() + 2 * rim)
+    }
+
+    /// Pulls one corner; the opposite one stays, and so does the shape.
+    fileprivate func resize(from start: NSRect, by move: CGSize, corner: PinHandleView.Corner) {
+        // Whichever way the pointer went further.
+        let wide = move.width * corner.x, high = move.height * corner.y * start.width / start.height
+        let wanted = start.width + (abs(wide) > abs(high) ? wide : high) - 2 * Self.rim
+        let picture = model.image.size, room = (screen ?? NSScreen.main)?.visibleFrame.size ?? start.size
+        let least = Self.shortest / min(picture.width, picture.height), most = min(room.width / picture.width, room.height / picture.height)
+        let factor = max(min(wanted / picture.width, most), least)
+        let size = CGSize(width: (picture.width * factor).rounded() + 2 * Self.rim, height: (picture.height * factor).rounded() + 2 * Self.rim)
+        setFrame(NSRect(
+            x: corner.x > 0 ? start.minX : start.maxX - size.width, y: corner.y > 0 ? start.minY : start.maxY - size.height,
+            width: size.width, height: size.height
+        ), display: true)
+        invalidateShadow()
+    }
+
+    private func replace(_ image: NSImage) {
+        model.show(image)
+        let size = Self.size(for: image.size, longest: max(frame.width, frame.height) - 2 * Self.rim)
+        setFrame(NSRect(x: frame.minX, y: frame.maxY - size.height, width: size.width, height: size.height), display: true)
+        invalidateShadow()
+    }
+
+    @objc private func comeBack() {
+        guard !NSScreen.screens.contains(where: { $0.visibleFrame.insetBy(dx: 30, dy: 30).intersects(frame) }), let visible = NSScreen.main?.visibleFrame else { return }
+        setFrameOrigin(NSPoint(x: visible.maxX - CaptureCard.margin - frame.width, y: visible.minY + CaptureCard.margin))
+    }
+
+    private func leave() {
+        Self.all.removeAll { $0 === self }
+        HintPanel.shared.hide()
+        ignoresMouseEvents = true
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.15
+            animator().alphaValue = 0
+        }, completionHandler: { self.orderOut(nil) })
+    }
+}
+
+/// The app you work in stays in front, and the first click counts.
+private final class PinnedPictureHost: NSHostingView<PinnedPictureView> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+@MainActor
+private final class PinnedPictureModel: ObservableObject {
+    @Published private(set) var image: NSImage
+    @Published var isHovered = false
+
+    init(_ image: NSImage) { self.image = Self.light(image) }
+    func show(_ image: NSImage) { self.image = Self.light(image) }
+
+    /// A long page can have ten times the pixels of the screen.
+    private static func light(_ image: NSImage) -> NSImage {
+        guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil), max(source.width, source.height) > 5_000 else { return image }
+        let factor = 5_000 / CGFloat(max(source.width, source.height))
+        return NSImage(cgImage: ImageEncoder.scaled(source, width: Int(CGFloat(source.width) * factor), height: Int(CGFloat(source.height) * factor)), size: image.size)
+    }
+}
+
+private struct PinnedPictureView: View {
+    @ObservedObject var model: PinnedPictureModel
+    let menu: [(String, () -> Void)]
+    let edit: () -> Void
+    let close: () -> Void
+
+    var body: some View {
+        Image(nsImage: model.image)
+            .resizable()
+            .interpolation(.high)
+            .scaledToFill()
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            .background(Design.graphite.opacity(0.6))
+            .clipShape(.item)
+            .padding(CaptureCardModel.rim)
+            .overlay { PinHandle(menu: menu, open: edit, isHovered: $model.isHovered) }
+            .overlay(alignment: .topLeading) {
+                CardButton(icon: "xmark", label: "Close", size: 26, reach: 8, isOnPicture: true, action: close)
+                    .padding(CaptureCardModel.rim)
+                    .opacity(model.isHovered ? 1 : 0)
+                    .allowsHitTesting(model.isHovered)
+            }
+            .floatingPanel()
+            .animation(.easeOut(duration: 0.14), value: model.isHovered)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Picture on top")
+            .accessibilityActions { ForEach(menu, id: \.0) { Button($0.0, action: $0.1) } }
+    }
+}
+
+private struct PinHandle: NSViewRepresentable {
+    let menu: [(String, () -> Void)]
+    let open: () -> Void
+    @Binding var isHovered: Bool
+
+    func makeNSView(context: Context) -> PinHandleView { PinHandleView() }
+    func updateNSView(_ view: PinHandleView, context: Context) {
+        view.items = menu
+        view.open = open
+        view.onHover = { isHovered = $0 }
+    }
+}
+
+/// Moves the window from anywhere, resizes it at a corner, opens it with a
+/// double-click.
+final class PinHandleView: NSView {
+    /// 1 is right or top, -1 is left or bottom.
+    typealias Corner = (x: CGFloat, y: CGFloat)
+    private static let reach: CGFloat = 20
+
+    fileprivate var items: [(String, () -> Void)] = []
+    fileprivate var open: () -> Void = {}
+    fileprivate var onHover: (Bool) -> Void = { _ in }
+    private var start: (pointer: NSPoint, frame: NSRect, corner: Corner?)?
+
+    #if DEBUG
+    static var testPointer: NSPoint?
+    #endif
+    private var pointer: NSPoint {
+        #if DEBUG
+        if let testPointer = Self.testPointer { return testPointer }
+        #endif
+        return NSEvent.mouseLocation
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { onHover(true) }
+    override func mouseExited(with event: NSEvent) {
+        onHover(false)
+        NSCursor.arrow.set()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard let corner = corner(at: event.locationInWindow) else { return NSCursor.arrow.set() }
+        let position: NSCursor.FrameResizePosition = switch corner {
+        case (1, 1): .topRight
+        case (1, _): .bottomRight
+        case (_, 1): .topLeft
+        default: .bottomLeft
+        }
+        NSCursor.frameResize(position: position, directions: .all).set()
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func menu(for event: NSEvent) -> NSMenu? { QuickMenu(items) }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        start = (pointer, window.frame, corner(at: event.locationInWindow))
+        if event.clickCount == 2 { open() }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start, let window = window as? PinnedPicture else { return }
+        HintPanel.shared.hide()
+        let move = CGSize(width: pointer.x - start.pointer.x, height: pointer.y - start.pointer.y)
+        if let corner = start.corner {
+            window.resize(from: start.frame, by: move, corner: corner)
+        } else {
+            window.setFrameOrigin(NSPoint(x: start.frame.minX + move.width, y: start.frame.minY + move.height))
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) { start = nil }
+
+    private func corner(at point: NSPoint) -> Corner? {
+        guard let size = window?.frame.size else { return nil }
+        let x: CGFloat = point.x < Self.reach ? -1 : point.x > size.width - Self.reach ? 1 : 0
+        let y: CGFloat = point.y < Self.reach ? -1 : point.y > size.height - Self.reach ? 1 : 0
+        return x == 0 || y == 0 ? nil : (x, y)
+    }
+}
+
+/// A right-click menu made of names and what they do.
+final class QuickMenu: NSMenu, NSMenuDelegate {
+    private let actions: [() -> Void]
+    private let onOpen: (Bool) -> Void
+
+    init(_ items: [(String, () -> Void)], onOpen: @escaping (Bool) -> Void = { _ in }) {
+        actions = items.map(\.1)
+        self.onOpen = onOpen
+        super.init(title: "")
+        for (index, item) in items.enumerated() {
+            let entry = NSMenuItem(title: item.0, action: #selector(choose(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.tag = index
+            addItem(entry)
+        }
+        delegate = self
+    }
+
+    required init(coder: NSCoder) { fatalError() }
+
+    @objc private func choose(_ item: NSMenuItem) { actions[item.tag]() }
+    func menuWillOpen(_ menu: NSMenu) { onOpen(true) }
+    func menuDidClose(_ menu: NSMenu) { onOpen(false) }
+}

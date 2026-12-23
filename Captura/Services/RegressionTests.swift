@@ -30,6 +30,9 @@ enum RegressionTests {
         names()
         keys()
         await isolation(preferences)
+        await recents(preferences)
+        await lifetime(preferences)
+        await recordingsAway()
         print("regressions: \(failures) failed")
         return failures == 0
     }
@@ -94,9 +97,207 @@ enum RegressionTests {
         check("two in one second are two", twin?.url != item?.url)
     }
 
+    // MARK: - Recents
+
+    /// Its own Recents and its own Trash, with a password in the picture.
+    @MainActor
+    final class RecentsBox {
+        let folder = TestRun.folder.appendingPathComponent("recents-\(UUID().uuidString)", isDirectory: true)
+        let history: HistoryService
+        private(set) var trash: [URL] = []
+        var saves: URL { folder.appendingPathComponent("Desktop", isDirectory: true) }
+        var directory: URL { folder.appendingPathComponent("Captura/History", isDirectory: true) }
+
+        init(before: (URL) -> Void = { _ in }) {
+            let directory = folder.appendingPathComponent("Captura/History", isDirectory: true)
+            for made in [directory, folder.appendingPathComponent("Desktop"), folder.appendingPathComponent("Trash")] {
+                try? FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)
+            }
+            before(directory)
+            history = HistoryService(folder: folder)
+            history.moveToTrash = { [unowned self] url in
+                let place = CaptureName.unused(url.deletingPathExtension().lastPathComponent, url.pathExtension, in: folder.appendingPathComponent("Trash"))
+                guard (try? FileManager.default.moveItem(at: url, to: place)) != nil else { return false }
+                trash.append(place)
+                return true
+            }
+        }
+
+        static let secret = NSImage(cgImage: RegressionTests.canvas(400, 200) { context in
+            for x in stride(from: 0, to: 400, by: 8) {
+                context.setFillColor(CGColor(gray: x % 16 == 0 ? 0 : 1, alpha: 1))
+                context.fill(CGRect(x: x, y: 0, width: 8, height: 200))
+            }
+        }, size: NSSize(width: 400, height: 200))
+
+        /// A cover over all of it.
+        func cover(_ item: HistoryItem) {
+            let document = AnnotationStore.makeDocument(annotations: [BlurAnnotation(bounds: CGRect(x: 0, y: 0, width: 400, height: 200), blurRadius: 20)], background: .none, padding: 0)
+            try? JSONEncoder().encode(document).write(to: history.documentURL(for: item))
+        }
+
+        static func isReadable(_ image: NSImage?) -> Bool? {
+            guard let picture = image?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+            let data = RegressionTests.pixels(picture), row = picture.height / 2 * picture.width * 4
+            let values = stride(from: row + picture.width, to: row + picture.width * 3, by: 4).map { Int(data[$0]) }
+            return values.max()! - values.min()! > 150
+        }
+        static func isReadable(_ url: URL?) -> Bool? { isReadable(url.flatMap { NSImage(contentsOf: $0) }) }
+
+        func save(_ item: HistoryItem) async -> URL? {
+            await history.save(item, to: saves) { [saves] image, name in
+                let url = CaptureName.unused(name, "png", in: saves)
+                guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+                try? ImageEncoder.losslessPNG(for: source, pointSize: image.size)?.write(to: url)
+                return url
+            }
+        }
+        func names(_ url: URL) -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted() }
+        /// What is left of a picture, its marks and its shared copy.
+        var left: [String] { names(directory).filter { $0 != "Exports" } + names(directory.appendingPathComponent("Exports")) }
+    }
+
+    private static func recents(_ preferences: Preferences) async {
+        let box = RecentsBox(), history = box.history
+        func record() -> HistoryItem { history.record(Capture(image: RecentsBox.secret, source: "Bank"))! }
+
+        let first = record()
+        check("the secret can be read before", RecentsBox.isReadable(history.finished(first)) == true)
+        let saved = await box.save(first), again = await box.save(first)
+        check("one file, also when saved twice", saved != nil && again == saved && box.names(box.saves).count == 1)
+        box.cover(first)
+        check("what leaves Recents is covered", RecentsBox.isReadable(history.finished(first)) == false && RecentsBox.isReadable(history.exportURL(for: first)) == false)
+        history.updateThumbnail(forCaptureAt: first.url, from: history.finished(first)!)
+        await RunningWrites.finish()
+        check("the file in the folder gets the cover too", RecentsBox.isReadable(saved) == false && box.names(box.saves) == [saved!.lastPathComponent])
+
+        let second = record(), theirs = await box.save(second)!
+        try? Data("mine now".utf8).write(to: theirs)
+        box.cover(second)
+        history.updateThumbnail(forCaptureAt: second.url, from: history.finished(second)!)
+        await RunningWrites.finish()
+        check("a file somebody changed is left alone", (try? Data(contentsOf: theirs)) == Data("mine now".utf8))
+        let third = record(), moved = await box.save(third)!
+        try? FileManager.default.moveItem(at: moved, to: box.folder.appendingPathComponent("moved.png"))
+        box.cover(third)
+        history.updateThumbnail(forCaptureAt: third.url, from: history.finished(third)!)
+        await RunningWrites.finish()
+        check("a moved file does not come back", !FileManager.default.fileExists(atPath: moved.path))
+        let fourth = record(), late = await box.save(fourth)
+        box.cover(fourth)
+        await history.clean()
+        check("a cover reaches the folder after a crash", RecentsBox.isReadable(late) == false)
+
+        history.delete(first)
+        await RunningWrites.finish()
+        check("a deleted picture and its file are in the Trash, covered", box.trash.count == 2 && box.trash.allSatisfy { RecentsBox.isReadable($0) == false } && !FileManager.default.fileExists(atPath: saved!.path))
+        history.delete(second)
+        await RunningWrites.finish()
+        check("a changed file is not thrown away", FileManager.default.fileExists(atPath: theirs.path) && box.trash.count == 3)
+        history.delete(record())
+        await RunningWrites.finish()
+        check("deleted while it is still being written", box.trash.count == 4 && RecentsBox.isReadable(box.trash.last) == true)
+        history.clear()
+        await RunningWrites.finish()
+        check("Delete All keeps the files in the folder", box.trash.count == 6 && FileManager.default.fileExists(atPath: late!.path))
+        check("nothing is left behind", history.items.isEmpty && box.left.isEmpty, "\(box.left)")
+
+        // Quitting with an editor open.
+        let last = record(), file = await box.save(last)
+        let editor = EditorWindowController(image: RecentsBox.secret, ocrService: OCRService(), preferences: preferences, documentURL: history.documentURL(for: last), copiesOnOpen: false)
+        editor.onExportPreview = { history.updateThumbnail(forCaptureAt: last.url, from: $0) }
+        editor.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 0, y: 0, width: 400, height: 200), blurRadius: 20))
+        EditorWindowController.closeAll()
+        check("quitting knows about running writes", RunningWrites.count > 0)
+        await RunningWrites.finish()
+        check("quitting stores the marks of an open editor", FileManager.default.fileExists(atPath: history.documentURL(for: last).path) && RecentsBox.isReadable(file) == false && RunningWrites.count == 0)
+        RunningWrites.count += 1
+        let start = Date()
+        await RunningWrites.finish(within: 0.2)
+        RunningWrites.count -= 1
+        check("quitting does not wait for ever", Date().timeIntervalSince(start) < 1)
+    }
+
+    private static func lifetime(_ preferences: Preferences) async {
+        let day = 86_400.0
+        func write(_ name: String, age: Double, in folder: URL) {
+            let url = folder.appendingPathComponent(name)
+            try? ImageEncoder.losslessPNG(for: RecentsBox.secret.cgImage(forProposedRect: nil, context: nil, hints: nil)!, pointSize: RecentsBox.secret.size)?.write(to: url)
+            try? FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-age * day)], ofItemAtPath: url.path)
+        }
+        let box = RecentsBox { folder in
+            for (name, age) in [("Capture-2026-12-01-101010.png", 2.0), ("Capture-2026-11-01-101010.png", 40), ("Lake.png", 45), ("Open.png", 50), ("New.png", 0)] { write(name, age: age, in: folder) }
+            try? Data("{}".utf8).write(to: folder.appendingPathComponent("Gone.captura"))
+            try? FileManager.default.createDirectory(at: folder.appendingPathComponent("Exports"), withIntermediateDirectories: true)
+            try? Data("x".utf8).write(to: folder.appendingPathComponent("Exports/Gone.png"))
+        }
+        let history = box.history
+        for _ in 0..<50 where history.items.isEmpty { try? await Task.sleep(for: .milliseconds(20)) }
+        check("old names stay, the newest is first", history.items.count == 5 && history.items.first?.id == "New.png")
+        check("starting makes no small pictures", history.items.allSatisfy { $0.thumbnail == nil })
+        guard let lake = history.items.first(where: { $0.id == "Lake.png" }), let open = history.items.first(where: { $0.id == "Open.png" }) else { return check("Recents loads", false) }
+        box.cover(lake)
+        await history.loadThumbnail(of: lake)
+        check("the small picture has the cover", RecentsBox.isReadable(history.items.first { $0.id == lake.id }?.thumbnail) == false)
+        let used = await history.usedBytes()
+        check("the space used is counted", used > 1_000, "\(used)")
+
+        let editor = EditorWindowController(image: RecentsBox.secret, ocrService: OCRService(), preferences: preferences, documentURL: history.documentURL(for: open), copiesOnOpen: false)
+        await history.clean()
+        check("after a month, only what is new or open is left", Set(history.items.map(\.id)) == ["New.png", "Capture-2026-12-01-101010.png", "Open.png"], "\(history.items.map(\.id))")
+        check("careful work goes to the Trash, covered", box.trash.map(\.lastPathComponent) == ["Lake.png"] && RecentsBox.isReadable(box.trash.first) == false)
+        check("nothing without a picture is left", !box.left.contains { $0.contains("Gone") || $0.contains("Lake") }, "\(box.left)")
+        editor.window?.close()
+        try? await Task.sleep(for: .milliseconds(100))
+        history.keepsDays = 1
+        await history.clean()
+        check("a day is a day", history.items.map(\.id) == ["New.png"])
+        for _ in 0..<3 { history.record(Capture(image: RecentsBox.secret, source: "Bank")) }
+        await RunningWrites.finish()
+        history.mostPictures = 2
+        await history.clean()
+        check("never more than the limit", history.items.count == 2 && !history.items.contains { $0.id == "New.png" })
+        history.mostBytes = 1
+        await history.clean()
+        check("never more than the space", history.items.isEmpty && box.left.isEmpty)
+
+        let calendar = Calendar.current, noon = calendar.date(bySettingHour: 12, minute: 5, second: 0, of: Date())!
+        func name(_ days: Int, _ duration: Double? = nil) -> String {
+            HistoryItem(id: "", url: box.folder, date: calendar.date(byAdding: .day, value: -days, to: noon)!, duration: duration).spokenName()
+        }
+        check("pictures have a name to hear", name(0).hasPrefix("Screenshot, today ") && name(1, 12).hasPrefix("Recording, 0:12, yesterday ") && !name(3).contains("day"), "\(name(0)); \(name(1, 12)); \(name(3))")
+    }
+
+    private static func recordingsAway() async {
+        let disk = TestRun.folder.appendingPathComponent("disk", isDirectory: true), video = disk.appendingPathComponent("Clip.mp4")
+        let stored = [["path": video.path, "date": Date().timeIntervalSinceReferenceDate, "duration": 12.0]] as [[String: Any]]
+        UserDefaults.captura.set(try? JSONSerialization.data(withJSONObject: stored), forKey: "recordings")
+        defer { UserDefaults.captura.removeObject(forKey: "recordings") }
+        func isStored() -> Bool { UserDefaults.captura.data(forKey: "recordings").map { String(decoding: $0, as: UTF8.self).contains("Clip.mp4") } ?? false }
+
+        let history = HistoryService(folder: disk.deletingLastPathComponent().appendingPathComponent("away"))
+        history.isConnected = { _ in false }
+        try? await Task.sleep(for: .milliseconds(300))
+        await history.checkRecordings()
+        check("a video on a disk that is away is hidden, not forgotten", history.items.isEmpty && isStored())
+        try? FileManager.default.createDirectory(at: disk, withIntermediateDirectories: true)
+        try? Data("video".utf8).write(to: video)
+        history.isConnected = { _ in true }
+        await history.checkRecordings()
+        check("it comes back with the disk", history.items.map(\.duration) == [12])
+        try? FileManager.default.removeItem(at: video)
+        history.isConnected = { _ in false }
+        await history.refreshRecording(video)
+        check("opening it when the disk just left does not forget it", history.items.isEmpty && isStored())
+        history.isConnected = { _ in true }
+        await history.checkRecordings()
+        check("a deleted video is forgotten", history.items.isEmpty && !isStored())
+        check("disks are recognized", !HistoryService.isDiskConnected("/Volumes/captura-not-mounted/a.mp4") && HistoryService.isDiskConnected("/Users/a/b.mp4"))
+    }
+
     // MARK: - Pictures
 
-    private static func canvas(_ width: Int, _ height: Int, alpha: Bool = false, draw: (CGContext) -> Void) -> CGImage {
+    fileprivate static func canvas(_ width: Int, _ height: Int, alpha: Bool = false, draw: (CGContext) -> Void) -> CGImage {
         let context = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: ImageEncoder.sRGB,
             bitmapInfo: (alpha ? CGImageAlphaInfo.premultipliedLast : .noneSkipLast).rawValue
@@ -121,7 +322,7 @@ enum RegressionTests {
         }
     }
 
-    private static func pixels(_ image: CGImage) -> [UInt8] {
+    fileprivate static func pixels(_ image: CGImage) -> [UInt8] {
         var data = [UInt8](repeating: 0, count: image.width * image.height * 4)
         let context = CGContext(
             data: &data, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,

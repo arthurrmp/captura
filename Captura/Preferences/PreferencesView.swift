@@ -215,6 +215,8 @@ private struct SwitchRow: View {
 // MARK: - General
 
 private struct GeneralPage: View {
+    @EnvironmentObject private var appState: AppState
+    @State private var usedBytes = 0
     @ObservedObject var preferences: Preferences
     @ObservedObject private var updates = Updates.shared
 
@@ -248,6 +250,10 @@ private struct GeneralPage: View {
                 SettingsRow(title: "Save to", detail: folder) {
                     Button("Change\u{2026}", action: chooseFolder).buttonStyle(.quiet)
                 }
+                SettingsRow(title: "Keep recents for", detail: used) {
+                    InkMenu(label: "Keep recents for", options: [(1, "A day"), (7, "A week"), (30, "A month")], selection: $preferences.recentsDays)
+                }
+                .task { usedBytes = await appState.historyService.usedBytes() }
             }
             SettingsGroup(title: "Translation") {
                 SettingsRow(title: "Translate pictures to") {
@@ -261,6 +267,10 @@ private struct GeneralPage: View {
 
     private var lastCheck: String? {
         updates.lastCheck.map { "Last looked \($0.formatted(.relative(presentation: .named)))." }
+    }
+
+    private var used: String? {
+        usedBytes > 0 ? "Using \(ByteCountFormatter.string(fromByteCount: Int64(usedBytes), countStyle: .file)) on this Mac." : nil
     }
 
     private var folder: String {

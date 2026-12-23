@@ -18,25 +18,33 @@ final class CaptureCard {
         var prepare: () -> Void
         /// The file to drag out.
         var file: () -> URL?
+        /// Gets the place of the card on the screen.
+        var keepOnTop: (NSRect) -> Void = { _ in }
+        var delete: () -> Void = {}
     }
 
     static let firstSeconds = 6.0
     /// After the pointer leaves.
     static let laterSeconds = 3.0
     /// From the edge of the screen.
-    private static let margin: CGFloat = 16
+    static let margin: CGFloat = 16
     /// Around the card, for the soft shadow of the glass.
     static let room: CGFloat = 40
 
     let model: CaptureCardModel
     private let actions: Actions
-    private let panel: NSPanel
+    private let panel: CardPanel
     private var life: Task<Void, Never>?
     private var secondsLeft = firstSeconds
-    private var isDragging = false
+    /// The person is busy with the card: it does not count down.
+    private var isBusy = false
+    /// Where the card rests, while two fingers push it.
+    private var home: NSPoint?
+    private var push = CGSize.zero
 
     #if DEBUG
     static var testPointer: NSPoint?
+    static var testVoiceOver = false
     var testPanel: NSPanel { panel }
     #endif
     private static var pointer: NSPoint {
@@ -44,6 +52,12 @@ final class CaptureCard {
         if let testPointer { return testPointer }
         #endif
         return NSEvent.mouseLocation
+    }
+    private static var hasVoiceOver: Bool {
+        #if DEBUG
+        if testVoiceOver { return true }
+        #endif
+        return NSWorkspace.shared.isVoiceOverEnabled
     }
 
     /// A newer screenshot replaces the one that is waiting.
@@ -62,7 +76,7 @@ final class CaptureCard {
     private init(_ image: NSImage, isCopied: Bool, isSaving: Bool, folder: String, actions: Actions) {
         self.actions = actions
         model = CaptureCardModel(image, isCopied: isCopied, isSaving: isSaving, folder: folder)
-        panel = NSPanel(
+        panel = CardPanel(
             contentRect: NSRect(origin: .zero, size: model.cardSize).insetBy(dx: -Self.room, dy: -Self.room), styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered, defer: false
         )
@@ -81,10 +95,15 @@ final class CaptureCard {
             close: { [weak self] in self?.close(animated: true) },
             file: { [weak self] in self?.dragFile() },
             onDrag: { [weak self] in self?.dragChanged($0) },
-            onEnter: { [weak self] in self?.tick(0) }
+            onEnter: { [weak self] in self?.tick(0) },
+            keepOnTop: { [weak self] in self?.keepOnTop() }
         ))
         host.sizingOptions = []
+        host.makeMenu = { [weak self] in
+            QuickMenu([("Keep on Top", { self?.keepOnTop() }), ("Delete", { self?.delete() })]) { self?.isBusy = $0 }
+        }
         panel.contentView = host
+        panel.onScroll = { [weak self] in self?.pushed($0) }
     }
 
     private func appear() {
@@ -116,11 +135,13 @@ final class CaptureCard {
         }
     }
 
-    private var slide: CGFloat { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 24 }
+    private var slide: CGFloat { Design.reducesMotion ? 0 : 24 }
 
     private func tick(_ seconds: Double) {
-        guard !isDragging else { return }
-        let isUnderPointer = panel.frame.insetBy(dx: Self.room, dy: Self.room).contains(Self.pointer)
+        guard !isBusy else { return }
+        // Nobody can hear and reach the card in six seconds: it waits, with
+        // its buttons.
+        let isUnderPointer = Self.hasVoiceOver || frame.contains(Self.pointer)
         if isUnderPointer, !model.isHovered { actions.prepare() }
         if model.isHovered != isUnderPointer { model.isHovered = isUnderPointer }
         if isUnderPointer {
@@ -131,14 +152,18 @@ final class CaptureCard {
         }
     }
 
-    private func close(animated: Bool) {
+    /// The glass, without the room for its shadow.
+    private var frame: NSRect { panel.frame.insetBy(dx: Self.room, dy: Self.room) }
+
+    /// `away` is where to, from here.
+    private func close(animated: Bool, away: CGSize? = nil) {
         guard Self.current === self else { return }
         Self.current = nil
         life?.cancel()
         HintPanel.shared.hide()
         guard animated else { return panel.orderOut(nil) }
         panel.ignoresMouseEvents = true
-        let panel = panel, end = panel.frame.offsetBy(dx: slide, dy: 0)
+        let panel = panel, end = panel.frame.offsetBy(dx: away?.width ?? slide, dy: away?.height ?? 0)
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.22
             context.timingFunction = CAMediaTimingFunction(name: .easeIn)
@@ -147,7 +172,62 @@ final class CaptureCard {
         }, completionHandler: { panel.orderOut(nil) })
     }
 
+    // MARK: - Two fingers
+
+    /// Sideways or down, the card follows the fingers and leaves; a small push
+    /// brings it back.
+    private func pushed(_ event: NSEvent) {
+        switch event.phase {
+        case .began:
+            home = panel.frame.origin
+            push = .zero
+            isBusy = true
+        case .changed:
+            guard let home else { return }
+            // The way the fingers go, whatever the scroll direction is.
+            let way: CGFloat = event.isDirectionInvertedFromDevice ? 1 : -1
+            push.width += event.scrollingDeltaX * way
+            push.height += event.scrollingDeltaY * way
+            guard !Design.reducesMotion else { return }
+            let offset = offset
+            panel.setFrameOrigin(NSPoint(x: home.x + offset.width, y: home.y + offset.height))
+        case .ended, .cancelled:
+            guard let home else { return }
+            self.home = nil
+            isBusy = false
+            let offset = offset, length = hypot(offset.width, offset.height)
+            if event.phase == .ended, length > 50 {
+                let far = Design.reducesMotion ? 0 : 320 / length
+                return close(animated: true, away: CGSize(width: offset.width * far, height: offset.height * far))
+            }
+            secondsLeft = max(secondsLeft, Self.laterSeconds)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.2
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                panel.animator().setFrameOrigin(home)
+            }
+        default: break
+        }
+    }
+
+    /// One way at a time, and never up.
+    private var offset: CGSize {
+        abs(push.width) >= abs(push.height) ? CGSize(width: push.width, height: 0) : CGSize(width: 0, height: min(-push.height, 0))
+    }
+
     // MARK: - Actions
+
+    private func keepOnTop() {
+        let place = frame
+        close(animated: false)
+        actions.keepOnTop(place)
+    }
+
+    private func delete() {
+        close(animated: true)
+        actions.delete()
+        HUD.show(icon: "trash", "Moved to the Trash")
+    }
 
     private func edit() {
         close(animated: false)
@@ -189,10 +269,10 @@ final class CaptureCard {
         HintPanel.shared.hide()
         switch phase {
         case .began:
-            isDragging = true
+            isBusy = true
             panel.alphaValue = 0
         case .ended(let wasTaken):
-            isDragging = false
+            isBusy = false
             guard !wasTaken else { return close(animated: false) }
             panel.alphaValue = 1
             secondsLeft = Self.laterSeconds
@@ -202,7 +282,18 @@ final class CaptureCard {
 
 /// The app you work in stays in front, and the first click counts.
 private final class CardHost: NSHostingView<CaptureCardView> {
+    var makeMenu: () -> NSMenu? = { nil }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func menu(for event: NSEvent) -> NSMenu? { makeMenu() }
+}
+
+/// Nothing in the card scrolls, so every push is for the card itself.
+private final class CardPanel: NSPanel {
+    var onScroll: (NSEvent) -> Void = { _ in }
+
+    override func sendEvent(_ event: NSEvent) {
+        event.type == .scrollWheel ? onScroll(event) : super.sendEvent(event)
+    }
 }
 
 @MainActor
@@ -270,6 +361,7 @@ private struct CaptureCardView: View {
     let file: () -> URL?
     let onDrag: (CardDragView.Phase) -> Void
     let onEnter: () -> Void
+    let keepOnTop: () -> Void
 
     var body: some View {
         ZStack {
@@ -301,6 +393,7 @@ private struct CaptureCardView: View {
             Button("Edit", action: edit)
             Button("Copy", action: copy)
             Button(saveName, action: save)
+            Button("Keep on top", action: keepOnTop)
             Button("Close", action: close)
         }
     }
@@ -326,6 +419,8 @@ private struct CaptureCardView: View {
             // Generous: just missing it would open the editor.
             CardButton(icon: "xmark", label: "Close", size: 26, reach: 8, action: close)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            CardButton(icon: "pin", label: "Keep on top", size: 26, reach: 8, action: keepOnTop)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         }
     }
 }
@@ -345,12 +440,14 @@ struct CardBadge: View {
     }
 }
 
-private struct CardButton: View {
+struct CardButton: View {
     let icon: String
     let label: String
     var size = Bar.control
     /// How far around the circle a click still counts.
     var reach: CGFloat = 0
+    /// Nothing dark under it: it brings its own.
+    var isOnPicture = false
     let action: () -> Void
     @Environment(\.isEnabled) private var isEnabled
 
@@ -361,7 +458,7 @@ private struct CardButton: View {
                     .font(.system(size: size > 30 ? 14 : 11, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: size, height: size)
-                    .background(Circle().fill(.white.opacity(hovered ? 0.24 : 0.16)))
+                    .background(Circle().fill(.white.opacity(hovered ? 0.24 : 0.16)).background(Circle().fill(Design.graphite.opacity(isOnPicture ? 0.8 : 0))))
                     .opacity(isEnabled ? 1 : 0.4)
                     .padding(reach)
                     .contentShape(Rectangle())
