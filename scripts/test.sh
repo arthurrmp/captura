@@ -12,7 +12,12 @@ fi
 APP="build/xc/Build/Products/Debug/Captura.app/Contents/MacOS/Captura"
 LOGS="$(mktemp -d)"
 
-run() { "$APP" "$@" > "$LOGS/$(echo "$*" | tr -d ' -')" 2>&1; echo "$? $*" >> "$LOGS/results"; }
+run() {
+  local log="$LOGS/$(echo "$*" | tr -cd 'a-zA-Z' | cut -c1-20)$RANDOM"
+  "$APP" "$@" > "$log" 2>&1; local code=$?
+  grep -qE '^FAIL' "$log" && code=1
+  echo "$code $(echo "$*" | sed "s#$LOGS/##g; s/ -saveDirectory.*//")" >> "$LOGS/results"
+}
 run --test-regressions &
 run --test-stitch &
 run --test-typography &
@@ -22,8 +27,13 @@ run --test-recording pause &
 run --test-recording sound &
 run --test-recording window &
 run --test-recording crash &
+run --preview-gallery "$LOGS/card-use" --only card-use &
+mkdir -p "$LOGS/captura-card-test"
+# These settings are for this run only, nothing is stored.
+run --preview-gallery "$LOGS/card-real" --only card-real -saveDirectory "file://$LOGS/captura-card-test/" \
+  -copyToClipboardAfterCapture '<false/>' -autoSaveToFolder '<true/>' -openEditorAfterCapture '<false/>' &
 wait
 
-grep -hE '^(PASS|FAIL)|Fatal error' "$LOGS"/test* | sort | uniq -c | sort -k2 | sed 's/^ *[0-9]* //'
+grep -hE '^(PASS|FAIL)|Fatal error' "$LOGS"/test* "$LOGS"/preview* | sort | uniq -c | sort -k2 | sed 's/^ *[0-9]* //'
 echo
 sort -r "$LOGS/results" | awk '{ code = $1; $1 = ""; print (code == 0 ? "ok    " : "FAILED (exit " code ")") $0; bad += code != 0 } END { exit bad > 0 }'

@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 /// The panel under the menu bar icon.
 struct MenuBarView: View {
+    @ObservedObject private var updates = Updates.shared
     @EnvironmentObject var appState: AppState
     @Environment(\.dismiss) private var dismiss
 
@@ -19,14 +20,14 @@ struct MenuBarView: View {
                     label: "Delay before a screenshot", options: [(0, "Off"), (3, "3s"), (10, "10s")],
                     selection: $appState.captureDelay, height: 20, isQuiet: true
                 )
-                .help("Wait before taking a screenshot")
+                .hint("Wait before taking a screenshot")
             }
 
             VStack(spacing: 8) {
                 HStack(spacing: 8) {
-                    tile("Area", "rectangle.dashed", \.areaHotkey, appState.startAreaCapture)
-                    tile("Window", "macwindow", \.windowHotkey, appState.startWindowCapture)
-                    tile("Screen", "desktopcomputer", \.fullscreenHotkey, appState.startFullscreenCapture)
+                    tile("Area", "rectangle.dashed", \.areaHotkey, appState.startPhoto)
+                    tile("Window", "macwindow", \.windowHotkey, appState.startPhoto)
+                    tile("Screen", "display", \.fullscreenHotkey, appState.startFullscreenCapture)
                     tile("Scroll", "arrow.up.and.down.text.horizontal", \.scrollCaptureHotkey, appState.startScrollCapture)
                 }
                 record
@@ -46,6 +47,13 @@ struct MenuBarView: View {
                 }
             }
 
+            if let version = updates.waiting {
+                MenuRow(title: "Update to \(version)", shortcut: "", icon: "arrow.down.circle") {
+                    dismiss()
+                    updates.check()
+                }
+            }
+
             HStack {
                 Button {
                     dismiss()
@@ -55,7 +63,7 @@ struct MenuBarView: View {
                 }
                 Spacer()
                 Button("Quit") { NSApplication.shared.terminate(nil) }
-                    .help("Quit Captura")
+                    .hint("Quit Captura")
             }
             .buttonStyle(.ink(.plain, height: 28))
         }
@@ -143,7 +151,7 @@ private struct RecentCapturesSection: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 8) {
                         ForEach(history.items) { item in
-                            RecentThumbnail(item: item, censor: appState.preferences.censorSensitiveCaptures) {
+                            RecentThumbnail(item: item) {
                                 dismiss()
                                 DispatchQueue.main.async {
                                     appState.openFromHistory(item)
@@ -168,15 +176,11 @@ private struct RecentCapturesSection: View {
 
 private struct RecentThumbnail: View {
     let item: HistoryItem
-    /// Blur is applied only when the censor setting is on.
-    let censor: Bool
     let onOpen: () -> Void
     let onDelete: () -> Void
     let export: () -> URL?
 
     @State private var isHovered = false
-
-    private var isBlurred: Bool { item.isSensitive && censor }
 
     var body: some View {
         Button(action: onOpen) {
@@ -184,17 +188,7 @@ private struct RecentThumbnail: View {
                 .resizable()
                 .scaledToFill()
                 .frame(width: 104, height: 66)
-                .blur(radius: isBlurred ? 10 : 0)
-                .compositingGroup()
                 .clipShape(.item)
-                .overlay {
-                    if isBlurred {
-                        Image(systemName: "eye.slash.fill")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(.white)
-                            .shadow(radius: 3)
-                    }
-                }
                 .overlay(alignment: .bottomLeading) {
                     if let duration = item.duration {
                         Label(RecordingModel.clock(duration.rounded()), systemImage: "play.fill")
@@ -211,8 +205,6 @@ private struct RecentThumbnail: View {
                     RoundedRectangle.item
                         .strokeBorder(isHovered ? Design.ink : Design.ink.opacity(0.14), lineWidth: isHovered ? 2 : 1)
                 )
-                // The blur effect distorts the implicit hover/hit region;
-                // pin it to the visible rounded rect.
                 .contentShape(.item)
         }
         .buttonStyle(.plain)
@@ -226,7 +218,7 @@ private struct RecentThumbnail: View {
             Divider()
             Button(item.isRecording ? "Move to Trash" : "Delete", role: .destructive, action: onDelete)
         }
-        .help(item.isRecording ? "Click to play, drag out to share" : "Click to edit, drag out to share")
+        .hint(item.isRecording ? "Click to play, drag out to share" : "Click to edit, drag out to share")
         .accessibilityLabel(item.isRecording ? "Recording" : "Capture")
     }
 }

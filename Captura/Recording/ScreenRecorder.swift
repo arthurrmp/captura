@@ -1,8 +1,8 @@
 import AVFoundation
 import ScreenCaptureKit
 
-/// What a recording shows.
-enum RecordingTarget {
+/// Where a photo or a video comes from.
+enum CaptureTarget {
     case region(SelectedRegion)
     case window(CGWindowID)
     case screen(CGDirectDisplayID)
@@ -127,7 +127,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
 
     // MARK: - Control
 
-    func start(_ target: RecordingTarget) async throws {
+    func start(_ target: CaptureTarget) async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let config = SCStreamConfiguration()
         let filter: SCContentFilter

@@ -321,34 +321,34 @@ private struct RecordingRoot: View {
                 Label(model.isBusy ? "Trimming\u{2026}" : "Trim", systemImage: "scissors").labelStyle(.titleAndIcon)
             }
             .disabled(isLocked)
-            .help("Cut the start and the end (\u{2318}T)")
+            .hint("Cut the start and the end", "\u{2318}T")
             Button(action: gif) {
                 Label(model.gifProgress.map { "GIF \(Int($0 * 100))%" } ?? "Make GIF", systemImage: "photo.stack")
                     .labelStyle(.titleAndIcon)
                     .monospacedDigit()
             }
             .disabled(isLocked || model.gifProgress != nil || model.isTooLongForGIF)
-            .help(model.isTooLongForGIF ? "GIFs can be up to 1 minute. Trim first." : "Save a GIF next to the video and copy it")
+            .hint(model.isTooLongForGIF ? "GIFs can be up to 1 minute. Trim first." : "Save a GIF next to the video and copy it")
         }
         ToolbarSpacer(.fixed, placement: .primaryAction)
         ToolbarItemGroup(placement: .primaryAction) {
             Button(action: delete) { Label("Move to the Trash", systemImage: "trash") }
                 .disabled(isLocked)
-                .help("Move to the Trash (\u{2318}\u{232B})")
+                .hint("Move to the Trash", "\u{2318}\u{232B}")
             Button(action: reveal) { Label("Show in Finder", systemImage: "folder") }
                 .disabled(isLocked)
-                .help("Show in Finder")
+                .hint("Show in Finder")
             Button(action: save) { Label("Save a copy\u{2026}", systemImage: "square.and.arrow.down") }
                 .disabled(isLocked)
-                .help("Save a copy somewhere else (\u{2318}S)")
+                .hint("Save a copy somewhere else", "\u{2318}S")
             Button { share(shareAnchor) } label: { Label("Share", systemImage: "square.and.arrow.up") }
                 .disabled(isLocked)
-                .help("Share")
+                .hint("Share")
                 .background(AnchorProvider(view: $shareAnchor))
         }
         ToolbarSpacer(.fixed, placement: .primaryAction)
         ToolbarItem(placement: .primaryAction) {
-            CopyButton(help: "Copy the video file (\u{2318}C)", action: copy).disabled(isLocked)
+            CopyButton(hint: "Copy the video file", action: copy).disabled(isLocked)
         }
     }
 

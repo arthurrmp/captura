@@ -1,7 +1,6 @@
 import SwiftUI
 import Combine
 import ScreenCaptureKit
-import SensitiveContentAnalysis
 
 @main
 struct CapturaApp: App {
@@ -78,9 +77,11 @@ final class AppState: ObservableObject {
             $0.hasPrefix("--preview") || $0.hasPrefix("--test-") || $0.hasPrefix("--dump-") || $0 == "--capture-menubar"
         }
 
-        hotkeyService.onAreaCapture = { [weak self] in self?.hotkeyCapture(.area) }
-        hotkeyService.onWindowCapture = { [weak self] in self?.hotkeyCapture(.window) }
-        hotkeyService.onFullscreenCapture = { [weak self] in self?.hotkeyCapture(.screen) }
+        AppPresence.staysOutOfDock = isPreview
+
+        hotkeyService.onAreaCapture = { [weak self] in self?.photoHotkey(\.areaHotkey) }
+        hotkeyService.onWindowCapture = { [weak self] in self?.photoHotkey(\.windowHotkey) }
+        hotkeyService.onFullscreenCapture = { [weak self] in self?.fullscreenHotkey() }
         hotkeyService.onColorPicker = { [weak self] in self?.startColorPicker() }
         hotkeyService.onOCRCapture = { [weak self] in self?.hotkeyCapture(.text) }
         hotkeyService.onRepeatLast = { [weak self] in self?.repeatLastCapture() }
@@ -120,11 +121,6 @@ final class AppState: ObservableObject {
             .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &cancellables)
 
-        historyService.censorEnabled = preferences.censorSensitiveCaptures
-        preferences.$censorSensitiveCaptures
-            .sink { [weak self] enabled in self?.historyService.censorEnabled = enabled }
-            .store(in: &cancellables)
-
         ReopenObserver.shared.onReopen = { [weak self] in
             guard let self else { return }
             if !preferences.showMenuBarIcon {
@@ -142,7 +138,10 @@ final class AppState: ObservableObject {
                 historyService.exportOptions = preferences.fileOptions
             }
             .store(in: &cancellables)
-        if !isPreview { recoverRecordings() }
+        if !isPreview {
+            recoverRecordings()
+            Updates.shared.start()
+        }
 
         // The app has no visible menu bar (LSUIElement), but an installed main
         // menu still routes key equivalents, without it, ⌘C/⌘V/⌘A wouldn't
@@ -322,6 +321,8 @@ final class AppState: ObservableObject {
     /// onboarding window owns the rest of the flow (including relaunch).
     private func requireScreenAccess(_ action: @escaping () -> Void) {
         if ScreenPermissions.hasAccess {
+            // The last screenshot is in Recents; its card must not be in the way.
+            CaptureCard.close()
             action()
             return
         }
@@ -340,6 +341,8 @@ final class AppState: ObservableObject {
     /// A capture UI is already on screen (selection, picker, scroll session,
     /// or timer countdown). Starting another would orphan the first overlay
     /// stack with no dismissal path, so every entry point checks this first.
+    private var photoShortcut: KeyPath<Preferences, HotkeyCombo?> = \.areaHotkey
+
     private var captureUIBusy: Bool {
         captureService.isSelectionActive
             || ColorPickerOverlay.isActive
@@ -361,22 +364,46 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// Every successful capture lands here: history, optional auto-save, editor.
+    /// Every successful capture lands here: history, optional auto-save, then
+    /// the card in the corner, or the editor for who prefers that.
     func handleCapture(_ image: NSImage) {
         let item = historyService.record(image)
-        if preferences.autoSaveToFolder {
-            autoSave(image)
-        }
-        let controller = openEditor(with: image, documentURL: item.map(historyService.documentURL))
-        if let item {
-            controller.onExportPreview = { [weak self] rendered in
-                self?.historyService.updateThumbnail(forCaptureAt: item.url, from: rendered)
+        let saving = preferences.autoSaveToFolder ? Task { await save(image) } : nil
+        guard let item, !preferences.openEditorAfterCapture else {
+            let controller = openEditor(with: image, documentURL: item.map(historyService.documentURL))
+            if let item {
+                controller.onExportPreview = { [weak self] rendered in
+                    self?.historyService.updateThumbnail(forCaptureAt: item.url, from: rendered)
+                }
             }
+            return
+        }
+        let isCopied = preferences.copyToClipboardAfterCapture
+        if isCopied { Clipboard.copy(image, options: preferences.clipboardOptions) }
+        let card = CaptureCard.show(
+            image, isCopied: isCopied, isSaving: saving != nil, folder: preferences.saveDirectory.lastPathComponent,
+            actions: .init(
+                edit: { [weak self] in self?.openFromHistory(item) },
+                copy: { [weak self] in
+                    guard let self else { return }
+                    Clipboard.copy(image, options: preferences.clipboardOptions)
+                    HUD.show(icon: "doc.on.doc.fill", "Picture copied")
+                },
+                save: { [weak self] in await self?.save(image) },
+                prepare: { [weak self] in self?.historyService.prepareExport(item) },
+                file: { [weak self] in self?.historyService.exportURL(for: item) }
+            )
+        )
+        guard let saving else { return }
+        Task {
+            card.model.saved = await saving.value
+            card.model.isSaving = false
         }
     }
 
-    private func autoSave(_ image: NSImage) {
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+    /// Writes the picture to the person's folder. Says so when that fails.
+    private func save(_ image: NSImage) async -> URL? {
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
         let pointSize = image.size
         let options = preferences.fileOptions
         let format = options.format
@@ -394,40 +421,47 @@ final class AppState: ObservableObject {
         }
 
         // Encoding a full-resolution capture is slow, keep it off the main thread.
-        Task.detached(priority: .utility) {
-            let data = ImageEncoder.data(for: cgImage, pointSize: pointSize, options: options)
-            do {
-                guard let data else { throw CocoaError(.fileWriteUnknown) }
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                try data.write(to: url, options: .withoutOverwriting)
-            } catch {
-                await MainActor.run {
-                    HUD.show(icon: "exclamationmark.triangle", "Couldn't auto-save to \(directory.lastPathComponent)")
-                }
-            }
-        }
+        let isSaved = await Task.detached(priority: .utility) { () -> Bool in
+            guard let data = ImageEncoder.data(for: cgImage, pointSize: pointSize, options: options) else { return false }
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            return (try? data.write(to: url, options: .withoutOverwriting)) != nil
+        }.value
+        if !isSaved { HUD.show(icon: "exclamationmark.triangle", "Could not save to \(directory.lastPathComponent)", duration: 3) }
+        return isSaved ? url : nil
     }
 
     /// Global capture hotkeys: normally start a flow, but while a selection
-    /// overlay is up they switch the live mode (pressing the window-capture
-    /// hotkey with the area overlay open means "window mode now", not
-    /// "ignore me"). Re-triggering the mode already on screen is a no-op.
+    /// overlay is up they switch the live mode. The same shortcut again takes
+    /// the whole screen, for a photo and a video.
     private func hotkeyCapture(_ mode: CaptureMode) {
-        let switching = captureService.isSelectionActive
-        if switching {
-            guard CaptureModePicker.selectedMode != mode else { return }
+        if captureService.isSelectionActive {
+            guard CaptureModePicker.selectedMode != mode else { return captureService.pickWholeScreen() }
             captureService.dismissSelectionUI()
         }
+        start(mode)
+    }
+
+    /// Two shortcuts take a photo. The message shows the one that was used.
+    private func photoHotkey(_ path: KeyPath<Preferences, HotkeyCombo?>) {
+        if !captureService.isSelectionActive || CaptureModePicker.selectedMode != .photo { photoShortcut = path }
+        hotkeyCapture(.photo)
+    }
+
+    /// Always the whole screen at once, also when a selection is up.
+    private func fullscreenHotkey() {
+        if captureService.isSelectionActive {
+            captureService.dismissSelectionUI()
+            CaptureModePicker.hide()
+        }
+        startFullscreenCapture()
+    }
+
+    private func start(_ mode: CaptureMode) {
         switch mode {
-        case .area: startAreaCapture()
-        case .window: startWindowCapture()
+        case .photo: startPhoto()
+        case .video: startRecording()
         case .scroll: startScrollCapture()
         case .text: startOCRCapture()
-        case .record: startRecording()
-        case .screen:
-            // Direct hotkey keeps the instant fullscreen shot; as a mode
-            // switch it arms click-to-capture like the bar's Screen segment.
-            switching ? startScreenPick() : startFullscreenCapture()
         }
     }
 
@@ -436,40 +470,15 @@ final class AppState: ObservableObject {
     /// resolving it) and starts the chosen flow, whose own `showModePicker`
     /// call slides the thumb over, the panel itself never flickers.
     private func showModePicker(current: CaptureMode) {
-        CaptureModePicker.show(selected: current, onSelect: { [weak self] mode in
+        CaptureModePicker.show(selected: current, canRecord: RecordingController.active == nil, onSelect: { [weak self] mode in
             guard let self, mode != current else { return }
             captureService.dismissSelectionUI()
-            switch mode {
-            case .area: startAreaCapture()
-            case .window: startWindowCapture()
-            case .scroll: startScrollCapture()
-            case .text: startOCRCapture()
-            case .record: startRecording()
-            case .screen: startScreenPick()
-            }
+            start(mode)
         }, onDrag: { [weak self] phase, point, modifiers in
-            guard let self else { return }
-            if phase == .began {
-                ensureAreaSelectionForBarDrag()
-                NSCursor.capture.set()
-            }
-            captureService.driveSelectionDrag(phase, at: point, modifiers: modifiers)
+            // Pressing the bar and dragging out draws an area right away.
+            if phase == .began { NSCursor.capture.set() }
+            self?.captureService.driveSelectionDrag(phase, at: point, modifiers: modifiers)
         })
-    }
-
-    /// Pressing a bar segment and dragging out draws an area selection right
-    /// away. If another mode's overlay is up, swap it for the crosshair one
-    /// first (skipping the busy guard: replacing the live selection is the
-    /// point here).
-    private func ensureAreaSelectionForBarDrag() {
-        guard !captureService.isAreaSelectionActive else { return }
-        captureService.dismissSelectionUI()
-        captureService.selectRegion { [weak self] region in
-            CaptureModePicker.hide()
-            guard let self, let region else { return }
-            captureSelectedRegion(region)
-        }
-        showModePicker(current: .area)
     }
 
     /// Shared tail of every area-style selection (crosshair mode, or a drag
@@ -490,86 +499,58 @@ final class AppState: ObservableObject {
         }
     }
 
-    func startAreaCapture() {
+    /// Select first, then run any timer, then capture. A nil target is a
+    /// cancel.
+    func startPhoto() {
+        let keys = preferences[keyPath: photoShortcut] ?? preferences.areaHotkey ?? preferences.windowHotkey
         guard !captureUIBusy else { return }
         requireScreenAccess { [weak self] in
             guard let self else { return }
-            // Select first, then run any timer, then capture, a nil region
-            // is a cancel.
-            captureService.selectRegion { [weak self] region in
+            captureService.selectTarget(afterFlash: true, repeatKeys: keys?.displayString) { [weak self] target in
                 CaptureModePicker.hide()
-                guard let self, let region else { return }
-                captureSelectedRegion(region)
+                guard let self, let target else { return }
+                switch target {
+                case .region(let region): captureSelectedRegion(region)
+                case .window(let id): captureSelectedWindow(id)
+                case .screen(let id): captureSelectedScreen(id)
+                }
             }
-            showModePicker(current: .area)
+            showModePicker(current: .photo)
         }
     }
 
-    func startWindowCapture() {
-        guard !captureUIBusy else { return }
-        requireScreenAccess { [weak self] in
+    private func captureSelectedWindow(_ id: CGWindowID) {
+        withDelay { [weak self] in
             guard let self else { return }
-            captureService.selectWindow { [weak self] windowID in
-                CaptureModePicker.hide()
-                guard let self, let windowID else { return }
-                withDelay { [weak self] in
-                    guard let self else { return }
-                    Task {
-                        if let image = await self.captureService.captureWindowImage(windowID: windowID, shadow: self.preferences.includeWindowShadow) {
-                            self.handleCapture(image)
-                        } else {
-                            self.captureFailed()
-                        }
-                    }
+            Task {
+                if let image = await self.captureService.captureWindowImage(windowID: id, shadow: self.preferences.includeWindowShadow) {
+                    self.handleCapture(image)
+                } else {
+                    self.captureFailed()
                 }
             }
-            showModePicker(current: .window)
         }
     }
 
-    /// "Screen" mode reached via the mode picker: arms a click-to-capture
-    /// overlay instead of firing instantly, so cycling modes with Tab can
-    /// pass through Screen without taking a shot. The fullscreen hotkey and
-    /// menu item keep their immediate capture.
-    func startScreenPick() {
-        guard !captureUIBusy else { return }
-        requireScreenAccess { [weak self] in
+    /// Nil: the screen under the pointer.
+    private func captureSelectedScreen(_ id: CGDirectDisplayID?) {
+        withDelay { [weak self] in
             guard let self else { return }
-            captureService.selectScreen { [weak self] screen in
-                CaptureModePicker.hide()
-                guard let self, let screen else { return }
-                withDelay { [weak self] in
-                    guard let self else { return }
-                    captureService.captureFullscreen(screen: screen) { [weak self] image in
-                        guard let self else { return }
-                        if let image {
-                            handleCapture(image)
-                        } else {
-                            captureFailed()
-                        }
-                    }
+            let screen = NSScreen.screens.first { $0.displayID == id }
+            captureService.captureFullscreen(screen: screen) { [weak self] image in
+                guard let self else { return }
+                if let image {
+                    handleCapture(image)
+                } else {
+                    captureFailed()
                 }
             }
-            showModePicker(current: .screen)
         }
     }
 
     func startFullscreenCapture() {
         guard !captureUIBusy else { return }
-        requireScreenAccess { [weak self] in
-            guard let self else { return }
-            withDelay { [weak self] in
-                guard let self else { return }
-                captureService.captureFullscreen { [weak self] image in
-                    guard let self else { return }
-                    if let image {
-                        handleCapture(image)
-                    } else {
-                        captureFailed()
-                    }
-                }
-            }
-        }
+        requireScreenAccess { [weak self] in self?.captureSelectedScreen(nil) }
     }
 
     /// Instantly re-captures the last selected area, no selection UI.
@@ -643,7 +624,7 @@ final class AppState: ObservableObject {
         guard !captureUIBusy, RecordingController.active == nil else { return }
         requireScreenAccess { [weak self] in
             guard let self else { return }
-            captureService.selectRecordingTarget { [weak self] target in
+            captureService.selectTarget(afterFlash: false, repeatKeys: preferences.recordHotkey?.displayString) { [weak self] target in
                 CaptureModePicker.hide()
                 guard let self, let target else { return }
                 RecordingController.begin(
@@ -655,7 +636,7 @@ final class AppState: ObservableObject {
                     await historyService.addRecording(url)
                 }
             }
-            showModePicker(current: .record)
+            showModePicker(current: .video)
         }
     }
 
@@ -664,7 +645,7 @@ final class AppState: ObservableObject {
     }
 
     private func recordHotkey() {
-        RecordingController.active == nil ? hotkeyCapture(.record) : RecordingController.shortcutPressed()
+        RecordingController.active == nil ? hotkeyCapture(.video) : RecordingController.shortcutPressed()
     }
 
     func openRecording(_ url: URL) {
@@ -771,24 +752,6 @@ final class AppState: ObservableObject {
                 exit(ok ? 0 : 1)
             }
         }
-        if arguments.contains("--test-sensitivity") {
-            Task {
-                let analyzer = SCSensitivityAnalyzer()
-                print("analysisPolicy: \(analyzer.analysisPolicy.rawValue) (0 = disabled)")
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent("captura-sca-probe.png")
-                if let tiff = Self.previewImage().tiffRepresentation,
-                   let data = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
-                    try? data.write(to: url)
-                    do {
-                        let result = try await analyzer.analyzeImage(at: url)
-                        print("analyzeImage OK, isSensitive=\(result.isSensitive)")
-                    } catch {
-                        print("analyzeImage FAILED: \(error)")
-                    }
-                }
-                exit(0)
-            }
-        }
         if arguments.contains("--preview-editor") {
             openEditor(with: Self.previewImage())
         }
@@ -884,8 +847,8 @@ final class AppState: ObservableObject {
             startFullscreenCapture()
         }
         if arguments.contains("--preview-selection") {
-            captureService.selectRegion { _ in CaptureModePicker.hide() }
-            showModePicker(current: .area)
+            captureService.selectTarget(afterFlash: true) { _ in CaptureModePicker.hide() }
+            showModePicker(current: .photo)
         }
         if arguments.contains("--preview-scroll") {
             let screen = NSScreen.main ?? NSScreen.screens[0]

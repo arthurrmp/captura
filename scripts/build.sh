@@ -49,6 +49,7 @@ sed -e "s/\$(EXECUTABLE_NAME)/Captura/g" \
     -e "s/\$(MARKETING_VERSION)/$VERSION/g" \
     -e "s/\$(CURRENT_PROJECT_VERSION)/$BUILD_NUM/g" \
     -e "s/\$(MACOSX_DEPLOYMENT_TARGET)/26.0/g" \
+    -e "s/\$(UPDATE_FEED)//g" \
     Captura/Info.plist > "$APP/Contents/Info.plist"
 
 # App icon: build .icns from the asset catalog PNGs.
@@ -68,31 +69,15 @@ cp "$SRC/icon_1024.png" "$ICONSET/icon_512x512@2x.png"
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" "$APP/Contents/Info.plist" 2>/dev/null || true
 
-# Sign with the SAME Apple Development identity as the Xcode build (reusing
-# its provisioning profile) so every build shares one TCC identity, mixed
-# identities create conflicting Screen Recording entries that never resolve.
-DEV_IDENTITY="Apple Development"
-PROFILE="build/xc/Build/Products/Release/Captura.app/Contents/embedded.provisionprofile"
-if security find-identity -v -p codesigning | grep -q "$DEV_IDENTITY" && [[ -f "$PROFILE" ]]; then
-  echo "Signing (Apple Development + provisioning profile)..."
-  cp "$PROFILE" "$APP/Contents/embedded.provisionprofile"
-  codesign --force --sign "$DEV_IDENTITY" --entitlements Captura/Captura.entitlements "$APP"
-else
-  # Fallback: self-signed. Restricted entitlements (SensitiveContentAnalysis)
-  # need a provisioning profile, without one AMFI kills the app at launch,
-  # so strip them here.
-  STRIPPED="$BUILD_DIR/entitlements-selfsigned.plist"
-  cp Captura/Captura.entitlements "$STRIPPED"
-  /usr/libexec/PlistBuddy -c "Delete :com.apple.developer.sensitivecontentanalysis.client" "$STRIPPED" 2>/dev/null || true
-  IDENTITY="Captura Dev Signing"
-  if security find-identity -v -p codesigning | grep -q "$IDENTITY"; then
-    echo "Signing ($IDENTITY)..."
-    codesign --force --sign "$IDENTITY" --entitlements "$STRIPPED" "$APP"
-  else
-    echo "Signing (ad-hoc)..."
-    codesign --force --sign - --entitlements "$STRIPPED" "$APP"
-  fi
-fi
+# Sign with the SAME Apple Development identity as the Xcode build so every
+# build shares one TCC identity, mixed identities create conflicting Screen
+# Recording entries that never resolve.
+IDENTITY="-"
+for NAME in "Captura Dev Signing" "Apple Development"; do
+  if security find-identity -v -p codesigning | grep -q "$NAME"; then IDENTITY="$NAME"; fi
+done
+echo "Signing ($IDENTITY)..."
+codesign --force --sign "$IDENTITY" --entitlements Captura/Captura.entitlements "$APP"
 
 echo "Built $APP"
 

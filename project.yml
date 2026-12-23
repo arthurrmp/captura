@@ -8,9 +8,15 @@ options:
 # scripts/release.sh parse these two values.
 settings:
   MARKETING_VERSION: "0.1.0"
-  CURRENT_PROJECT_VERSION: 7
+  CURRENT_PROJECT_VERSION: 15
   DEVELOPMENT_TEAM: 7YSH7252WC
   SWIFT_VERSION: "5.10"
+  # Address of appcast.xml, the list of versions. Empty: updates are off.
+  UPDATE_FEED: ""
+packages:
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
 targets:
   Captura:
     type: application
@@ -19,6 +25,8 @@ targets:
       - path: Captura
         excludes:
           - Info.plist
+    dependencies:
+      - package: Sparkle
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: dev.arthurmachado.Captura
       CODE_SIGN_STYLE: Automatic

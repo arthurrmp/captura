@@ -56,7 +56,7 @@ struct ShortcutRecorder: View {
                         .foregroundStyle(.tertiary)
                 }
                 .buttonStyle(.plain)
-                .help("Remove shortcut")
+                .hint("Remove shortcut")
                 .transition(.opacity)
             }
 
@@ -158,7 +158,7 @@ struct ShortcutRecorder: View {
             .frame(width: 0, height: 0)
         )
         .animation(.easeOut(duration: 0.15), value: isRecording)
-        .help(isRecording ? "Press the keys, or Esc to cancel" : "Click to change")
+        .hint(isRecording ? "Press the keys, or Esc to cancel" : "Click to change")
     }
 }
 

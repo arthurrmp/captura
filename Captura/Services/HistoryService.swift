@@ -2,7 +2,6 @@ import AppKit
 import AVFoundation
 import Combine
 import ImageIO
-import SensitiveContentAnalysis
 import UniformTypeIdentifiers
 
 struct HistoryItem: Identifiable, Equatable {
@@ -10,9 +9,6 @@ struct HistoryItem: Identifiable, Equatable {
     let url: URL
     let date: Date
     var thumbnail: NSImage
-    /// Flagged by SensitiveContentAnalysis (the iMessage "Sensitive Content
-    /// Warning" model), thumbnails render blurred.
-    var isSensitive = false
     /// Bumped when the thumbnail is re-rendered after edits, so views that diff
     /// on equality refresh even though id/url are unchanged.
     var revision = 0
@@ -21,7 +17,7 @@ struct HistoryItem: Identifiable, Equatable {
     var isRecording: Bool { duration != nil }
 
     static func == (lhs: HistoryItem, rhs: HistoryItem) -> Bool {
-        lhs.id == rhs.id && lhs.isSensitive == rhs.isSensitive && lhs.revision == rhs.revision
+        lhs.id == rhs.id && lhs.revision == rhs.revision
     }
 }
 
@@ -30,10 +26,6 @@ struct HistoryItem: Identifiable, Equatable {
 @MainActor
 final class HistoryService: ObservableObject {
     @Published private(set) var items: [HistoryItem] = []
-
-    /// Mirrors the "Blur sensitive captures" preference; when off, new
-    /// captures skip the sensitivity analysis entirely.
-    var censorEnabled = true
 
     private let maxItems = 30
     private let directory: URL
@@ -68,7 +60,7 @@ final class HistoryService: ObservableObject {
 
     /// Saves a capture into history. The published list updates IMMEDIATELY
     /// (thumbnail comes from the in-memory image); the expensive PNG encode,
-    /// disk write, and sensitivity analysis run in the background.
+    /// and disk write run in the background.
     @discardableResult
     func record(_ image: NSImage) -> HistoryItem? {
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
@@ -82,7 +74,6 @@ final class HistoryService: ObservableObject {
         unsaved[name] = image
         prune()
 
-        let analyze = censorEnabled
         let pointSize = image.size
         Task.detached(priority: .utility) { [weak self] in
             // Full quality here: edits always start from the original.
@@ -94,12 +85,6 @@ final class HistoryService: ObservableObject {
                     self?.items.removeAll { $0.id == name }
                     HUD.show(icon: "externaldrive.badge.exclamationmark", "The capture could not be kept in Recents. Is the disk full?", duration: 4)
                     return
-                }
-            }
-            guard saved else { return }
-            if analyze, await Self.analyzeSensitivity(of: url) {
-                await MainActor.run { [weak self] in
-                    self?.markSensitive(id: name)
                 }
             }
         }
@@ -130,32 +115,6 @@ final class HistoryService: ObservableObject {
         return NSImage(cgImage: out, size: NSSize(width: width, height: height))
     }
 
-    // MARK: - Sensitive content
-
-    /// Runs Apple's on-device sensitivity model. Returns false when the user
-    /// hasn't enabled Sensitive Content Warning (the analyzer is disabled) or
-    /// the entitlement isn't honored, censoring is best-effort.
-    nonisolated static func analyzeSensitivity(of url: URL) async -> Bool {
-        let analyzer = SCSensitivityAnalyzer()
-        guard analyzer.analysisPolicy != .disabled else { return false }
-        do {
-            let response = try await analyzer.analyzeImage(at: url)
-            return response.isSensitive
-        } catch {
-            return false
-        }
-    }
-
-    private func markSensitive(id: String) {
-        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
-        items[index].isSensitive = true
-        var flagged = Set(UserDefaults.standard.stringArray(forKey: "sensitiveCaptures") ?? [])
-        flagged.insert(id)
-        // Only remember flags for files that still exist.
-        flagged.formIntersection(items.map(\.id))
-        UserDefaults.standard.set(Array(flagged), forKey: "sensitiveCaptures")
-    }
-
     func image(for item: HistoryItem) -> NSImage? {
         unsaved[item.id] ?? NSImage(contentsOf: item.url)
     }
@@ -180,6 +139,28 @@ final class HistoryService: ObservableObject {
         guard changed(document) != nil else { return writeExport(original, to: url) ? url : nil }
         guard let edited = AnnotationStore.render(original, documentURL: document) else { return nil }
         return writeExport(edited, to: url) ? url : nil
+    }
+
+    /// Makes the file to drag out early, so a drag starts without a wait. Only
+    /// for a picture nobody edited: a slow one must never replace the version
+    /// with the blur on it.
+    func prepareExport(_ item: HistoryItem) {
+        let url = exportFile(for: item), document = documentURL(for: item), options = exportOptions
+        func isNeeded() -> Bool {
+            !FileManager.default.fileExists(atPath: url.path) && !FileManager.default.fileExists(atPath: document.path)
+                && options == exportOptions && items.contains { $0.id == item.id }
+        }
+        guard !item.isRecording, isNeeded(), let image = image(for: item),
+              let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        let points = image.size
+        Task {
+            let data = await Task.detached(priority: .userInitiated) {
+                ImageEncoder.data(for: source, pointSize: points, options: options)
+            }.value
+            guard let data, isNeeded() else { return }
+            try? FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+        }
     }
 
     private func exportFile(for item: HistoryItem) -> URL {
@@ -305,7 +286,6 @@ final class HistoryService: ObservableObject {
 
         let recordings = UserDefaults.standard.data(forKey: "recordings")
             .flatMap { try? JSONDecoder().decode([SavedRecording].self, from: $0) } ?? []
-        let flagged = Set(UserDefaults.standard.stringArray(forKey: "sensitiveCaptures") ?? [])
         Task.detached(priority: .utility) { [weak self] in
             for url in orphans {
                 try? FileManager.default.removeItem(at: url)
@@ -317,8 +297,7 @@ final class HistoryService: ObservableObject {
                     id: url.lastPathComponent,
                     url: url,
                     date: date,
-                    thumbnail: thumbnail,
-                    isSensitive: flagged.contains(url.lastPathComponent)
+                    thumbnail: thumbnail
                 ))
             }
             for recording in recordings where FileManager.default.fileExists(atPath: recording.path) {

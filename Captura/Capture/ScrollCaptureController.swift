@@ -877,7 +877,7 @@ private struct ScrollControlPanel: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            BarIcon(icon: "xmark", label: "Cancel (Esc)", action: onCancel)
+            BarIcon(icon: "xmark", label: "Cancel", keys: "Esc", action: onCancel)
             HStack(spacing: 7) {
                 if model.lostSync {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
@@ -892,11 +892,11 @@ private struct ScrollControlPanel: View {
                 Label(model.autoScrolling ? "Pause" : "Scroll for me", systemImage: model.autoScrolling ? "pause.fill" : "arrow.down")
             }
             .buttonStyle(.ink(.plain, height: Bar.control))
-            .help("Captura scrolls the page itself (needs the Accessibility permission)")
+            .hint("Captura scrolls the page itself (needs the Accessibility permission)")
 
             Button("Done", action: onDone)
                 .buttonStyle(.ink(.filled, height: Bar.control))
-                .help("Finish and open the picture")
+                .hint("Finish and open the picture")
         }
         .padding(Bar.padding)
         .floatingBar()

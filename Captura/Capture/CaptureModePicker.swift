@@ -1,38 +1,35 @@
 import AppKit
 import SwiftUI
 
-/// The capture modes the floating mode picker can switch between.
+/// What the user wants to get. Where it comes from (an area, a window, the
+/// whole screen) is not a mode: the pointer shows that.
 enum CaptureMode: CaseIterable, Identifiable {
-    case area, window, screen, scroll, text, record
+    case photo, video, scroll, text
 
     var id: Self { self }
 
     var title: String {
         switch self {
-        case .area: "Area"
-        case .window: "Window"
-        case .screen: "Screen"
+        case .photo: "Photo"
+        case .video: "Video"
         case .scroll: "Scroll"
         case .text: "Text"
-        case .record: "Record"
         }
     }
 
     var icon: String {
         switch self {
-        case .area: "rectangle.dashed"
-        case .window: "macwindow"
-        case .screen: "desktopcomputer"
+        case .photo: "camera"
+        case .video: "video"
         case .scroll: "arrow.up.and.down.text.horizontal"
         case .text: "text.viewfinder"
-        case .record: "record.circle"
         }
     }
 }
 
-/// Floating glass segmented control shown at the bottom edge of the screen
-/// while a capture selection overlay is up, so the user can hop between
-/// capture modes without cancelling and re-triggering a hotkey.
+/// Floating glass bar shown at the bottom edge of the screen while a capture
+/// selection overlay is up, with one question: what do you want to get? The
+/// user can hop between the answers without cancelling and re-triggering a hotkey.
 ///
 /// Non-activating like every capture surface: taking focus would deactivate
 /// the app being captured. Sits one level above the selection overlays so it
@@ -54,16 +51,20 @@ final class CaptureModePicker {
     /// mode replaces another).
     static func show(
         selected: CaptureMode,
+        canRecord: Bool = true,
         onSelect: @escaping (CaptureMode) -> Void,
         onDrag: @escaping (SelectionDragPhase, NSPoint, NSEvent.ModifierFlags) -> Void
     ) {
         if let current {
             current.model.onSelect = onSelect
             current.model.onDrag = onDrag
+            current.model.canRecord = canRecord
             current.model.selected = selected
             return
         }
-        let picker = CaptureModePicker(selected: selected, onSelect: onSelect, onDrag: onDrag)
+        let picker = CaptureModePicker(model: ModePickerModel(
+            selected: selected, canRecord: canRecord, onSelect: onSelect, onDrag: onDrag
+        ))
         current = picker
         picker.present()
     }
@@ -78,20 +79,19 @@ final class CaptureModePicker {
     /// mode that is already up".
     static var selectedMode: CaptureMode? { current?.model.selected }
 
-    private init(
-        selected: CaptureMode,
-        onSelect: @escaping (CaptureMode) -> Void,
-        onDrag: @escaping (SelectionDragPhase, NSPoint, NSEvent.ModifierFlags) -> Void
-    ) {
-        model = ModePickerModel(selected: selected, onSelect: onSelect, onDrag: onDrag)
-    }
+    #if DEBUG
+    static func isBar(_ window: NSWindow) -> Bool { window === current?.panel }
+    #endif
+
+    private init(model: ModePickerModel) { self.model = model }
 
     private func present() {
         let hosting = NSHostingView(rootView: ModePickerView(model: model))
-        hosting.setFrameSize(hosting.fittingSize)
+        let size = hosting.fittingSize
+        hosting.setFrameSize(size)
 
         let panel = NSPanel(
-            contentRect: NSRect(origin: .zero, size: hosting.fittingSize),
+            contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -108,14 +108,13 @@ final class CaptureModePicker {
         panel.allowsToolTipsWhenApplicationIsInactive = true
         panel.contentView = hosting
 
-        // Bottom-right corner: selection drags essentially never start there,
-        // so the bar steals as few first-clicks as possible (it can never
-        // appear in the capture itself, Captura's windows are excluded).
+        // Bottom center, where the recording bar appears next. A drag may start
+        // on the bar too, so it takes no place away.
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
         panel.setFrameOrigin(NSPoint(
-            x: visible.maxX - hosting.fittingSize.width - 16,
+            x: (visible.midX - size.width / 2).rounded(),
             y: visible.minY + 16
         ))
 
@@ -139,23 +138,24 @@ final class CaptureModePicker {
             return event
         }
 
-        // Keyboard switching: 1-6 jump straight to a mode, Tab cycles. The
+        // Keyboard switching: the numbers jump straight to a mode, Tab cycles. The
         // key overlay window owns keyDown (Esc), so intercept before dispatch
         // and swallow only what the picker handles.
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [model] event in
             guard event.modifierFlags.intersection([.command, .option, .control]).isEmpty else {
                 return event
             }
+            // A mode that is not possible now is passed over.
             let modes = CaptureMode.allCases
             if event.keyCode == 48 { // Tab
                 let index = modes.firstIndex(of: model.selected) ?? 0
-                model.onSelect(modes[(index + 1) % modes.count])
+                let next = (1...modes.count).map { modes[(index + $0) % modes.count] }.first(where: model.isEnabled)
+                if let next { model.choose(next) }
                 return nil
             }
             if let digit = event.charactersIgnoringModifiers.flatMap(Int.init),
                (1...modes.count).contains(digit) {
-                let mode = modes[digit - 1]
-                if mode != model.selected { model.onSelect(mode) }
+                model.choose(modes[digit - 1])
                 return nil
             }
             return event
@@ -214,17 +214,27 @@ final class CaptureModePicker {
 @MainActor
 private final class ModePickerModel: ObservableObject {
     @Published var selected: CaptureMode
+    /// False while a recording runs: there is only one at a time.
+    @Published var canRecord: Bool
     var onSelect: (CaptureMode) -> Void
     var onDrag: (SelectionDragPhase, NSPoint, NSEvent.ModifierFlags) -> Void
 
     init(
         selected: CaptureMode,
+        canRecord: Bool,
         onSelect: @escaping (CaptureMode) -> Void,
         onDrag: @escaping (SelectionDragPhase, NSPoint, NSEvent.ModifierFlags) -> Void
     ) {
         self.selected = selected
+        self.canRecord = canRecord
         self.onSelect = onSelect
         self.onDrag = onDrag
+    }
+
+    func isEnabled(_ mode: CaptureMode) -> Bool { mode != .video || canRecord }
+
+    func choose(_ mode: CaptureMode) {
+        if mode != selected, isEnabled(mode) { onSelect(mode) }
     }
 }
 
@@ -234,13 +244,12 @@ private struct ModePickerView: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            ForEach(CaptureMode.allCases) { mode in
+            ForEach(Array(CaptureMode.allCases.enumerated()), id: \.element) { index, mode in
                 SegmentButton(
-                    mode: mode,
-                    isSelected: mode == model.selected,
-                    namespace: thumbNamespace
+                    mode: mode, key: "\(index + 1)",
+                    isSelected: mode == model.selected, isEnabled: model.isEnabled(mode), namespace: thumbNamespace
                 ) {
-                    model.onSelect(mode)
+                    model.choose(mode)
                 }
             }
         }
@@ -254,7 +263,9 @@ private struct ModePickerView: View {
 
 private struct SegmentButton: View {
     let mode: CaptureMode
+    let key: String
     let isSelected: Bool
+    let isEnabled: Bool
     let namespace: Namespace.ID
     let action: () -> Void
 
@@ -269,20 +280,20 @@ private struct SegmentButton: View {
                 .font(.system(size: 14, weight: .medium))
                 .frame(height: 17)
             Text(mode.title)
-                .font(.system(size: 10, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
         }
-            .foregroundStyle(isSelected ? Design.graphite : .white)
+            .foregroundStyle(isSelected ? Design.graphite : .white.opacity(isEnabled ? 1 : 0.4))
             .frame(width: 62, height: Bar.control)
             .background {
                 let shape = Capsule()
                 if isSelected {
                     shape.fill(.white).matchedGeometryEffect(id: "thumb", in: namespace)
-                } else if hovering || pressed {
+                } else if isEnabled, hovering || pressed {
                     shape.fill(.white.opacity(pressed ? 0.24 : 0.14))
                 }
             }
             .contentShape(Rectangle())
-            .help(mode.title)
+            .hint(isEnabled ? mode.title : "Already recording", isEnabled ? key : nil)
             .accessibilityElement()
             .accessibilityLabel(mode.title)
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)

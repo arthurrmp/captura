@@ -1,0 +1,447 @@
+import AppKit
+import SwiftUI
+
+/// A new screenshot waits in the corner for a moment: copy it, edit it, save
+/// it, or drag it straight into another app. It never takes the keyboard, so
+/// people can go on with what they were doing. The picture is in Recents
+/// already, so letting the card go loses nothing.
+@MainActor
+final class CaptureCard {
+    private(set) static var current: CaptureCard?
+
+    struct Actions {
+        var edit: () -> Void
+        var copy: () -> Void
+        /// Saves the picture and gives the file, or nil when it failed.
+        var save: () async -> URL?
+        /// Called when the pointer arrives: makes the file for a drag early.
+        var prepare: () -> Void
+        /// The file to drag out.
+        var file: () -> URL?
+    }
+
+    static let firstSeconds = 6.0
+    /// After the pointer leaves.
+    static let laterSeconds = 3.0
+    /// From the edge of the screen.
+    private static let margin: CGFloat = 16
+    /// Around the card, for the soft shadow of the glass.
+    static let room: CGFloat = 40
+
+    let model: CaptureCardModel
+    private let actions: Actions
+    private let panel: NSPanel
+    private var life: Task<Void, Never>?
+    private var secondsLeft = firstSeconds
+    private var isDragging = false
+
+    #if DEBUG
+    static var testPointer: NSPoint?
+    var testPanel: NSPanel { panel }
+    #endif
+    private static var pointer: NSPoint {
+        #if DEBUG
+        if let testPointer { return testPointer }
+        #endif
+        return NSEvent.mouseLocation
+    }
+
+    /// A newer screenshot replaces the one that is waiting.
+    @discardableResult
+    static func show(_ image: NSImage, isCopied: Bool, isSaving: Bool, folder: String, actions: Actions) -> CaptureCard {
+        close()
+        let card = CaptureCard(image, isCopied: isCopied, isSaving: isSaving, folder: folder, actions: actions)
+        current = card
+        card.appear()
+        return card
+    }
+
+    /// At once, for the next screenshot.
+    static func close() { current?.close(animated: false) }
+
+    private init(_ image: NSImage, isCopied: Bool, isSaving: Bool, folder: String, actions: Actions) {
+        self.actions = actions
+        model = CaptureCardModel(image, isCopied: isCopied, isSaving: isSaving, folder: folder)
+        panel = NSPanel(
+            contentRect: NSRect(origin: .zero, size: model.cardSize).insetBy(dx: -Self.room, dy: -Self.room), styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered, defer: false
+        )
+        panel.level = .statusBar
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        let host = CardHost(rootView: CaptureCardView(
+            model: model,
+            edit: { [weak self] in self?.edit() },
+            copy: { [weak self] in self?.copy() },
+            save: { [weak self] in self?.save() },
+            close: { [weak self] in self?.close(animated: true) },
+            file: { [weak self] in self?.dragFile() },
+            onDrag: { [weak self] in self?.dragChanged($0) },
+            onEnter: { [weak self] in self?.tick(0) }
+        ))
+        host.sizingOptions = []
+        panel.contentView = host
+    }
+
+    private func appear() {
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
+        let place = NSPoint(x: visible.maxX - Self.margin - panel.frame.width + Self.room, y: visible.minY + Self.margin - Self.room)
+        panel.setFrameOrigin(NSPoint(x: place.x + slide, y: place.y))
+        panel.alphaValue = 0
+        panel.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.28
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 1
+            panel.animator().setFrame(NSRect(origin: place, size: panel.frame.size), display: true)
+        }
+        // Looks where the pointer is instead of waiting to be told: the card
+        // may appear right under it, and must never stay behind by mistake.
+        life = Task { [weak self] in
+            var last = Date()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(80))
+                guard !Task.isCancelled, let self else { return }
+                let now = Date()
+                // After the Mac slept, the card still gets its moment.
+                tick(min(now.timeIntervalSince(last), 0.5))
+                last = now
+            }
+        }
+    }
+
+    private var slide: CGFloat { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 24 }
+
+    private func tick(_ seconds: Double) {
+        guard !isDragging else { return }
+        let isUnderPointer = panel.frame.insetBy(dx: Self.room, dy: Self.room).contains(Self.pointer)
+        if isUnderPointer, !model.isHovered { actions.prepare() }
+        if model.isHovered != isUnderPointer { model.isHovered = isUnderPointer }
+        if isUnderPointer {
+            secondsLeft = max(secondsLeft - seconds, Self.laterSeconds)
+        } else {
+            secondsLeft -= seconds
+            if secondsLeft <= 0 { close(animated: true) }
+        }
+    }
+
+    private func close(animated: Bool) {
+        guard Self.current === self else { return }
+        Self.current = nil
+        life?.cancel()
+        HintPanel.shared.hide()
+        guard animated else { return panel.orderOut(nil) }
+        panel.ignoresMouseEvents = true
+        let panel = panel, end = panel.frame.offsetBy(dx: slide, dy: 0)
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.22
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            panel.animator().alphaValue = 0
+            panel.animator().setFrame(end, display: true)
+        }, completionHandler: { panel.orderOut(nil) })
+    }
+
+    // MARK: - Actions
+
+    private func edit() {
+        close(animated: false)
+        actions.edit()
+    }
+
+    private func copy() {
+        close(animated: true)
+        actions.copy()
+    }
+
+    private func save() {
+        if let saved = model.saved {
+            close(animated: true)
+            NSWorkspace.shared.activateFileViewerSelecting([saved])
+            return
+        }
+        guard !model.isSaving else { return }
+        model.isSaving = true
+        Task {
+            let saved = await actions.save()
+            model.isSaving = false
+            guard saved != nil else { return }
+            close(animated: true)
+            HUD.show(icon: "checkmark.circle.fill", "Saved to \(model.folder)")
+        }
+    }
+
+    private func dragFile() -> URL? {
+        guard let file = actions.file() else {
+            HUD.show(icon: "exclamationmark.triangle", "The picture could not be made ready")
+            return nil
+        }
+        return file
+    }
+
+    /// The card is what people hold while they drag, so it leaves the corner.
+    private func dragChanged(_ phase: CardDragView.Phase) {
+        HintPanel.shared.hide()
+        switch phase {
+        case .began:
+            isDragging = true
+            panel.alphaValue = 0
+        case .ended(let wasTaken):
+            isDragging = false
+            guard !wasTaken else { return close(animated: false) }
+            panel.alphaValue = 1
+            secondsLeft = Self.laterSeconds
+        }
+    }
+}
+
+/// The app you work in stays in front, and the first click counts.
+private final class CardHost: NSHostingView<CaptureCardView> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+@MainActor
+final class CaptureCardModel: ObservableObject {
+    @Published var isHovered = false
+    @Published var isSaving: Bool
+    /// The file in the person's own folder, when there is one.
+    @Published var saved: URL?
+
+    let isCopied: Bool
+    /// Saved without being asked, as chosen in the settings.
+    let savesItself: Bool
+    let folder: String
+    /// Small copy, sharp on a Retina screen.
+    let picture: NSImage
+    let size: CGSize
+    /// Glass around the picture, so nothing cuts its corners and it has an edge
+    /// on every page. 8 points: the corner inside is then `Radius.item`.
+    static let rim = Design.Radius.panel - Design.Radius.item
+    var cardSize: CGSize { CGSize(width: size.width + 2 * Self.rim, height: size.height + 2 * Self.rim) }
+    /// A long page shows its top.
+    let isLong: Bool
+
+    init(_ image: NSImage, isCopied: Bool, isSaving: Bool, folder: String) {
+        self.isCopied = isCopied
+        self.isSaving = isSaving
+        self.folder = folder
+        savesItself = isSaving
+        let real = CGSize(width: max(image.size.width, 1), height: max(image.size.height, 1))
+        size = Self.size(for: real)
+        isLong = real.height > real.width * 2.5
+        let fit = size.width / real.width
+        let factor = min(1, isLong ? fit : min(fit, size.height / real.height))
+        let shown = CGSize(width: real.width * factor, height: real.height * factor)
+        if let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil), CGFloat(source.width) > shown.width * 2 {
+            picture = NSImage(cgImage: ImageEncoder.scaled(source, width: Int(shown.width * 2), height: Int(shown.height * 2)), size: shown)
+        } else {
+            picture = NSImage(size: shown, flipped: false) { image.draw(in: $0); return true }
+        }
+    }
+
+    /// What already happened, in words. The settings show it too.
+    static func done(isCopied: Bool, isSaved: Bool) -> String? {
+        switch (isCopied, isSaved) {
+        case (true, true): "Copied and saved"
+        case (true, false): "Copied"
+        case (false, true): "Saved"
+        case (false, false): nil
+        }
+    }
+
+    /// The shape of the picture, with room for the buttons.
+    static func size(for picture: CGSize) -> CGSize {
+        let width: CGFloat = 240
+        return CGSize(width: width, height: min(max(width * picture.height / picture.width, 124), 180).rounded())
+    }
+}
+
+private struct CaptureCardView: View {
+    @ObservedObject var model: CaptureCardModel
+    let edit: () -> Void
+    let copy: () -> Void
+    let save: () -> Void
+    let close: () -> Void
+    let file: () -> URL?
+    let onDrag: (CardDragView.Phase) -> Void
+    let onEnter: () -> Void
+
+    var body: some View {
+        ZStack {
+            Design.graphite.opacity(0.6)
+            Image(nsImage: model.picture)
+                .frame(width: model.size.width, height: model.size.height, alignment: model.isLong ? .top : .center)
+                .clipped()
+            CardDragArea(picture: model.picture, click: edit, file: file, onDrag: onDrag, onEnter: onEnter)
+            if let done {
+                CardBadge(text: done)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .padding(8)
+                    .opacity(model.isHovered ? 0 : 1)
+                    .allowsHitTesting(false)
+            }
+            controls
+                .opacity(model.isHovered ? 1 : 0)
+                .allowsHitTesting(model.isHovered)
+        }
+        .frame(width: model.size.width, height: model.size.height)
+        .clipShape(.item)
+        .padding(CaptureCardModel.rim)
+        .floatingPanel(hasShadow: true)
+        .animation(.easeOut(duration: 0.14), value: model.isHovered)
+        .padding(CaptureCard.room)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("New screenshot")
+        .accessibilityActions {
+            Button("Edit", action: edit)
+            Button("Copy", action: copy)
+            Button(saveName, action: save)
+            Button("Close", action: close)
+        }
+    }
+
+    private var done: String? {
+        CaptureCardModel.done(isCopied: model.isCopied, isSaved: model.savesItself && model.saved != nil)
+    }
+
+    private var isInFolder: Bool { model.savesItself && (model.isSaving || model.saved != nil) }
+    private var saveName: String { isInFolder ? "Show in Finder" : "Save to \(model.folder)" }
+
+    private var controls: some View {
+        ZStack {
+            // The picture stays visible; a drag still starts anywhere on it.
+            Design.graphite.opacity(0.8).allowsHitTesting(false)
+            HStack(spacing: 8) {
+                CardButton(icon: "doc.on.doc", label: "Copy", action: copy)
+                Button("Edit", action: edit)
+                    .buttonStyle(.ink(.filled, height: Bar.control))
+                CardButton(icon: isInFolder ? "folder" : "square.and.arrow.down", label: saveName, action: save)
+                    .disabled(model.isSaving)
+            }
+            // Generous: just missing it would open the editor.
+            CardButton(icon: "xmark", label: "Close", size: 26, reach: 8, action: close)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+}
+
+struct CardBadge: View {
+    let text: String
+    var height: CGFloat = 24
+
+    var body: some View {
+        HStack(spacing: 5) { Image(systemName: "checkmark"); Text(text) }
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.white)
+            .fixedSize()
+            .padding(.horizontal, height * 0.42)
+            .frame(height: height)
+            .background(Capsule().fill(Design.graphite))
+    }
+}
+
+private struct CardButton: View {
+    let icon: String
+    let label: String
+    var size = Bar.control
+    /// How far around the circle a click still counts.
+    var reach: CGFloat = 0
+    let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Hover { hovered in
+            Button(action: action) {
+                Image(systemName: icon)
+                    .font(.system(size: size > 30 ? 14 : 11, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: size, height: size)
+                    .background(Circle().fill(.white.opacity(hovered ? 0.24 : 0.16)))
+                    .opacity(isEnabled ? 1 : 0.4)
+                    .padding(reach)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .hint(label)
+        .accessibilityLabel(label)
+    }
+}
+
+// MARK: - Dragging the picture out
+
+private struct CardDragArea: NSViewRepresentable {
+    let picture: NSImage
+    let click: () -> Void
+    let file: () -> URL?
+    let onDrag: (CardDragView.Phase) -> Void
+    let onEnter: () -> Void
+
+    func makeNSView(context: Context) -> CardDragView { CardDragView() }
+    func updateNSView(_ view: CardDragView, context: Context) {
+        view.picture = picture
+        view.click = click
+        view.file = file
+        view.onDrag = onDrag
+        view.onEnter = onEnter
+    }
+}
+
+/// AppKit, because SwiftUI does not say when a drag ended or whether another
+/// app took the picture.
+final class CardDragView: NSView, NSDraggingSource {
+    enum Phase { case began, ended(wasTaken: Bool) }
+
+    fileprivate var picture = NSImage()
+    fileprivate var click: () -> Void = {}
+    fileprivate var file: () -> URL? = { nil }
+    fileprivate var onDrag: (Phase) -> Void = { _ in }
+    fileprivate var onEnter: () -> Void = {}
+    private var start: NSPoint?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+
+    /// The buttons must be there before the first click.
+    override func mouseEntered(with event: NSEvent) { onEnter() }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) { start = event.locationInWindow }
+
+    override func mouseUp(with event: NSEvent) {
+        guard start != nil else { return }
+        start = nil
+        click()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start, hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y) > 4 else { return }
+        self.start = nil
+        guard let file = file() else { return }
+        let item = NSDraggingItem(pasteboardWriter: file as NSURL)
+        let size = picture.size
+        item.setDraggingFrame(
+            NSRect(x: bounds.midX - size.width / 2, y: isFlipped ? 0 : bounds.maxY - size.height, width: size.width, height: size.height)
+                .offsetBy(dx: 0, dy: size.height < bounds.height ? (size.height - bounds.height) / 2 : 0),
+            contents: picture
+        )
+        beginDraggingSession(with: [item], event: event, source: self)
+        onDrag(.began)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .outsideApplication ? .copy : []
+    }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        onDrag(.ended(wasTaken: !operation.isEmpty))
+    }
+}

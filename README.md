@@ -23,8 +23,8 @@
 
 ### Capture
 - **Area capture** with crosshair, live dimensions, edge guides, and a refined capture flash, hold <kbd>⌥</kbd> to expand from center, <kbd>⇧</kbd> for a square
-- **Window capture** with optional drop-shadow backdrop, works across displays
-- **Fullscreen capture** of the display under the cursor
+- **Window capture**, one click on the window, with optional drop-shadow backdrop, works across displays
+- **Fullscreen capture** of the display under the cursor. While choosing what to capture, the same shortcut again takes the whole screen, for a photo or a video
 - **Scrolling capture**, select a region, scroll through the content (or press Auto and let Captura scroll for you, ending automatically at the bottom), and it stitches into one tall image. Detects sticky headers/footers so they appear exactly once
 - **Repeat last area**, instantly re-capture the previous selection, no UI
 - **Capture Text (OCR)**, select any area and its text lands straight on the clipboard
@@ -33,7 +33,7 @@
 - Captures render at the display's native pixel scale and never include Captura's own windows
 
 ### Record the screen
-- **Record an area, a window, or a whole screen**: drag, click, or press <kbd>⏎</kbd>
+- **Record an area, a window, or a whole screen**: choose Video in the bar, then drag, click a window, or press Whole screen
 - **Microphone and Mac sound**, mixed into one track so every app plays both
 - **Pause and resume**, click highlights, optional countdown, 30 or 60 fps
 - **Light files**: three quality levels, H.264 MP4 that plays everywhere
@@ -48,6 +48,7 @@
 - Edits always start from a full quality original
 
 ### After the capture
+- **A card in the corner** shows the new screenshot for 6 seconds, and longer while the pointer is on it: copy, edit, save, or drag it straight into another app. It never takes the keyboard. Prefer the editor right away? There is a switch in Settings, Screenshots
 - **History**, the last 30 captures and recordings in the menu bar panel: click to re-edit, drag out to share the edited version, right-click for Finder
 - **Auto-save**, optionally write every capture to your save folder as it happens
 - Copy-to-clipboard on capture (on by default)
@@ -69,7 +70,7 @@ A full-bleed canvas under floating Liquid Glass palettes:
 - Full undo/redo across annotations, edits, and crops; toast feedback; haptic ticks on tool changes
 
 ### App
-- **0.0% CPU when idle**, measured, not marketing: everything is event-driven (Carbon hotkey handlers, TCC state read on app activation, timers exist only during an active capture). No polling, anywhere
+- **0.0% CPU when idle**, measured, not marketing: everything is event-driven (Carbon hotkey handlers, TCC state read on app activation, timers exist only during a capture and while its card is on screen). No polling, anywhere
 - Lives in the menu bar; global hotkeys take effect immediately when changed
 - Launch at login via `SMAppService`
 - Onboarding flow for the Screen Recording permission
@@ -142,4 +143,4 @@ Captura is free software licensed under the **GNU General Public License v3.0**,
 
 You may use, study, modify, and redistribute it. If you distribute a modified version, you must release your changes under the GPL too.
 
-Signing is per-developer: `scripts/release.sh` picks up whatever "Developer ID Application" certificate is in your keychain, and no provisioning profile is bundled here. Drop your own at `assets/CapturaDeveloperID.provisionprofile` if you need the `SensitiveContentAnalysis` entitlement; without it that entitlement is stripped and sensitive-capture blurring is disabled. The `DEVELOPMENT_TEAM` in `project.yml` is the upstream team ID, change it to yours before building with Xcode signing.
+Signing is per-developer: `scripts/release.sh` picks up whatever "Developer ID Application" certificate is in your keychain. The `DEVELOPMENT_TEAM` in `project.yml` is the upstream team ID, change it to yours before building with Xcode signing.

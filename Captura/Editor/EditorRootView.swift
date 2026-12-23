@@ -470,7 +470,7 @@ struct BackgroundPopover: View {
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .help(preset.id == "none" ? "No background" : preset.id)
+                    .hint(preset.id == "none" ? "No background" : preset.id.capitalized)
                 }
             }
 
@@ -629,7 +629,7 @@ private struct EditorToolbar: ToolbarContent {
             Toggle(isOn: Binding(get: { state.isSubjectLifted }, set: { _ in actions.liftSubject() })) {
                 Label("Remove background", systemImage: "person.and.background.dotted")
             }
-            .help(state.isSubjectLifted ? "Restore background (U)" : "Remove background (U)")
+            .hint(state.isSubjectLifted ? "Restore background" : "Remove background", "U")
             button("Blur faces", "face.dashed", "F", actions.blurFaces)
             button("Translate", "translate", "\u{2318}T", actions.translate)
                 .popover(isPresented: $state.translationPickerShown, arrowEdge: .bottom) {
@@ -643,24 +643,24 @@ private struct EditorToolbar: ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
             button("Save", "square.and.arrow.down", "\u{2318}S", actions.save)
             Button { actions.share(shareAnchor) } label: { Label("Share", systemImage: "square.and.arrow.up") }
-                .help("Share")
+                .hint("Share")
                 .background(AnchorProvider(view: $shareAnchor))
         }
         ToolbarSpacer(.fixed, placement: .primaryAction)
         // What nearly everyone does next gets its name.
         ToolbarItem(placement: .primaryAction) {
-            CopyButton(help: "Copy the picture (\u{2318}C)", action: actions.copy)
+            CopyButton(hint: "Copy the picture", action: actions.copy)
         }
     }
 
     private func button(_ title: String, _ icon: String, _ keys: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Label(title, systemImage: icon) }.help("\(title) (\(keys))")
+        Button(action: action) { Label(title, systemImage: icon) }.hint(title, keys)
     }
 }
 
 /// The one filled button of a toolbar.
 struct CopyButton: View {
-    let help: String
+    let hint: String
     let action: () -> Void
 
     var body: some View {
@@ -669,7 +669,7 @@ struct CopyButton: View {
         }
         .buttonStyle(.glassProminent)
         .tint(Design.ink)
-        .help(help)
+        .hint(hint, "\u{2318}C")
     }
 }
 
@@ -681,12 +681,9 @@ private struct PaletteButton: View {
     var shortcut: String?
     var isSelected = false
     var isDisabled = false
-    /// Where the hover tooltip appears relative to the button.
-    var tooltipEdge: VerticalEdge = .top
     let action: () -> Void
 
     @State private var isHovered = false
-    @State private var showTooltip = false
 
     var body: some View {
         Button(action: action) {
@@ -710,23 +707,7 @@ private struct PaletteButton: View {
         .onHover { isHovered = $0 }
         .animation(.easeOut(duration: 0.12), value: isHovered)
         .animation(.easeInOut(duration: 0.15), value: isSelected)
-        .task(id: isHovered) {
-            guard isHovered, !isDisabled else {
-                showTooltip = false
-                return
-            }
-            try? await Task.sleep(for: .milliseconds(600))
-            guard !Task.isCancelled, isHovered else { return }
-            withAnimation(.easeOut(duration: 0.15)) { showTooltip = true }
-        }
-        .overlay(alignment: tooltipEdge == .top ? .top : .bottom) {
-            if showTooltip {
-                TooltipChip(label: label, shortcut: shortcut)
-                    .offset(y: tooltipEdge == .top ? -40 : 40)
-                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
-                    .allowsHitTesting(false)
-            }
-        }
+        .hint(label, shortcut)
         .accessibilityLabel(label)
     }
 
@@ -756,38 +737,9 @@ private struct PaletteAccessoryButton<Label: View>: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help(help)
+        .hint(help)
         .onHover { isHovered = $0 }
         .animation(.easeOut(duration: 0.12), value: isHovered)
-    }
-}
-
-/// Small floating name + shortcut chip shown when hovering a tool.
-private struct TooltipChip: View {
-    let label: String
-    var shortcut: String?
-
-    var body: some View {
-        HStack(spacing: 5) {
-            Text(label)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.white)
-            if let shortcut {
-                Text(shortcut)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.75))
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(RoundedRectangle.small.fill(.white.opacity(0.14)))
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(Capsule().fill(Design.graphite))
-        .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 1))
-        .fixedSize()
-        .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
-        .zIndex(10)
     }
 }
 

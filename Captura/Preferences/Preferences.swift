@@ -165,10 +165,11 @@ final class Preferences: ObservableObject {
     @Published var autoSaveToFolder: Bool {
         didSet { save() }
     }
-    @Published var showMenuBarIcon: Bool {
+    /// Instead of the card in the corner.
+    @Published var openEditorAfterCapture: Bool {
         didSet { save() }
     }
-    @Published var censorSensitiveCaptures: Bool {
+    @Published var showMenuBarIcon: Bool {
         didSet { save() }
     }
     /// BCP-47 identifier or "auto" (primary system language).
@@ -259,8 +260,8 @@ final class Preferences: ObservableObject {
         self.roundedAreaCorners = defaults.object(forKey: "roundedAreaCorners") as? Bool ?? false
         self.copyToClipboardAfterCapture = defaults.object(forKey: "copyToClipboardAfterCapture") as? Bool ?? true
         self.autoSaveToFolder = defaults.object(forKey: "autoSaveToFolder") as? Bool ?? false
+        self.openEditorAfterCapture = defaults.bool(forKey: "openEditorAfterCapture")
         self.showMenuBarIcon = defaults.object(forKey: "showMenuBarIcon") as? Bool ?? true
-        self.censorSensitiveCaptures = defaults.object(forKey: "censorSensitiveCaptures") as? Bool ?? true
         self.translationTarget = defaults.string(forKey: "translationTarget") ?? "auto"
         self.translationLastSource = defaults.string(forKey: "translationLastSource") ?? "auto"
         self.translationLastTarget = defaults.string(forKey: "translationLastTarget") ?? ""
@@ -314,8 +315,8 @@ final class Preferences: ObservableObject {
         defaults.set(roundedAreaCorners, forKey: "roundedAreaCorners")
         defaults.set(copyToClipboardAfterCapture, forKey: "copyToClipboardAfterCapture")
         defaults.set(autoSaveToFolder, forKey: "autoSaveToFolder")
+        defaults.set(openEditorAfterCapture, forKey: "openEditorAfterCapture")
         defaults.set(showMenuBarIcon, forKey: "showMenuBarIcon")
-        defaults.set(censorSensitiveCaptures, forKey: "censorSensitiveCaptures")
         defaults.set(translationTarget, forKey: "translationTarget")
         defaults.set(translationLastSource, forKey: "translationLastSource")
         defaults.set(translationLastTarget, forKey: "translationLastTarget")

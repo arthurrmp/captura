@@ -26,6 +26,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @MainActor
 enum AppPresence {
     private static var windows: Set<ObjectIdentifier> = []
+    /// Test runs quit in the middle of things, and the Dock then keeps their
+    /// icon until it restarts: hundreds of them after a day of testing.
+    static var staysOutOfDock = false
     private static weak var cameFrom: NSRunningApplication?
 
     static func opened(_ owner: AnyObject) {
@@ -34,7 +37,7 @@ enum AppPresence {
             cameFrom = front == .current ? nil : front
         }
         windows.insert(ObjectIdentifier(owner))
-        NSApp.setActivationPolicy(.regular)
+        if !staysOutOfDock { NSApp.setActivationPolicy(.regular) }
         NSApp.activate(ignoringOtherApps: true)
     }
 

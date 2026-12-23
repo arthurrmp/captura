@@ -79,13 +79,6 @@ struct GeneralStage: View {
                         thumbnail(SamplePicture.page)
                         thumbnail(SamplePicture.lake(.evening))
                         thumbnail(SamplePicture.lake(.night))
-                            .blur(radius: preferences.censorSensitiveCaptures ? 9 : 0)
-                            .overlay {
-                                if preferences.censorSensitiveCaptures {
-                                    Image(systemName: "eye.slash.fill").font(.system(size: 15, weight: .medium))
-                                }
-                            }
-                            .clipShape(.small)
                     }
                 }
                 .foregroundStyle(.white)
@@ -97,7 +90,6 @@ struct GeneralStage: View {
                 Spacer(minLength: 0)
             }
             .animation(.snappy, value: preferences.showMenuBarIcon)
-            .animation(.snappy, value: preferences.censorSensitiveCaptures)
         }
         .accessibilityHidden(true)
     }
@@ -113,65 +105,161 @@ struct GeneralStage: View {
 
 // MARK: - Screenshots
 
-/// One window capture and one area capture, plus the real size of the file
-/// the current settings make out of the sample picture.
+/// What the row pointed at is about.
+enum ScreenshotsHint { case file, window, area, copy, save, editor }
+
+/// A small desktop right after a screenshot: what was captured, and what
+/// Captura does with it. Like the keyboard, it follows the row pointed at.
 struct ScreenshotsStage: View {
     @ObservedObject var preferences: Preferences
+    var lit: ScreenshotsHint?
     @State private var bytes: Int?
-    @State private var untouched: Int?
+
+    private var isArea: Bool { lit == .area }
+    /// The file is on the desktop when it is saved there, and while its
+    /// settings are being chosen.
+    private var showsFile: Bool { preferences.autoSaveToFolder || lit == .file || lit == .save }
+
+    /// Like the keys of the keyboard: the part a row is about stays bright.
+    private func light(_ rows: ScreenshotsHint...) -> Double {
+        guard let lit else { return 1 }
+        return rows.contains(lit) ? 1 : 0.4
+    }
 
     var body: some View {
         SettingsStage(time: .evening) {
-            HStack(alignment: .top, spacing: 24) {
-                figure("Window") { SampleWindow(width: 188, shadow: preferences.includeWindowShadow) }
-                figure("Area") {
-                    Image(nsImage: SamplePicture.lake(.morning))
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 104, height: 116)
-                        .clipShape(RoundedRectangle(cornerRadius: preferences.roundedAreaCorners ? 14 : 0, style: .continuous))
+            ZStack {
+                captured
+                    .opacity(preferences.openEditorAfterCapture ? light(.window, .area, .editor) : light(.window, .area))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .padding(.leading, 44)
+                    .padding(.top, 10)
+                VStack(alignment: .trailing, spacing: 0) {
+                    if showsFile { file.opacity(preferences.autoSaveToFolder ? light(.file, .save) : lit == .save ? 0.4 : 1).transition(.scale(scale: 0.7).combined(with: .opacity)) }
+                    Spacer(minLength: 0)
+                    if !preferences.openEditorAfterCapture {
+                        card.opacity(light(.copy, .editor)).transition(.offset(x: 24).combined(with: .opacity))
+                    }
                 }
-                Readout(value: bytes.map(Self.size) ?? "\u{2026}", detail: detail).frame(height: 118)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(12)
             }
-            .padding(.top, 8)
+            .animation(.snappy, value: showsFile)
+            .animation(.snappy, value: isArea)
+            .animation(.easeOut(duration: 0.14), value: lit)
             .animation(.snappy, value: preferences.includeWindowShadow)
             .animation(.snappy, value: preferences.roundedAreaCorners)
+            .animation(.snappy, value: preferences.openEditorAfterCapture)
+            .animation(.snappy, value: preferences.copyToClipboardAfterCapture)
             .animation(.snappy, value: bytes)
         }
         .task(id: Key(preferences.fileOptions)) { await measure() }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("The sample picture becomes \(bytes.map(Self.size) ?? "")")
+        .accessibilityHidden(true)
     }
+
+    // MARK: What was captured
+
+    @ViewBuilder private var captured: some View {
+        if preferences.openEditorAfterCapture {
+            VStack(spacing: 0) {
+                HStack(spacing: 4) {
+                    ForEach([0xFF5F57, 0xFEBC2E, 0x28C840], id: \.self) { Circle().fill(Color(nsColor: Design.hex($0))).frame(width: 7, height: 7) }
+                    Spacer()
+                    Text("Copy")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Design.graphite)
+                        .padding(.horizontal, 8)
+                        .frame(height: 15)
+                        .background(Capsule().fill(.white))
+                }
+                .padding(.horizontal, 9)
+                .frame(height: 24)
+                picture(width: 208)
+                    .frame(width: 262, height: 144)
+            }
+            .frame(width: 262)
+            .background(RoundedRectangle.item.fill(Design.graphite))
+            .clipShape(.item)
+            .shadow(color: .black.opacity(0.4), radius: 14, y: 8)
+            .transition(.scale(scale: 0.9).combined(with: .opacity))
+        } else {
+            picture(width: 250).transition(.scale(scale: 0.9).combined(with: .opacity))
+        }
+    }
+
+    @ViewBuilder private func picture(width: CGFloat) -> some View {
+        if isArea {
+            area(CGSize(width: width * 0.88, height: width * 0.55), corner: 16).transition(.opacity)
+        } else {
+            SampleWindow(width: width, shadow: preferences.includeWindowShadow).transition(.opacity)
+        }
+    }
+
+    private func area(_ size: CGSize, corner: CGFloat) -> some View {
+        Image(nsImage: SamplePicture.area)
+            .resizable()
+            .interpolation(.high)
+            .frame(width: size.width, height: size.height)
+            .clipShape(RoundedRectangle(cornerRadius: preferences.roundedAreaCorners ? corner : 0, style: .continuous))
+    }
+
+    /// The same picture, small.
+    @ViewBuilder private func small(_ size: CGSize, corner: CGFloat) -> some View {
+        if isArea {
+            area(size, corner: corner)
+        } else {
+            Image(nsImage: SamplePicture.page).resizable().interpolation(.high).frame(width: size.width, height: size.height)
+        }
+    }
+
+    // MARK: What happens with it
+
+    /// The card in the corner, as it comes after a screenshot.
+    private var card: some View {
+        small(CGSize(width: 144, height: 90), corner: 10)
+        .overlay(alignment: .bottomLeading) {
+            if let done = CaptureCardModel.done(isCopied: preferences.copyToClipboardAfterCapture, isSaved: preferences.autoSaveToFolder) {
+                CardBadge(text: done, height: 20).padding(5)
+            }
+        }
+        .background(Design.graphite.opacity(0.6))
+        .clipShape(.item)
+        .padding(CaptureCardModel.rim)
+        .floatingPanel()
+    }
+
+    /// As the desktop of the Mac shows a file, with its size under the name.
+    private var file: some View {
+        VStack(spacing: 2) {
+            small(CGSize(width: 54, height: 34), corner: 4)
+                .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                .padding(.bottom, 2)
+            Text("Screenshot.\(preferences.imageFormat.rawValue)").font(.system(size: 11, weight: .medium))
+            Text(bytes.map(Self.size) ?? " ")
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .contentTransition(.numericText())
+                // Measured on the window, not on this area.
+                .opacity(isArea ? 0 : 1)
+        }
+        .foregroundStyle(.white)
+        .shadow(color: .black.opacity(0.5), radius: 2, y: 1)
+        .frame(width: 160)
+    }
+
+    // MARK: The real size of the file
 
     private struct Key: Equatable {
         let options: ImageEncoder.Options
         init(_ options: ImageEncoder.Options) { self.options = options }
     }
 
-    private var detail: String {
-        guard let bytes, let untouched, bytes < untouched * 9 / 10 else { return "for this window" }
-        return "for this window,\nwas \(Self.size(untouched))"
-    }
-
-    private func figure(_ name: String, @ViewBuilder _ content: () -> some View) -> some View {
-        VStack(spacing: 12) {
-            content().frame(height: 118)
-            Text(name).font(.system(size: 12, weight: .medium)).foregroundStyle(.white)
-        }
-    }
-
     private func measure() async {
         guard let picture = SamplePicture.page.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
         let points = SamplePicture.page.size, options = preferences.fileOptions
-        let result = await Self.count(picture, points, options)
+        let result = await Task.detached(priority: .userInitiated) {
+            ImageEncoder.data(for: picture, pointSize: points, options: options)?.count
+        }.value
         if !Task.isCancelled { bytes = result }
-        if untouched == nil {
-            untouched = await Self.count(picture, points, .init(format: .png, compact: false, standardResolution: false))
-        }
-    }
-
-    nonisolated private static func count(_ picture: CGImage, _ points: CGSize, _ options: ImageEncoder.Options) async -> Int? {
-        await Task.detached(priority: .userInitiated) { ImageEncoder.data(for: picture, pointSize: points, options: options)?.count }.value
     }
 
     private static func size(_ bytes: Int) -> String {

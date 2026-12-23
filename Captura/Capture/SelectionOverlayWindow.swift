@@ -18,39 +18,43 @@ final class KeyableOverlayWindow: NSPanel {
 final class SelectionOverlayWindow {
     private var windows: [NSWindow] = []
     private var overlayViews: [SelectionOverlayView] = []
-    private let completion: (SelectedRegion?) -> Void
+    private let completion: (CaptureTarget?) -> Void
     private let cursor: NSCursor
-    /// Set for recordings: a click picks a window, Return a whole screen.
-    private let onPick: ((RecordingTarget) -> Void)?
+    /// False when only an area makes sense: a scrolling page, or text.
+    private let areaOnly: Bool
+    private let repeatKeys: String?
 
     init(
         cursor: NSCursor = .capture,
-        onPick: ((RecordingTarget) -> Void)? = nil,
-        completion: @escaping (SelectedRegion?) -> Void
+        areaOnly: Bool,
+        repeatKeys: String? = nil,
+        completion: @escaping (CaptureTarget?) -> Void
     ) {
         self.cursor = cursor
-        self.onPick = onPick
+        self.areaOnly = areaOnly
+        self.repeatKeys = repeatKeys
         self.completion = completion
     }
 
     /// Normal windows of other apps, front to back, in global coordinates
     /// with a top-left origin.
-    private static func visibleWindows() -> [(id: CGWindowID, name: String, frame: CGRect)] {
+    private static func visibleWindows() -> [(id: CGWindowID, frame: CGRect)] {
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         let own = ProcessInfo.processInfo.processIdentifier
         return list.compactMap { info in
             guard let id = info[kCGWindowNumber as String] as? CGWindowID,
                   info[kCGWindowLayer as String] as? Int == 0,
+                  info[kCGWindowAlpha as String] as? Double ?? 1 > 0,
                   info[kCGWindowOwnerPID as String] as? pid_t != own,
                   let bounds = info[kCGWindowBounds as String],
                   let frame = CGRect(dictionaryRepresentation: bounds as! CFDictionary),
                   frame.width > 50, frame.height > 50 else { return nil }
-            return (id, info[kCGWindowOwnerName as String] as? String ?? "", frame)
+            return (id, frame)
         }
     }
 
     func beginSelection() {
-        let candidates = onPick == nil ? [] : Self.visibleWindows()
+        let candidates = areaOnly ? [] : Self.visibleWindows()
         let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
         for screen in NSScreen.screens {
             let window = KeyableOverlayWindow(
@@ -70,31 +74,24 @@ final class SelectionOverlayWindow {
             let overlayView = SelectionOverlayView(frame: screen.frame)
             overlayView.cursor = cursor
             overlayView.onSelection = { [weak self] rect in
-                self?.completion(SelectedRegion(localRect: rect, on: screen))
+                self?.completion(.region(SelectedRegion(localRect: rect, on: screen)))
             }
             overlayView.onCancel = { [weak self] in
                 self?.completion(nil)
             }
-            if let onPick {
-                overlayView.hint = [
-                    .text("Drag over an area or click a window"), .key("return"), .text("whole screen"), .key("esc"), .text("cancel"),
-                ]
+
+            if !areaOnly {
                 overlayView.clickableWindows = candidates.map { window in
-                    .init(id: window.id, name: window.name, rect: NSRect(
+                    .init(id: window.id, rect: NSRect(
                         x: window.frame.minX - screen.frame.minX,
                         y: primaryTop - window.frame.maxY - screen.frame.minY,
                         width: window.frame.width, height: window.frame.height
                     ))
                 }
-                overlayView.onWindow = { onPick(.window($0)) }
-                overlayView.onWholeScreen = {
-                    // The overlay with keyboard focus is not always the one
-                    // the pointer is on.
-                    let mouse = NSEvent.mouseLocation
-                    let target = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? screen
-                    onPick(.screen(target.displayID))
-                }
+                overlayView.onWindow = { [weak self] in self?.completion(.window($0)) }
+                overlayView.onWholeScreen = { [weak self] in self?.completion(.screen(screen.displayID)) }
             }
+            overlayView.showMessage(repeatKeys: repeatKeys)
 
             window.contentView = overlayView
             window.makeKeyAndOrderFront(nil)
@@ -103,6 +100,12 @@ final class SelectionOverlayWindow {
         }
 
         cursor.push()
+    }
+
+    func pickWholeScreen() {
+        let mouse = NSEvent.mouseLocation
+        let view = overlayViews.first { $0.window.map { NSMouseInRect(mouse, $0.frame, false) } ?? false }
+        (view ?? overlayViews.first)?.pickWholeScreen()
     }
 
     /// The overlay view hosting a bar-initiated drag; the drag stays bound to

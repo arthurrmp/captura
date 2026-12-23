@@ -19,7 +19,7 @@ enum SettingsPage: Int, CaseIterable, Identifiable {
         switch self {
         case .general: "gearshape"
         case .screenshots: "camera.viewfinder"
-        case .recording: "record.circle"
+        case .recording: "video"
         case .shortcuts: "keyboard"
         }
     }
@@ -216,6 +216,7 @@ private struct SwitchRow: View {
 
 private struct GeneralPage: View {
     @ObservedObject var preferences: Preferences
+    @ObservedObject private var updates = Updates.shared
 
     private static let languages = [
         ("auto", "The language of this Mac"), ("en", "English"), ("pt-BR", "Portugu\u{00EA}s (Brasil)"),
@@ -234,11 +235,14 @@ private struct GeneralPage: View {
                     detail: "Shortcuts work without it. To bring it back, open Captura again.",
                     isOn: $preferences.showMenuBarIcon
                 )
-                SwitchRow(
-                    title: "Hide sensitive pictures in Recents",
-                    detail: "Blurs nudity. Your Mac checks this itself, nothing is sent anywhere.",
-                    isOn: $preferences.censorSensitiveCaptures
-                )
+            }
+            if updates.isOn {
+                SettingsGroup(title: "Updates") {
+                    SwitchRow(title: "Look for new versions", detail: "Once a day. You decide when to install.", isOn: $updates.isAutomatic)
+                    SettingsRow(title: updates.waiting.map { "Version \($0) is ready" } ?? "Version \(version)", detail: lastCheck) {
+                        Button(updates.waiting == nil ? "Look now" : "Update\u{2026}", action: updates.check).buttonStyle(.quiet)
+                    }
+                }
             }
             SettingsGroup(title: "Files") {
                 SettingsRow(title: "Save to", detail: folder) {
@@ -251,6 +255,12 @@ private struct GeneralPage: View {
                 }
             }
         }
+    }
+
+    private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "" }
+
+    private var lastCheck: String? {
+        updates.lastCheck.map { "Last looked \($0.formatted(.relative(presentation: .named)))." }
     }
 
     private var folder: String {
@@ -275,10 +285,11 @@ private struct GeneralPage: View {
 
 private struct ScreenshotsPage: View {
     @ObservedObject var preferences: Preferences
+    @State private var lit: ScreenshotsHint?
 
     var body: some View {
         SettingsScroll {
-            ScreenshotsStage(preferences: preferences)
+            ScreenshotsStage(preferences: preferences, lit: lit)
         } content: {
             SettingsGroup(title: "File size") {
                 SettingsRow(title: "Format", detail: "PNG opens everywhere. HEIC is smallest for photos.") {
@@ -287,27 +298,41 @@ private struct ScreenshotsPage: View {
                         selection: $preferences.imageFormat
                     )
                 }
+                .onHover { point(.file, $0) }
                 SwitchRow(
                     title: "Make files smaller", detail: "Looks the same. Turn it off if you need exact colors.",
                     isOn: $preferences.compactFiles
                 )
+                .onHover { point(.file, $0) }
                 SwitchRow(
                     title: "Save at half size", detail: "The smallest files, with softer text.",
                     isOn: $preferences.standardResolution
                 )
+                .onHover { point(.file, $0) }
             }
             SettingsGroup(title: "Look") {
-                SwitchRow(title: "Shadow around windows", isOn: $preferences.includeWindowShadow)
-                SwitchRow(title: "Round corners on areas", isOn: $preferences.roundedAreaCorners)
+                SwitchRow(title: "Shadow around windows", isOn: $preferences.includeWindowShadow).onHover { point(.window, $0) }
+                SwitchRow(title: "Round corners on areas", isOn: $preferences.roundedAreaCorners).onHover { point(.area, $0) }
             }
             SettingsGroup(title: "After each screenshot") {
                 SwitchRow(title: "Copy it", detail: "Ready to paste right away.", isOn: $preferences.copyToClipboardAfterCapture)
+                    .onHover { point(.copy, $0) }
                 SwitchRow(
                     title: "Save it to \(preferences.saveDirectory.lastPathComponent)",
                     detail: "Without this, screenshots only stay in Recents.", isOn: $preferences.autoSaveToFolder
                 )
+                .onHover { point(.save, $0) }
+                SwitchRow(
+                    title: "Open the editor", detail: "Without this, a small picture waits in the corner for a moment.",
+                    isOn: $preferences.openEditorAfterCapture
+                )
+                .onHover { point(.editor, $0) }
             }
         }
+    }
+
+    private func point(_ row: ScreenshotsHint, _ isInside: Bool) {
+        if isInside { lit = row } else if lit == row { lit = nil }
     }
 }
 
@@ -368,11 +393,11 @@ struct ShortcutAction: Identifiable {
     static let screenshots = [
         ShortcutAction(title: "Area", icon: "rectangle.dashed", path: \.areaHotkey),
         ShortcutAction(title: "Window", icon: "macwindow", path: \.windowHotkey),
-        ShortcutAction(title: "Whole screen", icon: "desktopcomputer", path: \.fullscreenHotkey),
+        ShortcutAction(title: "Whole screen", icon: "display", path: \.fullscreenHotkey),
         ShortcutAction(title: "Scrolling page", icon: "arrow.up.and.down.text.horizontal", path: \.scrollCaptureHotkey),
         ShortcutAction(title: "The same area again", icon: "arrow.counterclockwise", path: \.repeatLastHotkey),
     ]
-    static let record = ShortcutAction(title: "Record the screen", icon: "record.circle", path: \.recordHotkey)
+    static let record = ShortcutAction(title: "Record the screen", icon: "video", path: \.recordHotkey)
     static let tools = [
         record,
         ShortcutAction(title: "Copy text from the screen", icon: "text.viewfinder", path: \.ocrCaptureHotkey),

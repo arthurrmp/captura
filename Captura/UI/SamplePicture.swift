@@ -126,6 +126,16 @@ enum SamplePicture {
         }
     }()
 
+    /// An area of the page: the photo, the price and the button.
+    static let area: NSImage = {
+        let size = NSSize(width: 512, height: 320)
+        return draw(size) { _ in
+            NSColor.white.setFill()
+            NSRect(origin: .zero, size: size).fill()
+            page.draw(in: NSRect(x: 66, y: 16, width: 380, height: 288), from: NSRect(x: 370, y: 137, width: 380, height: 288), operation: .copy, fraction: 1)
+        }
+    }()
+
     static func draw(_ size: NSSize, _ body: (CGContext) -> Void) -> NSImage {
         let context = CGContext(
             data: nil, width: Int(size.width * 2), height: Int(size.height * 2), bitsPerComponent: 8, bytesPerRow: 0,

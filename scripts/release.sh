@@ -8,11 +8,14 @@
 #        xcrun notarytool store-credentials captura-notary \
 #          --apple-id <apple-id-email> --team-id 7YSH7252WC
 #      (generate an app-specific password at appleid.apple.com)
-#   3. Optional: a Developer ID provisioning profile carrying the
-#      SensitiveContentAnalysis entitlement at
-#      assets/CapturaDeveloperID.provisionprofile. Without it, that
-#      entitlement is stripped and the "blur sensitive captures" analysis
-#      silently no-ops (macOS falls back to never flagging).
+#   3. The update signing key, in the login keychain (account "captura"). Its
+#      public half is SUPublicEDKey in Info.plist. Without this exact key,
+#      installed copies refuse every update. Back it up once with:
+#        build/xc/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys \
+#          --account captura -x <file>
+#
+# The result is build/release: upload the zip and appcast.xml to the folder
+# that UPDATE_FEED in project.yml points to.
 #
 # Usage: scripts/release.sh [--skip-notarize]
 set -euo pipefail
@@ -26,8 +29,17 @@ VERSION="$(sed -n 's/^ *MARKETING_VERSION: *"\([^"]*\)".*/\1/p' project.yml | he
 BUILD_NUM="$(sed -n 's/^ *CURRENT_PROJECT_VERSION: *\([0-9][0-9]*\).*/\1/p' project.yml | head -1)"
 
 # 1. Release build (no DEBUG define: dev/preview hooks compiled out).
-scripts/build.sh release
-APP="build/cli/Captura.app"
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+OUT="build/release"
+WORK="build/release-work"
+rm -rf "$WORK"
+mkdir -p "$OUT" "$WORK"
+xcodebuild -scheme Captura -configuration Release -derivedDataPath build/xc \
+  -allowProvisioningUpdates -quiet ${UPDATE_FEED:+UPDATE_FEED="$UPDATE_FEED"} build
+APP="$WORK/Captura.app"
+ditto build/xc/Build/Products/Release/Captura.app "$APP"
+rm -f "$APP/Contents/embedded.provisionprofile"
+FEED="$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$APP/Contents/Info.plist")"
 
 # 2. Developer ID signing with hardened runtime.
 IDENTITY="$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)"
@@ -39,47 +51,24 @@ if [[ -z "$IDENTITY" ]]; then
   exit 1
 fi
 
-ENTITLEMENTS="Captura/Captura.entitlements"
-PROFILE="assets/CapturaDeveloperID.provisionprofile"
-# The SCA entitlement may only be claimed when the embedded profile actually
-# authorizes it, otherwise AMFI kills the app at launch. Apple grants it to
-# Developer ID (Direct) profiles only after approving the capability for
-# direct distribution, so check the profile's contents, not just presence.
-if [[ -f "$PROFILE" ]] && security cms -D -i "$PROFILE" 2>/dev/null | grep -q sensitivecontentanalysis; then
-  echo "Embedding Developer ID provisioning profile (SensitiveContentAnalysis enabled)..."
-  cp "$PROFILE" "$APP/Contents/embedded.provisionprofile"
-else
-  echo ""
-  if [[ -f "$PROFILE" ]]; then
-    echo "WARNING: $PROFILE does not authorize the SensitiveContentAnalysis"
-    echo "entitlement (Apple hasn't cleared it for Developer ID distribution"
-    echo "on this account). Stripping it: sensitive-capture blurring will be"
-    echo "silently disabled in this build. Once Apple includes the capability"
-    echo "in Direct-distribution profiles, regenerate the profile and rebuild."
-    # Still embed: harmless without the entitlement claim, and future-proof.
-    cp "$PROFILE" "$APP/Contents/embedded.provisionprofile"
-  else
-    echo "WARNING: no Developer ID provisioning profile at $PROFILE."
-    echo "Stripping the SensitiveContentAnalysis entitlement: sensitive-capture"
-    echo "blurring will be disabled in this build."
-  fi
-  echo ""
-  STRIPPED="build/cli/entitlements-release.plist"
-  cp "$ENTITLEMENTS" "$STRIPPED"
-  /usr/libexec/PlistBuddy -c "Delete :com.apple.developer.sensitivecontentanalysis.client" "$STRIPPED" 2>/dev/null || true
-  ENTITLEMENTS="$STRIPPED"
-fi
-
 echo "Signing with: $IDENTITY"
-codesign --force --deep --sign "$IDENTITY" \
+# Sparkle's helpers first, from the inside out, each with its own entitlements.
+SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
+sign() { codesign --force --sign "$IDENTITY" --options runtime --timestamp "$@"; }
+sign "$SPARKLE/Versions/B/XPCServices/Installer.xpc"
+sign --preserve-metadata=entitlements "$SPARKLE/Versions/B/XPCServices/Downloader.xpc"
+sign "$SPARKLE/Versions/B/Autoupdate"
+sign "$SPARKLE/Versions/B/Updater.app"
+sign "$SPARKLE"
+codesign --force --sign "$IDENTITY" \
   --options runtime \
   --timestamp \
-  --entitlements "$ENTITLEMENTS" \
+  --entitlements Captura/Captura.entitlements \
   "$APP"
-codesign --verify --strict --verbose=2 "$APP"
+codesign --verify --deep --strict --verbose=2 "$APP"
 
 # 3. Notarize + staple.
-ZIP="build/cli/Captura-$VERSION.zip"
+ZIP="$OUT/Captura-$VERSION.zip"
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
 
@@ -94,6 +83,14 @@ else
   ditto -c -k --keepParent "$APP" "$ZIP"
   echo "Gatekeeper check:"
   spctl --assess --type execute --verbose=2 "$APP" || true
+fi
+
+# 4. The signed list of versions. It must be uploaded together with the zip.
+if [[ -n "$FEED" ]]; then
+  build/xc/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_appcast \
+    --account captura --download-url-prefix "${FEED%/*}/" "$OUT"
+else
+  echo "No UPDATE_FEED in project.yml: this build cannot update itself."
 fi
 
 echo ""

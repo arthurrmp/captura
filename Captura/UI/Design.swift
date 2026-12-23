@@ -353,7 +353,7 @@ extension View {
     func floatingBar(hasShadow: Bool = false) -> some View { floating(in: Capsule(), hasShadow: hasShadow) }
 
     /// The same glass for something taller than one row.
-    func floatingPanel() -> some View { floating(in: .panel) }
+    func floatingPanel(hasShadow: Bool = false) -> some View { floating(in: .panel, hasShadow: hasShadow) }
 
     private func floating(in shape: some Shape, hasShadow: Bool = false) -> some View {
         // A little shade on the glass: white words must stay readable when a
@@ -375,6 +375,7 @@ enum Bar {
 struct BarIcon: View {
     let icon: String
     let label: String
+    var keys: String?
     var size = Bar.control
     let action: () -> Void
 
@@ -390,7 +391,7 @@ struct BarIcon: View {
             }
             .buttonStyle(.plain)
         }
-        .help(label)
+        .hint(label, keys)
         .accessibilityLabel(label)
     }
 }

@@ -18,7 +18,9 @@ colors, buttons or corner sizes.
    area, hovering a window, recording, scrolling: always the same frame
    (`AreaFrame`, `OverlayLabel.frame`).
 4. **Show the setting, do not only describe it.** Each settings page starts
-   with a picture that changes when a switch below it changes. The numbers in
+   with one real scene (a desktop, a keyboard) that changes when a switch below
+   it changes, and follows the row pointed at. No loose numbers or comparisons
+   that need explaining. The numbers in
    it are real.
 5. **One filled button per screen.** It is the thing most people do next, and
    it says what it does: Copy, Record, Continue. Everything else is quiet.
@@ -33,9 +35,19 @@ As native as possible. If macOS already draws it, let macOS draw it.
 
 - **Window tools go in the window's real toolbar** (`.toolbar`), on the line of
   the window buttons. macOS draws the glass and groups them.
+- **Copy in a toolbar is solid white** with its name (dark letters).
+- **Hints use `.hint("Name", "key")`**, never `.help`: the same small dark capsule
+  everywhere, with the key in a keycap.
 - **Bars over other apps** use `floatingBar()`: real liquid glass, always a
   capsule, always 52 points high with 6 points around the controls. Same height,
   so the same round ends everywhere.
+- **One selector in a row.** The capture bar asks one question: what do you want
+  to get (Photo, Video, Scroll, Text)? The pointer says where it comes from: drag
+  an area, click a window, or press "Whole screen" in the message at the top.
+  Photo and Video work the same. Video is a camera (`video`) everywhere.
+- **A new screenshot waits in a card** (`CaptureCard`) in the corner: glass
+  `.panel`, 8 points of rim, the picture with `.item` corners inside. At rest it
+  only says what already happened ("Copied"); the buttons come with the pointer.
 - **Glass gets a little shade** (graphite, 50%), so white words stay readable
   over a white page. Never cover it more than that.
 

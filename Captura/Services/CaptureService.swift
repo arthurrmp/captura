@@ -32,13 +32,11 @@ extension SelectedRegion {
 @MainActor
 final class CaptureService {
     private var selectionOverlay: SelectionOverlayWindow?
-    private var windowPicker: WindowPickerOverlay?
-    private var screenPicker: ScreenPickerOverlay?
 
-    /// True while a selection UI (crosshair, window picker, or screen picker)
-    /// is on screen. Entry points must not start a second one: replacing the
-    /// stored overlay drops the only reference to live screenSaver-level windows.
-    var isSelectionActive: Bool { selectionOverlay != nil || windowPicker != nil || screenPicker != nil }
+    /// True while a selection UI is on screen. Entry points must not start a
+    /// second one: replacing the stored overlay drops the only reference to
+    /// live screenSaver-level windows.
+    var isSelectionActive: Bool { selectionOverlay != nil }
 
     /// The most recent area selection, kept for "repeat last capture".
     var lastRegion: SelectedRegion? {
@@ -55,18 +53,37 @@ final class CaptureService {
         }
     }
 
-    /// Runs the crosshair area-selection UI without capturing anything.
-    /// `afterFlash` plays the capture flash before dismissing (set false when
-    /// the selection leads to another UI, like scrolling capture).
+    /// Asks for an area, nothing else. Nothing is captured yet.
     func selectRegion(afterFlash: Bool = true, cursor: NSCursor = .capture, completion: @escaping (SelectedRegion?) -> Void) {
+        select(areaOnly: true, afterFlash: afterFlash, cursor: cursor) { target in
+            if case .region(let region) = target { completion(region) } else { completion(nil) }
+        }
+    }
+
+    /// Asks what to capture: drag an area, click a window, or press the button
+    /// for the whole screen. The same for a photo and a video.
+    /// `afterFlash` plays the capture flash before dismissing (set false when
+    /// the selection leads to another UI, like the recording bar).
+    /// `repeatKeys` is the shortcut that takes the whole screen when it is
+    /// pressed again.
+    func selectTarget(afterFlash: Bool, repeatKeys: String? = nil, completion: @escaping (CaptureTarget?) -> Void) {
+        select(areaOnly: false, repeatKeys: repeatKeys, afterFlash: afterFlash, cursor: .capture, completion: completion)
+    }
+
+    /// The same as the button in the message, for the screen with the pointer.
+    func pickWholeScreen() { selectionOverlay?.pickWholeScreen() }
+
+    private func select(areaOnly: Bool, repeatKeys: String? = nil, afterFlash: Bool, cursor: NSCursor, completion: @escaping (CaptureTarget?) -> Void) {
         guard !isSelectionActive else {
             completion(nil)
             return
         }
-        selectionOverlay = SelectionOverlayWindow(cursor: cursor) { [weak self] region in
-            self?.selectionOverlay?.close(afterFlash: afterFlash && region != nil)
+        selectionOverlay = SelectionOverlayWindow(cursor: cursor, areaOnly: areaOnly, repeatKeys: repeatKeys) { [weak self] target in
+            var isRegion = false
+            if case .region = target { isRegion = true }
+            self?.selectionOverlay?.close(afterFlash: afterFlash && isRegion)
             self?.selectionOverlay = nil
-            completion(region)
+            completion(target)
         }
         selectionOverlay?.beginSelection()
     }
@@ -77,28 +94,7 @@ final class CaptureService {
     func dismissSelectionUI() {
         selectionOverlay?.close()
         selectionOverlay = nil
-        windowPicker?.close()
-        windowPicker = nil
-        screenPicker?.close()
-        screenPicker = nil
     }
-
-    /// Runs the click-to-capture screen picker UI without capturing anything.
-    func selectScreen(completion: @escaping (NSScreen?) -> Void) {
-        guard !isSelectionActive else {
-            completion(nil)
-            return
-        }
-        screenPicker = ScreenPickerOverlay { [weak self] screen in
-            self?.screenPicker?.close()
-            self?.screenPicker = nil
-            completion(screen)
-        }
-        screenPicker?.beginSelection()
-    }
-
-    /// True only while the crosshair (area) selection overlay is up.
-    var isAreaSelectionActive: Bool { selectionOverlay != nil }
 
     /// Forwards a drag that started on the mode picker bar into the live
     /// crosshair overlay. AppKit binds the event stream to the window that
@@ -117,51 +113,6 @@ final class CaptureService {
         Task {
             let image = await captureRegion(region, roundedCorners: roundedCorners)
             await MainActor.run { completion(image) }
-        }
-    }
-
-    /// Runs the window-picker UI without capturing anything.
-    func selectWindow(completion: @escaping (CGWindowID?) -> Void) {
-        guard !isSelectionActive else {
-            completion(nil)
-            return
-        }
-        windowPicker = WindowPickerOverlay { [weak self] windowID in
-            self?.windowPicker?.close()
-            self?.windowPicker = nil
-            completion(windowID)
-        }
-        windowPicker?.beginSelection()
-    }
-
-    /// Picks what to record: an area, a window, or a whole screen.
-    func selectRecordingTarget(completion: @escaping (RecordingTarget?) -> Void) {
-        guard !isSelectionActive else {
-            completion(nil)
-            return
-        }
-        func finish(_ target: RecordingTarget?) {
-            selectionOverlay?.close()
-            selectionOverlay = nil
-            completion(target)
-        }
-        selectionOverlay = SelectionOverlayWindow(
-            onPick: { finish($0) },
-            completion: { finish($0.map(RecordingTarget.region)) }
-        )
-        selectionOverlay?.beginSelection()
-    }
-
-    func startWindowCapture(shadow: Bool, completion: @escaping (NSImage?) -> Void) {
-        selectWindow { [weak self] windowID in
-            guard let self, let windowID else {
-                completion(nil)
-                return
-            }
-            Task {
-                let image = await self.captureWindowImage(windowID: windowID, shadow: shadow)
-                await MainActor.run { completion(image) }
-            }
         }
     }
 

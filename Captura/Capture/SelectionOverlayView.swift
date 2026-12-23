@@ -1,17 +1,16 @@
 import AppKit
 import QuartzCore
+import SwiftUI
 
 final class SelectionOverlayView: NSView {
     var onSelection: ((CGRect) -> Void)?
     var onCancel: (() -> Void)?
     var cursor: NSCursor = .capture
-    var hint: [OverlayLabel.Part] = [.text("Drag over an area"), .key("tab"), .text("other modes"), .key("esc"), .text("cancel")]
 
-    /// Recording also accepts a window (a click) and the whole screen
-    /// (Return); both stay nil for plain area captures.
+    /// A click picks a window, and the button in the message the whole
+    /// screen. Both stay nil when only an area makes sense.
     struct ClickableWindow {
         let id: CGWindowID
-        let name: String
         /// In this view's coordinates.
         let rect: NSRect
     }
@@ -20,11 +19,21 @@ final class SelectionOverlayView: NSView {
     var onWindow: ((CGWindowID) -> Void)?
     var onWholeScreen: (() -> Void)?
 
+    private var message: NSView?
+    private var pointsAtWholeScreen = false { didSet { needsDisplay = true } }
+
+    private var isOverMessage: Bool {
+        guard let message, !message.isHidden, let mouseLocation else { return false }
+        return message.frame.contains(mouseLocation)
+    }
+
     private var hoveredWindow: ClickableWindow? {
-        guard onWindow != nil, let mouseLocation else { return nil }
+        guard onWindow != nil, !isOverMessage, let mouseLocation else { return nil }
         return clickableWindows.first { $0.rect.contains(mouseLocation) }
     }
 
+    /// Where the button went down. `startPoint` can move during a drag.
+    private var pressStart: NSPoint?
     private var startPoint: NSPoint?
     private var lastDragPoint: NSPoint?
     private var currentRect: NSRect?
@@ -81,13 +90,17 @@ final class SelectionOverlayView: NSView {
             return
         }
 
-        let window = currentRect == nil ? hoveredWindow : nil
-        NSColor.black.withAlphaComponent(window == nil ? 0.3 : 0.45).setFill()
+        NSColor.black.withAlphaComponent(pointsAtWholeScreen ? 0.1 : 0.3).setFill()
         bounds.fill()
 
         guard let rect = currentRect else {
-            if let window { drawWindowHighlight(window) } else { drawCrosshair() }
-            drawHint()
+            if pointsAtWholeScreen {
+                // Inside the screen, clear of the round corners of the glass.
+                OverlayLabel.frame(around: bounds.insetBy(dx: 14, dy: 14), radius: 20)
+            } else if !isOverMessage {
+                if let window = hoveredWindow { drawWindowHighlight(window) }
+                drawCrosshair()
+            }
             return
         }
 
@@ -145,14 +158,29 @@ final class SelectionOverlayView: NSView {
         NSColor.black.withAlphaComponent(0.01).setFill()
         shape.fill()
         NSGraphicsContext.current?.compositingOperation = .sourceOver
-        OverlayLabel.frame(around: window.rect, radius: 16)
-        guard !window.name.isEmpty else { return }
-        OverlayLabel.draw([.text("Click to record \(window.name)")], center: NSPoint(x: window.rect.midX, y: window.rect.midY), within: bounds)
+        // A window that fills the screen: the frame stays inside the screen.
+        OverlayLabel.frame(around: window.rect.intersection(bounds.insetBy(dx: 6, dy: 6)), radius: 16)
     }
 
-    private func drawHint() {
-        guard mouseLocation != nil, startPoint == nil else { return }
-        OverlayLabel.draw(hint, center: NSPoint(x: bounds.midX, y: bounds.maxY - 90))
+    /// Says what the mouse does here, with a button for the whole screen.
+    func showMessage(repeatKeys: String? = nil) {
+        let wholeScreen: (() -> Void)? = onWholeScreen == nil ? nil : { [weak self] in self?.pickWholeScreen() }
+        let view = MessageHost(rootView: OverlayMessage(
+            onWholeScreen: wholeScreen, repeatKeys: repeatKeys,
+            onPoint: { [weak self] in self?.pointsAtWholeScreen = $0 },
+            onCancel: { [weak self] in
+                guard let self, !selectionLocked else { return }
+                onCancel?()
+            }
+        ))
+        let size = view.fittingSize
+        view.frame = NSRect(
+            x: (bounds.midX - size.width / 2).rounded(), y: bounds.maxY - 90 - (size.height / 2).rounded(),
+            width: size.width, height: size.height
+        )
+        view.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin]
+        addSubview(view)
+        message = view
     }
 
     private func beginFlash(for rect: NSRect) {
@@ -224,7 +252,7 @@ final class SelectionOverlayView: NSView {
         mouseLocation = convert(event.locationInWindow, from: nil)
         // The overlay panel is non-activating, so Captura stays inactive and
         // cursor rects aren't honored; re-assert the reticle on every move.
-        cursor.set()
+        (isOverMessage ? NSCursor.arrow : cursor).set()
         needsDisplay = true
     }
 
@@ -245,7 +273,7 @@ final class SelectionOverlayView: NSView {
         switch phase {
         case .began: beginDrag(at: point, modifiers: modifiers)
         case .moved: continueDrag(to: point, modifiers: modifiers)
-        case .ended: finishDrag()
+        case .ended: finishDrag(canClick: false)
         }
     }
 
@@ -253,6 +281,7 @@ final class SelectionOverlayView: NSView {
         startPoint = point
         lastDragPoint = point
         mouseLocation = point
+        pressStart = point
         currentRect = nil
         animationTargetRect = nil
         optionAnchor = nil
@@ -261,6 +290,7 @@ final class SelectionOverlayView: NSView {
 
     private func continueDrag(to current: NSPoint, modifiers: NSEvent.ModifierFlags) {
         guard let start = startPoint else { return }
+        message?.isHidden = true
         lastDragPoint = current
         updateOptionAnchor(modifiers: modifiers)
         let target = selectionRect(from: start, to: current, modifiers: modifiers)
@@ -395,7 +425,7 @@ final class SelectionOverlayView: NSView {
         finishDrag()
     }
 
-    private func finishDrag() {
+    private func finishDrag(canClick: Bool = true) {
         defer {
             startPoint = nil
             lastDragPoint = nil
@@ -406,11 +436,12 @@ final class SelectionOverlayView: NSView {
         guard let rect = finalRect, rect.width > 2, rect.height > 2 else {
             currentRect = nil
             animationTargetRect = nil
+            message?.isHidden = false
             needsDisplay = true
-            // A click, not a drag: in recording mode that picks the window.
-            if startPoint != nil, let window = hoveredWindow {
-                selectionLocked = true
-                onWindow?(window.id)
+            // A click, not a very thin drag: that picks the window.
+            if canClick, let from = pressStart, let to = lastDragPoint, hypot(to.x - from.x, to.y - from.y) < 4,
+               let window = hoveredWindow {
+                pick { onWindow?(window.id) }
             }
             return
         }
@@ -418,19 +449,102 @@ final class SelectionOverlayView: NSView {
         onSelection?(rect)
     }
 
+    /// Not in the middle of a drag: that is an area.
+    func pickWholeScreen() {
+        guard startPoint == nil, let onWholeScreen else { return }
+        pick(onWholeScreen)
+    }
+
+    private func pick(_ action: () -> Void) {
+        guard !selectionLocked else { return }
+        selectionLocked = true
+        message?.isHidden = true
+        needsDisplay = true
+        Haptics.tap()
+        action()
+    }
+
     override func keyDown(with event: NSEvent) {
         // Once the selection is locked the completion has fired; Esc during
         // the flash would deliver a second, cancelling callback.
         guard !selectionLocked else { return }
-        switch event.keyCode {
-        case 53: // Escape
-            onCancel?()
-        case 36, 76: // Return, Enter
-            guard let onWholeScreen else { return }
-            selectionLocked = true
-            onWholeScreen()
-        default:
-            break
-        }
+        if event.keyCode == 53 { onCancel?() } // Escape
     }
+}
+
+private struct OverlayMessage: View {
+    /// Nil when only an area makes sense.
+    let onWholeScreen: (() -> Void)?
+    let repeatKeys: String?
+    let onPoint: (Bool) -> Void
+    let onCancel: () -> Void
+    @State private var isHovered = false
+    @State private var isOverCancel = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Text(onWholeScreen == nil ? "Drag over an area" : "Drag an area, click a window, or")
+                .font(.system(size: 13, weight: .medium))
+            if let onWholeScreen {
+                Button(action: onWholeScreen) {
+                    HStack(spacing: 8) {
+                        Text("Whole screen")
+                        if let repeatKeys {
+                            Text(repeatKeys).font(.system(size: 12, weight: .medium)).opacity(0.7)
+                        }
+                    }
+                }
+                    .buttonStyle(MessageButton(isHovered: isHovered))
+                    .onHover {
+                        isHovered = $0
+                        onPoint($0)
+                    }
+                    .padding(.leading, 9)
+            }
+            Button(action: onCancel) {
+                HStack(spacing: 6) {
+                    Text("esc")
+                        .font(.system(size: 11, weight: .semibold))
+                        .padding(.horizontal, 7)
+                        .frame(height: 20)
+                        .background(RoundedRectangle.small.fill(.white.opacity(0.14)))
+                    Text("Cancel").font(.system(size: 13, weight: .medium))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .opacity(isOverCancel ? 1 : 0.8)
+            .onHover { isOverCancel = $0 }
+            .padding(.leading, 14)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 16)
+        .frame(height: 40)
+        .background(Capsule().fill(Design.graphite.opacity(0.86)))
+        .overlay(Capsule().strokeBorder(.white.opacity(0.14), lineWidth: 1))
+        .environment(\.colorScheme, .dark)
+        .padding(2)
+        .fixedSize()
+    }
+}
+
+private struct MessageButton: ButtonStyle {
+    let isHovered: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(isHovered ? Design.graphite : .white)
+            .padding(.horizontal, 13)
+            .frame(height: 28)
+            .background(Capsule().fill(.white.opacity(isHovered ? 1 : 0.24)))
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .contentShape(Capsule())
+    }
+}
+
+/// The overlay on a second screen has no keyboard focus: its first click must
+/// count too.
+private final class MessageHost: NSHostingView<OverlayMessage> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }

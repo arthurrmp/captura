@@ -28,6 +28,10 @@ enum Gallery {
         }
         keepWindowsBehindTheDesktop()
         showBackdrop()
+        if only.contains("updates") {
+            Updates.shared.gallery()
+            only = ["settings-general", "menu"]
+        }
 
         for (index, name) in settingsTabs.enumerated() where wants("settings-\(name)") {
             await window("settings-\(name)", settings(state, tab: index), settle: name == "screenshots" ? 4 : 0.9)
@@ -70,6 +74,19 @@ enum Gallery {
         }
         if wants("hud") { await hud() }
         if wants("choose") { await choose(state) }
+        if wants("modes") { await modes(state) }
+        // Two halves that can run side by side.
+        if wants("stage") {
+            for (name, hint) in [("rest", nil), ("file", .file), ("window", .window), ("area", .area), ("copy", .copy), ("save", .save), ("editor", .editor)] as [(String, ScreenshotsHint?)] {
+                let view = NSHostingView(rootView: ScreenshotsStage(preferences: state.preferences, lit: hint).environment(\.stageBleed, 0).frame(width: 574))
+                let stage = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 574, height: 212), styleMask: .borderless, backing: .buffered, defer: false)
+                stage.contentView = view
+                await window("stage-\(name)", stage, settle: 1.3)
+            }
+        }
+        if wants("card-use") { await card(looks: false) }
+        if wants("card-look") { await card(looks: true) }
+        if only.contains("card-real") { await realCard(state) }
         if wants("record") { await record(state) }
         if wants("scroll") { await scroll() }
         if wants("player") { await player() }
@@ -163,6 +180,7 @@ enum Gallery {
         let tools = misses(42, size.width / 2 - 205, size.width / 2 + 205)
         print("\(tools.count <= 5 ? "PASS" : "FAIL") arrow cursor over the tools \(tools.map { $0 - size.width / 2 })")
         print("\(canvas.testIsOverChrome(NSPoint(x: size.width / 2, y: size.height / 2)) ? "FAIL" : "PASS") drawing cursor over the picture")
+        await hints(window, "editor")
         window.setContentSize(window.contentMinSize)
         await wait(0.6)
         await picture("editor-small", around: window.frame.insetBy(dx: -40, dy: -40))
@@ -172,6 +190,35 @@ enum Gallery {
         await picture("editor-zoomed", around: window.frame.insetBy(dx: -40, dy: -40))
         window.close()
         await wait(0.3)
+    }
+
+    /// Every hint of a window: is it there, how large is the area, and one
+    /// picture from each end of the window.
+    private static func hints(_ window: NSWindow, _ name: String) async {
+        func all(_ view: NSView) -> [HintView] { (view as? HintView).map { [$0] } ?? view.subviews.flatMap(all) }
+        let found = all(window.contentView?.superview ?? window.contentView!)
+        for view in found {
+            let frame = view.convert(view.bounds, to: nil)
+            print("hint \(name): \(view.text) \(view.keys ?? "-") \(Int(frame.width))x\(Int(frame.height)) at \(Int(frame.midX)),\(Int(frame.midY))")
+        }
+        // As when the pointer comes and goes.
+        if let view = found.last, let event = NSEvent.enterExitEvent(
+            with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil
+        ) {
+            view.mouseEntered(with: event)
+            await wait(0.3)
+            let early = HintPanel.shared.isVisible
+            await wait(0.6)
+            let shown = HintPanel.shared.isVisible
+            view.mouseExited(with: event)
+            print("\(!early && shown && !HintPanel.shared.isVisible ? "PASS" : "FAIL") \(name) hint comes and goes")
+        }
+        for (index, view) in [found.first, found.last, found.first { $0.text == "Translate" }].compactMap({ $0 }).enumerated() {
+            HintPanel.shared.show(view)
+            await wait(0.4)
+            await picture("hint-\(name)-\(index)", around: window.frame.insetBy(dx: -40, dy: -40))
+            HintPanel.shared.hide()
+        }
     }
 
     private static func hud() async {
@@ -189,11 +236,22 @@ enum Gallery {
         overlay.isReleasedWhenClosed = false
         overlay.level = .screenSaver
         let view = SelectionOverlayView(frame: screen.frame)
+        view.onWindow = { _ in }
+        view.onWholeScreen = {}
+        view.showMessage(repeatKeys: state.preferences.areaHotkey?.displayString)
         overlay.contentView = view
         overlay.orderFrontRegardless()
-        CaptureModePicker.show(selected: .area, onSelect: { _ in }, onDrag: { _, _, _ in })
+        CaptureModePicker.show(selected: .photo, onSelect: { _ in }, onDrag: { _, _, _ in })
         await wait(0.6)
         await picture("choose-start", around: screen.frame)
+        let page = NSRect(x: 300, y: screen.frame.height - 700, width: 800, height: 500)
+        view.clickableWindows = [.init(id: 1, rect: page)]
+        NSEvent.mouseEvent(
+            with: .mouseMoved, location: NSPoint(x: page.midX, y: page.minY + 90), modifierFlags: [], timestamp: 0,
+            windowNumber: overlay.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+        ).map(view.mouseMoved)
+        await wait(0.2)
+        await picture("choose-window", around: screen.frame)
         let top = screen.frame.height
         view.externalDrag(.began, at: NSPoint(x: 330, y: top - 230), modifiers: [])
         view.externalDrag(.moved, at: NSPoint(x: 900, y: top - 600), modifiers: [])
@@ -202,6 +260,266 @@ enum Gallery {
         CaptureModePicker.hide()
         overlay.orderOut(nil)
         await wait(0.3)
+    }
+
+    /// The bar and the overlay of the running app, without the real mouse:
+    /// every way to change the mode and to say what to capture.
+    private static func modes(_ state: AppState) async {
+        let service = state.captureService
+        var bar: NSPanel? { NSApp.windows.first { CaptureModePicker.isBar($0) } as? NSPanel }
+        var overlay: SelectionOverlayView? {
+            NSApp.windows.filter { $0.isVisible && !$0.ignoresMouseEvents }.compactMap { $0.contentView as? SelectionOverlayView }.first
+        }
+        func check(_ name: String, _ ok: Bool) { print("\(ok ? "PASS" : "FAIL") modes: \(name)") }
+        func isOn(_ mode: CaptureMode) -> Bool {
+            CaptureModePicker.selectedMode == mode && service.isSelectionActive
+                && (overlay?.onWindow != nil) == (mode == .photo || mode == .video)
+        }
+        func press(_ key: String, _ code: UInt16 = 0) async {
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: bar?.windowNumber ?? 0, context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code
+            ).map { NSApp.postEvent($0, atStart: false) }
+            await wait(0.4)
+        }
+        func mouse(_ window: NSWindow?, _ points: NSPoint...) async {
+            guard let window else { return }
+            for (type, point) in [(NSEvent.EventType.leftMouseDown, points[0])] + points.dropFirst().map({ (.leftMouseDragged, $0) }) + [(.leftMouseUp, points.last!)] {
+                NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                ).map(window.sendEvent)
+                await wait(0.05)
+            }
+            await wait(0.4)
+        }
+
+        state.startPhoto()
+        await wait(0.8)
+        check("opens on photo", isOn(.photo))
+        await picture("modes-photo", around: NSScreen.main!.frame)
+        await mouse(bar, NSPoint(x: 101, y: 26))
+        check("click on Video", isOn(.video))
+        await wait(0.3)
+        await picture("modes-video", around: NSScreen.main!.frame)
+        await press("3"); check("3 is scroll", isOn(.scroll))
+        await press("4"); check("4 is text", isOn(.text))
+        await picture("modes-text", around: NSScreen.main!.frame)
+        await press("\t", 48); check("tab goes back to photo", isOn(.photo))
+        for _ in 0..<9 { await press("\t", 48) }
+        check("tab goes around", isOn(.video))
+        CaptureModePicker.hide()
+        service.dismissSelectionUI()
+        await wait(0.3)
+        check("no overlay is left behind", overlay == nil)
+        state.startRecording()
+        await wait(0.3)
+        check("the recording shortcut opens video", isOn(.video))
+        CaptureModePicker.hide()
+        service.dismissSelectionUI()
+        await wait(0.3)
+
+        // What a drag and a click pick. Nothing is captured here.
+        var picked: [CaptureTarget?] = []
+        func choose(_ act: (SelectionOverlayView) async -> Void) async -> CaptureTarget? {
+            picked = []
+            service.selectTarget(afterFlash: false) { picked.append($0) }
+            await wait(0.2)
+            guard let overlay else { return nil }
+            overlay.clickableWindows = [
+                .init(id: 7, rect: NSRect(x: 300, y: 300, width: 300, height: 200)),
+                .init(id: 8, rect: NSRect(x: 200, y: 200, width: 600, height: 400)),
+            ]
+            await act(overlay)
+            service.dismissSelectionUI()
+            await wait(0.1)
+            return picked.count == 1 ? picked[0] : nil
+        }
+        func isWindow(_ target: CaptureTarget?, _ id: CGWindowID) -> Bool { if case .window(id) = target { true } else { false } }
+        check("a click picks the window in front", isWindow(await choose { await mouse($0.window, NSPoint(x: 400, y: 400)) }, 7))
+        check("a click picks the window behind it", isWindow(await choose { await mouse($0.window, NSPoint(x: 700, y: 400)) }, 8))
+        check("a click on the desktop does nothing", await choose { await mouse($0.window, NSPoint(x: 100, y: 100)) } == nil)
+        check("a very thin drag is not a click", await choose {
+            await mouse($0.window, NSPoint(x: 300, y: 400), NSPoint(x: 400, y: 400), NSPoint(x: 500, y: 400))
+        } == nil)
+        let area = await choose { await mouse($0.window, NSPoint(x: 350, y: 350), NSPoint(x: 400, y: 400), NSPoint(x: 550, y: 450)) }
+        if case .region(let region) = area { check("a drag picks an area", region.cocoaRect.size == NSSize(width: 200, height: 100)) } else { check("a drag picks an area", false) }
+        let whole = await choose { view in
+            guard let message = view.subviews.first else { return }
+            await picture("modes-message", around: message.frame.insetBy(dx: -20, dy: -20))
+            // From right to left, until the button takes the click.
+            for x in stride(from: message.frame.maxX - 125, to: message.frame.midX, by: -20) where picked.isEmpty {
+                await mouse(view.window, NSPoint(x: x, y: message.frame.midY))
+            }
+        }
+        if case .screen(let id) = whole { check("the button picks the whole screen", id == NSScreen.main!.displayID) } else { check("the button picks the whole screen", false) }
+
+        let again = await choose { _ in service.pickWholeScreen(); service.pickWholeScreen() }
+        if case .screen = again { check("the shortcut again picks the whole screen, once", true) } else { check("the shortcut again picks the whole screen, once", false) }
+        check("not in the middle of a drag", await choose { view in
+            view.externalDrag(.began, at: NSPoint(x: 100, y: 100), modifiers: [])
+            view.externalDrag(.moved, at: NSPoint(x: 200, y: 200), modifiers: [])
+            service.pickWholeScreen()
+        } == nil)
+        _ = await choose { view in
+            if let message = view.subviews.first { await mouse(view.window, NSPoint(x: message.frame.maxX - 40, y: message.frame.midY)) }
+            check("Cancel cancels", picked.count == 1 && picked[0] == nil)
+        }
+
+        // While a recording runs.
+        var changed: [CaptureMode] = []
+        CaptureModePicker.show(selected: .photo, canRecord: false, onSelect: { changed.append($0) }, onDrag: { _, _, _ in })
+        await wait(0.4)
+        await mouse(bar, NSPoint(x: 101, y: 26))
+        await press("2")
+        check("no second recording", changed.isEmpty)
+        await press("\t", 48)
+        check("tab passes over video", changed == [.scroll])
+        if let bar { await picture("modes-recording", around: bar.frame.insetBy(dx: -20, dy: -20)) }
+        CaptureModePicker.hide()
+    }
+
+    /// The new screenshot in the corner, with a made-up pointer. Nothing is
+    /// copied or saved.
+    private static func card(looks: Bool) async {
+        var done: [String] = []
+        let away = NSPoint(x: 100, y: 500)
+        func check(_ name: String, _ ok: Bool) { print("\(ok ? "PASS" : "FAIL") card: \(name)") }
+        func show(_ image: NSImage, isCopied: Bool = true, isSaving: Bool = false) -> CaptureCard {
+            CaptureCard.testPointer = away
+            done = []
+            return CaptureCard.show(image, isCopied: isCopied, isSaving: isSaving, folder: "Desktop", actions: .init(
+                edit: { done.append("edit") }, copy: { done.append("copy") },
+                save: { done.append("save"); return nil }, prepare: { done.append("prepare") }, file: { done.append("file"); return nil }
+            ))
+        }
+        func around(_ card: CaptureCard) -> NSRect { card.testPanel.frame }
+        func click(_ card: CaptureCard, _ x: CGFloat, _ y: CGFloat) async {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                NSEvent.mouseEvent(
+                    with: type, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: card.testPanel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                ).map(card.testPanel.sendEvent)
+                await wait(0.05)
+            }
+            await wait(0.3)
+        }
+
+        let page = SamplePicture.page
+        var card = show(page)
+        guard !looks else { return await cardShapes(show, around) }
+        await wait(0.6)
+        await picture("card-new", around: around(card))
+        await picture("card-screen", around: NSScreen.main!.frame)
+        CaptureCard.testPointer = NSPoint(x: card.testPanel.frame.midX, y: card.testPanel.frame.midY)
+        await wait(0.5)
+        check("the file is made early, once", done == ["prepare"])
+        await picture("card-hover", around: around(card))
+        await hints(card.testPanel, "card")
+        await wait(6)
+        check("stays under the pointer", CaptureCard.current === card)
+        CaptureCard.testPointer = away
+        await wait(2)
+        check("stays a little after the pointer left", CaptureCard.current === card)
+        await wait(1.8)
+        check("then goes away", CaptureCard.current == nil && !card.testPanel.isVisible)
+
+        let size = card.testPanel.frame.size
+        for (name, x, y) in [("copy", size.width / 2 - 62, size.height / 2), ("edit", size.width / 2, size.height / 2), ("save", size.width / 2 + 62, size.height / 2), ("close", 69, size.height - 69), ("picture", size.width - 68, 68)] {
+            card = show(page)
+            CaptureCard.testPointer = NSPoint(x: card.testPanel.frame.midX, y: card.testPanel.frame.midY)
+            await wait(0.5)
+            done = []
+            await click(card, x, y)
+            let wanted = name == "close" ? [] : [name == "picture" ? "edit" : name]
+            // Saving failed here, so the card stays for another try.
+            check("\(name) works", done == wanted && (CaptureCard.current == nil) == (name != "save"))
+        }
+        let old = show(page)
+        card = show(page)
+        check("a new one replaces the old one", CaptureCard.current === card && !old.testPanel.isVisible)
+        CaptureCard.close()
+        check("gone at once for the next screenshot", !card.testPanel.isVisible)
+    }
+
+    /// One screenshot all the way through the app. Start it with a temporary
+    /// folder and without copying, see scripts/test.sh; the picture leaves
+    /// Recents again at the end.
+    private static func realCard(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool) { print("\(ok ? "PASS" : "FAIL") real card: \(name)") }
+        let preferences = state.preferences, history = state.historyService, folder = preferences.saveDirectory
+        guard !preferences.copyToClipboardAfterCapture, preferences.autoSaveToFolder, !preferences.openEditorAfterCapture,
+              folder.path.contains("captura-card-test") else { return check("started with test settings", false) }
+        func files() -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { !$0.hasPrefix(".") } }
+        await wait(1)
+        CaptureCard.testPointer = .zero
+        state.handleCapture(SamplePicture.page)
+        guard let card = CaptureCard.current, let item = history.items.first else { return check("the card is shown", false) }
+        let editors = { NSApp.windows.filter { $0.windowController is EditorWindowController && $0.isVisible } }
+        check("no editor opens", editors().isEmpty)
+        for _ in 0..<40 where card.model.saved == nil { await wait(0.1) }
+        check("saved once, and the card knows where", files().count == 1 && card.model.saved?.lastPathComponent == files().first)
+        CaptureCard.testPointer = NSPoint(x: card.testPanel.frame.midX, y: card.testPanel.frame.midY)
+        await wait(1.5)
+        let made = Date()
+        let file = history.exportURL(for: item)
+        check("the file to drag is ready at once", Date().timeIntervalSince(made) < 0.05 && file.map { NSImage(contentsOf: $0) != nil } == true)
+        let middle = NSPoint(x: card.testPanel.frame.width / 2, y: card.testPanel.frame.height / 2)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            NSEvent.mouseEvent(
+                with: type, location: middle, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: card.testPanel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ).map(card.testPanel.sendEvent)
+            await wait(0.05)
+        }
+        await wait(0.8)
+        check("Edit opens this picture", editors().count == 1 && EditorWindowController.focus(documentURL: history.documentURL(for: item)) && CaptureCard.current == nil)
+        editors().forEach { $0.close() }
+        await wait(0.3)
+        // The next screenshot of a set: the old card leaves, both are kept.
+        state.handleCapture(SamplePicture.page)
+        let second = history.items.first
+        check("both screenshots are in Recents", second != item && history.items.contains(item))
+        for _ in 0..<40 where files().count < 2 { await wait(0.1) }
+        check("both are saved", files().count == 2)
+        CaptureCard.close()
+        CaptureCard.testPointer = nil
+        // Deleting before the original is written would leave a file behind.
+        for made in [item, second].compactMap({ $0 }) {
+            for _ in 0..<50 where !FileManager.default.fileExists(atPath: made.url.path) { await wait(0.1) }
+            history.delete(made)
+        }
+        check("Recents is as before", !history.items.contains(item))
+    }
+
+    private static func cardShapes(_ show: (NSImage, Bool, Bool) -> CaptureCard, _ around: (CaptureCard) -> NSRect) async {
+        // The hardest place: over a white page.
+        let white = NSWindow(contentRect: NSScreen.main!.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        white.isReleasedWhenClosed = false
+        white.backgroundColor = .white
+        white.orderFrontRegardless()
+        white.level = NSWindow.Level(floor - 1)
+        let onWhite = show(SamplePicture.page, true, false)
+        await wait(0.6)
+        await picture("card-white", around: around(onWhite))
+        CaptureCard.testPointer = NSPoint(x: onWhite.testPanel.frame.midX, y: onWhite.testPanel.frame.midY)
+        await wait(0.4)
+        await picture("card-white-hover", around: around(onWhite))
+        white.orderOut(nil)
+        for (name, image) in [
+            ("tall", SamplePicture.hills(NSSize(width: 420, height: 700))), ("long", SamplePicture.hills(NSSize(width: 700, height: 4000))),
+            ("wide", SamplePicture.hills(NSSize(width: 1400, height: 200))), ("tiny", SamplePicture.hills(NSSize(width: 90, height: 40))),
+        ] {
+            let card = show(image, name != "long", name != "tall")
+            await wait(0.2)
+            if name == "wide" || name == "long" { card.model.saved = folder; card.model.isSaving = false }
+            await wait(0.5)
+            await picture("card-\(name)", around: around(card))
+            CaptureCard.testPointer = NSPoint(x: card.testPanel.frame.midX, y: card.testPanel.frame.midY)
+            await wait(0.4)
+            await picture("card-\(name)-hover", around: around(card))
+        }
+        CaptureCard.close()
     }
 
     private static func record(_ state: AppState) async {
@@ -217,6 +535,7 @@ enum Gallery {
         RecordingController.begin(target: .region(region), preferences: state.preferences) { _ in }
         await wait(0.8)
         await picture("record-ready", around: around)
+        if let bar = NSApp.windows.first(where: { $0 is KeyableOverlayWindow && $0.isVisible }) { await hints(bar, "record") }
         RecordingController.galleryRunning()
         await wait(0.8)
         await picture("record-running", around: around)
@@ -242,6 +561,7 @@ enum Gallery {
         await wait(1.8)
         if let window = NSApp.windows.first(where: { $0.representedURL == url }) {
             await picture("player", around: window.frame.insetBy(dx: -40, dy: -40))
+            await hints(window, "player")
             window.close()
         }
         try? FileManager.default.removeItem(at: url)

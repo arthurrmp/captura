@@ -22,7 +22,6 @@ enum RegressionTests {
         clipboard()
         blur()
         await editor(preferences)
-        await windowPickerRace()
         gifWriter()
         await recordingFiles()
         await soundMix()
@@ -225,16 +224,6 @@ enum RegressionTests {
         // Each open capture holds tens of megabytes.
         for _ in 0..<30 where last != nil { try? await Task.sleep(for: .seconds(0.1)) }
         check("a closed editor is freed", last == nil)
-    }
-
-    private static func windowPickerRace() async {
-        let count = NSApp.windows.filter { $0 is KeyableOverlayWindow && $0.isVisible }.count
-        let picker = WindowPickerOverlay { _ in }
-        picker.beginSelection()
-        picker.close()
-        try? await Task.sleep(for: .seconds(1.5))
-        let after = NSApp.windows.filter { $0 is KeyableOverlayWindow && $0.isVisible }.count
-        check("leaving window mode quickly leaves no overlay behind", after == count)
     }
 
     private static func recordingFiles() async {

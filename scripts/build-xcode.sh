@@ -1,6 +1,5 @@
 #!/bin/bash
-# Builds Captura with Xcode (Apple Development signing + provisioning), which
-# enables restricted entitlements like SensitiveContentAnalysis.
+# Builds Captura with Xcode (Apple Development signing).
 # Requires: Xcode license accepted, Apple ID added in Xcode > Settings > Accounts.
 # Usage: scripts/build-xcode.sh [install]
 set -euo pipefail

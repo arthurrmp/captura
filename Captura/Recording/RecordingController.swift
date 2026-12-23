@@ -21,7 +21,7 @@ final class RecordingController {
         return phase == .recording || phase == .paused
     }
 
-    private let target: RecordingTarget
+    private let target: CaptureTarget
     private let screen: NSScreen
     private let preferences: Preferences
     private let onFinish: (URL) async -> Void
@@ -46,7 +46,7 @@ final class RecordingController {
     private static let minimumFreeSpace: Int64 = 400_000_000
 
     static func begin(
-        target: RecordingTarget, preferences: Preferences,
+        target: CaptureTarget, preferences: Preferences,
         onChangeTarget: @escaping () -> Void = {}, onFinish: @escaping (URL) async -> Void
     ) {
         guard active == nil else { return }
@@ -68,7 +68,7 @@ final class RecordingController {
     }
 
     private init(
-        target: RecordingTarget, preferences: Preferences,
+        target: CaptureTarget, preferences: Preferences,
         onChangeTarget: @escaping () -> Void, onFinish: @escaping (URL) async -> Void
     ) {
         self.onChangeTarget = onChangeTarget
@@ -583,7 +583,7 @@ private struct RecordingBar: View {
     }
 
     @ViewBuilder private var setup: some View {
-        BarIcon(icon: "xmark", label: "Cancel (Esc)", action: onDiscard)
+        BarIcon(icon: "xmark", label: "Cancel", keys: "Esc", action: onDiscard)
         Button(action: onChangeTarget) {
             Text(model.target)
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
@@ -593,12 +593,12 @@ private struct RecordingBar: View {
                 .fixedSize(horizontal: true, vertical: false)
         }
         .buttonStyle(.plain)
-        .help("Choose something else")
+        .hint("Choose something else")
         separator
         BarToggle(on: "mic.fill", off: "mic.slash.fill", text: "Microphone", isOn: $preferences.recordMicrophone)
-            .help("Record your voice")
+            .hint("Record your voice")
         BarToggle(on: "speaker.wave.2.fill", off: "speaker.slash.fill", text: "Mac sound", isOn: $preferences.recordSystemAudio)
-            .help("Record what the Mac plays")
+            .hint("Record what the Mac plays")
         separator
         Menu("Options") {
             Picker("Quality", selection: $preferences.recordQuality) {
@@ -625,11 +625,11 @@ private struct RecordingBar: View {
         Button(action: onRecord) { Label("Record", systemImage: "circle.fill") }
             .buttonStyle(.ink(.live, height: Bar.control))
             .labelStyle(BarLabel())
-            .help("Start recording (Return)")
+            .hint("Start recording", "Return")
     }
 
     @ViewBuilder private var countdown: some View {
-        BarIcon(icon: "xmark", label: "Cancel (Esc)", action: onDiscard)
+        BarIcon(icon: "xmark", label: "Cancel", keys: "Esc", action: onDiscard)
         Text(model.phase == .countdown ? "Starting in \(model.countdown)" : "Starting\u{2026}")
             .font(.system(size: 13, weight: .semibold).monospacedDigit())
         Text("Esc to cancel")
@@ -661,7 +661,7 @@ private struct RecordingBar: View {
         Button(action: onStop) { Label("Stop", systemImage: "square.fill") }
             .buttonStyle(.ink(paused ? .plain : .live, height: Bar.control))
             .labelStyle(BarLabel())
-            .help(preferences.recordHotkey.map { "Stop and save (\($0.displayString))" } ?? "Stop and save")
+            .hint("Stop and save", preferences.recordHotkey?.displayString)
     }
 
     private var separator: some View {
