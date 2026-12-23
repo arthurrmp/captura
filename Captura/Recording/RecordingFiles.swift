@@ -5,13 +5,13 @@ import AVFoundation
 enum RecordingFiles {
     /// Raw captures live here until they are finished.
     static var workingDirectory: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let base = TestRun.isActive ? TestRun.folder : FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("Captura/Recording in progress", isDirectory: true)
     }
 
     static func newRawURL() throws -> URL {
         try FileManager.default.createDirectory(at: workingDirectory, withIntermediateDirectories: true)
-        return workingDirectory.appendingPathComponent("\(timestamp(Date())).mov")
+        return workingDirectory.appendingPathComponent("\(CaptureName.timestamp(Date())).mov")
     }
 
     /// Marks a raw file as in use for as long as this process lives, so a
@@ -53,7 +53,7 @@ enum RecordingFiles {
     static func finish(raw: URL, in wanted: URL, date: Date = Date()) async throws -> URL {
         let manager = FileManager.default
         let directory = try usableFolder(wanted)
-        let name = "Captura \(timestamp(date))"
+        let name = "Captura \(CaptureName.timestamp(date))"
         let size = (try? manager.attributesOfItem(atPath: raw.path)[.size] as? Int64) ?? 0
         let temporary = raw.deletingPathExtension().appendingPathExtension("mp4")
         try? manager.removeItem(at: temporary)
@@ -100,29 +100,17 @@ enum RecordingFiles {
         return try? await finish(raw: raw, in: directory, date: date)
     }
 
-    static func freeSpace(at url: URL) -> Int64 {
+    static func freeSpace(at wanted: URL) -> Int64 {
+        // A folder that does not exist yet has no answer; its parent has.
+        var url = wanted
+        while !FileManager.default.fileExists(atPath: url.path), url.pathComponents.count > 1 { url.deleteLastPathComponent() }
         let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
         // The "important usage" number includes what macOS can purge; it reads
         // zero on some volumes, where the plain number is the honest one.
         return max(values?.volumeAvailableCapacityForImportantUsage ?? 0, Int64(values?.volumeAvailableCapacity ?? 0))
     }
 
-    static func timestamp(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-        return formatter.string(from: date)
-    }
-
-    static func unusedURL(_ directory: URL, _ name: String, _ ext: String) -> URL {
-        var url = directory.appendingPathComponent("\(name).\(ext)")
-        var number = 2
-        while FileManager.default.fileExists(atPath: url.path) {
-            url = directory.appendingPathComponent("\(name) \(number).\(ext)")
-            number += 1
-        }
-        return url
-    }
+    static func unusedURL(_ directory: URL, _ name: String, _ ext: String) -> URL { CaptureName.unused(name, ext, in: directory) }
 
     // MARK: - Converting
 

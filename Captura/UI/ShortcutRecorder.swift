@@ -77,12 +77,12 @@ struct ShortcutRecorder: View {
     /// Global hotkeys need cmd, control, or option; bare keys or shift-only
     /// combos would steal ordinary typing. F-keys are allowed on their own.
     private static func isAcceptable(_ combo: HotkeyCombo) -> Bool {
-        let functionKeys: Set<UInt32> = [
-            UInt32(kVK_F1), UInt32(kVK_F2), UInt32(kVK_F3), UInt32(kVK_F4),
-            UInt32(kVK_F5), UInt32(kVK_F6), UInt32(kVK_F7), UInt32(kVK_F8),
-            UInt32(kVK_F9), UInt32(kVK_F10), UInt32(kVK_F11), UInt32(kVK_F12),
+        // F13 is Print Screen on a Windows keyboard.
+        let functionKeys = [
+            kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10, kVK_F11, kVK_F12,
+            kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19,
         ]
-        if functionKeys.contains(combo.keyCode) { return true }
+        if functionKeys.contains(Int(combo.keyCode)) { return true }
         return combo.modifiers & UInt32(cmdKey | controlKey | optionKey) != 0
     }
 

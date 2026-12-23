@@ -300,7 +300,7 @@ private struct ScreenshotsPage: View {
                 }
                 .onHover { point(.file, $0) }
                 SwitchRow(
-                    title: "Make files smaller", detail: "Looks the same. Turn it off if you need exact colors.",
+                    title: "Make files smaller", detail: "Looks the same. Turn it off to keep every shade.",
                     isOn: $preferences.compactFiles
                 )
                 .onHover { point(.file, $0) }
@@ -396,6 +396,7 @@ struct ShortcutAction: Identifiable {
         ShortcutAction(title: "Whole screen", icon: "display", path: \.fullscreenHotkey),
         ShortcutAction(title: "Scrolling page", icon: "arrow.up.and.down.text.horizontal", path: \.scrollCaptureHotkey),
         ShortcutAction(title: "The same area again", icon: "arrow.counterclockwise", path: \.repeatLastHotkey),
+        ShortcutAction(title: "Edit the last screenshot", icon: "pencil", path: \.editLastHotkey),
     ]
     static let record = ShortcutAction(title: "Record the screen", icon: "video", path: \.recordHotkey)
     static let tools = [

@@ -29,6 +29,19 @@ extension SelectedRegion {
 }
 
 
+/// A new screenshot, with what is known about where it came from.
+struct Capture {
+    let image: NSImage
+    /// The app it shows most of, for the file name. Nil when not clear.
+    var source: String?
+    /// See-through room for the shadow around the picture of a window, in
+    /// points on each side. Zero for everything else.
+    var shadowMargin: CGFloat = 0
+    var date = Date()
+
+    var name: String { CaptureName.make(source, date: date) }
+}
+
 @MainActor
 final class CaptureService {
     private var selectionOverlay: SelectionOverlayWindow?
@@ -42,12 +55,12 @@ final class CaptureService {
     var lastRegion: SelectedRegion? {
         didSet {
             guard let lastRegion, let data = try? JSONEncoder().encode(lastRegion) else { return }
-            UserDefaults.standard.set(data, forKey: "lastCaptureRegion")
+            UserDefaults.captura.set(data, forKey: "lastCaptureRegion")
         }
     }
 
     init() {
-        if let data = UserDefaults.standard.data(forKey: "lastCaptureRegion"),
+        if let data = UserDefaults.captura.data(forKey: "lastCaptureRegion"),
            let region = try? JSONDecoder().decode(SelectedRegion.self, from: data) {
             lastRegion = region
         }
@@ -228,6 +241,53 @@ final class CaptureService {
         config.colorSpaceName = CGColorSpace.sRGB
         config.captureDynamicRange = .SDR
         return config
+    }
+
+    /// Everything a person sees on `display`, except what must stay out:
+    /// Captura's bars, cards and overlays, notifications in a video, and the
+    /// files on the desktop when that is chosen. Captura's normal windows (the
+    /// editor, the player, the settings) are there like any other window: what
+    /// is in the frame is what you get.
+    ///
+    /// `content` has to be read with `shareableContent()`: Notification Center
+    /// is not listed while it shows nothing.
+    @MainActor
+    static func filter(_ display: SCDisplay, in content: SCShareableContent, video: Bool, hidesDesktopFiles: Bool) -> SCContentFilter {
+        let documents = Set(NSApp.windows.filter { $0.isVisible && $0.styleMask.contains(.titled) }.map { CGWindowID($0.windowNumber) })
+        var left = ownApplications(in: content)
+        // Shown when their app is left out, left out when it is not.
+        var exceptions = content.windows.filter { documents.contains($0.windowID) }
+        let onDesktop = content.windows.filter { $0.windowLayer < 0 }
+        if video || hidesDesktopFiles {
+            left += content.applications.filter { $0.bundleIdentifier == "com.apple.notificationcenterui" }
+            // Widgets on the desktop belong to it too.
+            if !hidesDesktopFiles { exceptions += onDesktop.filter { $0.owningApplication?.bundleIdentifier == "com.apple.notificationcenterui" } }
+            // Without this, a picture would lose a notification on purpose left open.
+            if !video { exceptions += content.windows.filter { $0.windowLayer >= 0 && $0.owningApplication?.bundleIdentifier == "com.apple.notificationcenterui" } }
+        }
+        if hidesDesktopFiles { exceptions += onDesktop.filter { $0.owningApplication?.bundleIdentifier == "com.apple.finder" } }
+        return SCContentFilter(display: display, excludingApplications: left, exceptingWindows: exceptions)
+    }
+
+    nonisolated static func shareableContent() async throws -> SCShareableContent {
+        try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+    }
+
+    /// A picture of the screen, or of `area` of it (display points, top left).
+    /// Not `captureImage`: that one leaves out the shadows between windows, so
+    /// a white window on a white page loses its edge.
+    nonisolated static func still(_ filter: SCContentFilter, area: CGRect? = nil, pixels: CGSize) async throws -> CGImage {
+        let config = SCScreenshotConfiguration()
+        config.showsCursor = false
+        config.ignoreShadows = false
+        config.dynamicRange = .sdr
+        config.width = Int(pixels.width)
+        config.height = Int(pixels.height)
+        if let area { config.sourceRect = area }
+        let output = try await SCScreenshotManager.captureScreenshot(contentFilter: filter, configuration: config)
+        guard let image = output.sdrImage else { throw CocoaError(.featureUnsupported) }
+        // It comes in the color profile of the display.
+        return ImageEncoder.normalized(image)
     }
 
     /// Captura's own windows (selection overlays, HUDs, the menu bar panel)

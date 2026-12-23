@@ -28,6 +28,10 @@ enum Design {
     /// The edge of the white handles on a picture.
     static let handle = CGColor(srgbRed: 0x17 / 255, green: 0x18 / 255, blue: 0x1B / 255, alpha: 1)
 
+    /// The person asked their Mac for less motion: no flashes, springs or
+    /// slides, only short fades.
+    static var reducesMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
     static func hex(_ value: Int, _ alpha: CGFloat = 1) -> NSColor {
         NSColor(
             srgbRed: CGFloat(value >> 16 & 255) / 255, green: CGFloat(value >> 8 & 255) / 255,

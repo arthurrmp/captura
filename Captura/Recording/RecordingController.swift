@@ -257,7 +257,7 @@ final class RecordingController {
                 // To the Trash, not gone: the button sits near Stop.
                 _ = try? await recorder.stop()
                 let named = RecordingFiles.unusedURL(
-                    RecordingFiles.workingDirectory, "Captura \(RecordingFiles.timestamp(Date())) (deleted)", "mov"
+                    RecordingFiles.workingDirectory, "Captura \(CaptureName.timestamp(Date())) (deleted)", "mov"
                 )
                 let moved = (try? FileManager.default.moveItem(at: recorder.rawURL, to: named)) != nil
                 _ = try? await NSWorkspace.shared.recycle([moved ? named : recorder.rawURL])

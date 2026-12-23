@@ -11,7 +11,7 @@ final class OnboardingModel: ObservableObject {
 
     @Published var step: Int {
         didSet {
-            UserDefaults.standard.set(step, forKey: Self.stepKey)
+            UserDefaults.captura.set(step, forKey: Self.stepKey)
         }
     }
 
@@ -94,8 +94,8 @@ struct OnboardingWindow: View {
                     .disabled(permissionState != .granted)
             default:
                 Button("Start using Captura") {
-                    UserDefaults.standard.set(true, forKey: "onboardingCompleted")
-                    UserDefaults.standard.removeObject(forKey: OnboardingModel.stepKey)
+                    UserDefaults.captura.set(true, forKey: "onboardingCompleted")
+                    UserDefaults.captura.removeObject(forKey: OnboardingModel.stepKey)
                     onComplete()
                 }
                 .buttonStyle(.ink(.filled, height: 36))
@@ -250,7 +250,7 @@ struct OnboardingWindow: View {
                     ShortcutConflictNote(preferences: preferences) {
                         // Seeing the note counts as the one-time offer: don't
                         // re-raise it as an alert on later launches.
-                        UserDefaults.standard.set(true, forKey: SystemShortcuts.offeredKey)
+                        UserDefaults.captura.set(true, forKey: SystemShortcuts.offeredKey)
                     }
                     ForEach(actions) { action in
                         if action.id != actions[0].id { rule }

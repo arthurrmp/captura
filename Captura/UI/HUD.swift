@@ -9,8 +9,14 @@ enum HUD {
     private static var panel: NSPanel?
     private static var dismissTask: Task<Void, Never>?
 
-    static func show(icon: String, _ message: String, swatch: NSColor? = nil, duration: TimeInterval = 1.8) {
+    /// `untilSeen` keeps the message until the pointer moves after its time
+    /// is up: for news that somebody who is away must not miss.
+    static func show(icon: String, _ message: String, swatch: NSColor? = nil, duration: TimeInterval = 1.8, untilSeen: Bool = false) {
         dismissTask?.cancel()
+        // For VoiceOver: the message is only drawn.
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
+            .announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue,
+        ])
         panel?.orderOut(nil)
 
         let content = HUDView(icon: icon, message: message, swatch: swatch.map(Color.init(nsColor:)))
@@ -49,7 +55,9 @@ enum HUD {
 
         panel = newPanel
         dismissTask = Task {
+            let pointer = NSEvent.mouseLocation
             try? await Task.sleep(for: .seconds(duration))
+            while untilSeen, !Task.isCancelled, NSEvent.mouseLocation == pointer { try? await Task.sleep(for: .seconds(0.5)) }
             guard !Task.isCancelled else { return }
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.3

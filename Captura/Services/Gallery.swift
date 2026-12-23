@@ -453,14 +453,15 @@ enum Gallery {
         func files() -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { !$0.hasPrefix(".") } }
         await wait(1)
         CaptureCard.testPointer = .zero
-        state.handleCapture(SamplePicture.page)
+        state.handleCapture(Capture(image: SamplePicture.page, source: "Lake"))
         guard let card = CaptureCard.current, let item = history.items.first else { return check("the card is shown", false) }
         let editors = { NSApp.windows.filter { $0.windowController is EditorWindowController && $0.isVisible } }
         check("no editor opens", editors().isEmpty)
         for _ in 0..<40 where card.model.saved == nil { await wait(0.1) }
         check("saved once, and the card knows where", files().count == 1 && card.model.saved?.lastPathComponent == files().first)
         CaptureCard.testPointer = NSPoint(x: card.testPanel.frame.midX, y: card.testPanel.frame.midY)
-        await wait(1.5)
+        let exports = TestRun.folder.appendingPathComponent("Captura/History/Exports")
+        for _ in 0..<100 where ((try? FileManager.default.contentsOfDirectory(atPath: exports.path)) ?? []).isEmpty { await wait(0.1) }
         let made = Date()
         let file = history.exportURL(for: item)
         check("the file to drag is ready at once", Date().timeIntervalSince(made) < 0.05 && file.map { NSImage(contentsOf: $0) != nil } == true)
@@ -477,7 +478,7 @@ enum Gallery {
         editors().forEach { $0.close() }
         await wait(0.3)
         // The next screenshot of a set: the old card leaves, both are kept.
-        state.handleCapture(SamplePicture.page)
+        state.handleCapture(Capture(image: SamplePicture.page, source: "Lake"))
         let second = history.items.first
         check("both screenshots are in Recents", second != item && history.items.contains(item))
         for _ in 0..<40 where files().count < 2 { await wait(0.1) }

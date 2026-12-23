@@ -69,8 +69,8 @@ enum SystemShortcuts {
     @MainActor
     static func offerTakeoverIfNeeded(hotkeys: [HotkeyCombo]) {
         let conflicts = conflicts(with: hotkeys)
-        guard !conflicts.isEmpty, !UserDefaults.standard.bool(forKey: offeredKey) else { return }
-        UserDefaults.standard.set(true, forKey: offeredKey)
+        guard !conflicts.isEmpty, !UserDefaults.captura.bool(forKey: offeredKey) else { return }
+        UserDefaults.captura.set(true, forKey: offeredKey)
 
         let combos = conflicts.map(\.combo.displayString).joined(separator: " and ")
         let alert = NSAlert()

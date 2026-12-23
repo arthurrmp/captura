@@ -89,6 +89,7 @@ A full-bleed canvas under floating Liquid Glass palettes:
 | <kbd>⌥⇧⌘O</kbd> | Capture text (OCR) |
 | <kbd>⌥⇧⌘C</kbd> | Color picker |
 | <kbd>⌥⇧⌘5</kbd> | Record the screen, press again to stop |
+| <kbd>⌥⇧⌘E</kbd> | Edit the last screenshot |
 
 All rebindable in Preferences.
 

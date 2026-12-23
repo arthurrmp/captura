@@ -40,8 +40,8 @@ final class HistoryService: ObservableObject {
             // Remembered across launches: the cache is only stale when the
             // settings really changed.
             let key = "\(exportOptions.format.rawValue)-\(exportOptions.compact)-\(exportOptions.standardResolution)"
-            guard UserDefaults.standard.string(forKey: "exportCacheOptions") != key else { return }
-            UserDefaults.standard.set(key, forKey: "exportCacheOptions")
+            guard UserDefaults.captura.string(forKey: "exportCacheOptions") != key else { return }
+            UserDefaults.captura.set(key, forKey: "exportCacheOptions")
             try? FileManager.default.removeItem(at: exportDirectory)
         }
     }
@@ -51,7 +51,7 @@ final class HistoryService: ObservableObject {
     #endif
 
     init() {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let base = TestRun.isActive ? TestRun.folder : FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         directory = base.appendingPathComponent("Captura/History", isDirectory: true)
         exportDirectory = directory.appendingPathComponent("Exports", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -62,10 +62,16 @@ final class HistoryService: ObservableObject {
     /// (thumbnail comes from the in-memory image); the expensive PNG encode,
     /// and disk write run in the background.
     @discardableResult
-    func record(_ image: NSImage) -> HistoryItem? {
+    func record(_ capture: Capture) -> HistoryItem? {
+        let image = capture.image, margin = capture.shadowMargin
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
 
-        let name = "Capture-\(Self.timestamp()).png"
+        // Two in one second: the first may not be on the disk yet.
+        var name = "\(capture.name).png", counter = 2
+        while items.contains(where: { $0.id == name }) || FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path) {
+            name = "\(capture.name) \(counter).png"
+            counter += 1
+        }
         let url = directory.appendingPathComponent(name)
 
         guard let thumbnail = Self.makeThumbnail(from: cgImage) else { return nil }
@@ -79,6 +85,7 @@ final class HistoryService: ObservableObject {
             // Full quality here: edits always start from the original.
             let saved = ImageEncoder.losslessPNG(for: cgImage, pointSize: pointSize)
                 .map { (try? $0.write(to: url, options: .atomic)) != nil } ?? false
+            if saved { Self.rememberShadowMargin(margin, of: url) }
             await MainActor.run { [weak self] in
                 self?.unsaved[name] = nil
                 guard saved else {
@@ -205,7 +212,7 @@ final class HistoryService: ObservableObject {
 
     private func saveRecordings() {
         let list = items.compactMap { item in item.duration.map { SavedRecording(path: item.url.path, date: item.date, duration: $0) } }
-        UserDefaults.standard.set(try? JSONEncoder().encode(list), forKey: "recordings")
+        UserDefaults.captura.set(try? JSONEncoder().encode(list), forKey: "recordings")
     }
 
     nonisolated private static func recordingItem(_ url: URL, date: Date) async -> HistoryItem? {
@@ -284,7 +291,7 @@ final class HistoryService: ObservableObject {
         // prune() only deletes what made it into `items`.
         let orphans = sorted.dropFirst(maxItems).map(\.0)
 
-        let recordings = UserDefaults.standard.data(forKey: "recordings")
+        let recordings = UserDefaults.captura.data(forKey: "recordings")
             .flatMap { try? JSONDecoder().decode([SavedRecording].self, from: $0) } ?? []
         Task.detached(priority: .utility) { [weak self] in
             for url in orphans {
@@ -340,14 +347,21 @@ final class HistoryService: ObservableObject {
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }
 
-    nonisolated private static let timestampFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "yyyy-MM-dd-HHmmss-SSS"
-        return f
-    }()
+    // MARK: - Window shots
 
-    nonisolated private static func timestamp() -> String {
-        timestampFormatter.string(from: Date())
+    /// The see-through room around the picture of a window, kept with its
+    /// file: a background replaces it.
+    func shadowMargin(of item: HistoryItem) -> CGFloat {
+        var value: Double = 0
+        let read = getxattr(item.url.path, Self.marginKey, &value, MemoryLayout<Double>.size, 0, 0)
+        return read == MemoryLayout<Double>.size ? CGFloat(value) : 0
+    }
+
+    nonisolated private static let marginKey = "dev.arthurmachado.Captura.shadowMargin"
+
+    nonisolated private static func rememberShadowMargin(_ margin: CGFloat, of url: URL) {
+        guard margin > 0 else { return }
+        var value = Double(margin)
+        setxattr(url.path, marginKey, &value, MemoryLayout<Double>.size, 0, 0)
     }
 }

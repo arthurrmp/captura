@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import AVFoundation
+import Carbon
 import ScreenCaptureKit
 import SwiftUI
 
@@ -25,8 +26,72 @@ enum RegressionTests {
         gifWriter()
         await recordingFiles()
         await soundMix()
+        colors()
+        names()
+        keys()
+        await isolation(preferences)
         print("regressions: \(failures) failed")
         return failures == 0
+    }
+
+    // MARK: - Small things
+
+    private static func colors() {
+        for hex in [0x4A90D9, 0x808080, 0x007AFF, 0x000000, 0xFFFFFF, 0xF03E2F] {
+            let picture = canvas(4, 4) { context in
+                context.setFillColor(Design.hex(hex).cgColor)
+                context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+            }
+            let read = ColorPickerOverlay.color(in: picture, x: 2, y: 2)?.hexString ?? "none"
+            check("the picked color is the color", read == String(format: "#%06X", hex), read)
+        }
+    }
+
+    private static func names() {
+        let date = Date(timeIntervalSince1970: 1_798_000_000)
+        let name = CaptureName.make("Safari", date: date)
+        check("a name says the app and a plain date", name.hasPrefix("Safari 2026-12-") && !name.contains("/") && !name.contains(":"), name)
+        check("no characters that break links", CaptureName.make("A/B: C#\u{200E}", date: date).hasPrefix("AB C 2026"))
+        check("no app, no guess", CaptureName.make(nil, date: date).hasPrefix("Screenshot 2026") && CaptureName.make("///", date: date).hasPrefix("Screenshot 2026"))
+        let taken = TestRun.folder.appendingPathComponent("a.png")
+        FileManager.default.createFile(atPath: taken.path, contents: Data([1]))
+        check("nothing is overwritten", CaptureName.unused("a", "png", in: TestRun.folder).lastPathComponent == "a 2.png")
+    }
+
+    /// Whatever keyboard is active while the tests run.
+    private static func keys() {
+        func latin(_ characters: String, _ code: Int) -> String {
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: UInt16(code)
+            ).map(KeyNames.latin) ?? ""
+        }
+        check("digits work without Shift on a French keyboard", latin("&", kVK_ANSI_1) == "1")
+        check("letters work with a Russian keyboard", latin("\u{0444}", kVK_ANSI_A).unicodeScalars.allSatisfy { $0.isASCII } && !latin("\u{0444}", kVK_ANSI_A).isEmpty)
+        check("the typed letter wins on Latin keyboards", latin("q", kVK_ANSI_A) == "q")
+        check("Print Screen has a name", HotkeyCombo(keyCode: UInt32(kVK_F13), modifiers: 0).displayString == "F13")
+        EscapeKey.take {}
+        let taken = EscapeKey.isTaken
+        EscapeKey.release()
+        check("Escape is given back", taken && !EscapeKey.isTaken)
+    }
+
+    /// Tests share the app with the installed copy: they must not see or
+    /// change its settings and pictures.
+    private static func isolation(_ preferences: Preferences) async {
+        let real = UserDefaults.standard.object(forKey: "backgroundPadding") as? Double
+        preferences.backgroundPadding = 77
+        check("tests keep their own settings", UserDefaults.captura.double(forKey: "backgroundPadding") == 77
+            && UserDefaults.standard.object(forKey: "backgroundPadding") as? Double == real)
+        preferences.backgroundPadding = 48
+        let history = HistoryService()
+        let item = history.record(Capture(image: SamplePicture.page, source: "Lake", shadowMargin: 40))
+        check("tests keep their own Recents", item?.url.path.hasPrefix(TestRun.folder.path) == true)
+        for _ in 0..<50 where !FileManager.default.fileExists(atPath: item?.url.path ?? "") { try? await Task.sleep(for: .milliseconds(100)) }
+        try? await Task.sleep(for: .milliseconds(200))
+        check("a window shot remembers its margin", item.map(history.shadowMargin) == 40)
+        let twin = history.record(Capture(image: SamplePicture.page, source: "Lake", date: item?.date ?? Date()))
+        check("two in one second are two", twin?.url != item?.url)
     }
 
     // MARK: - Pictures
@@ -160,7 +225,7 @@ enum RegressionTests {
     }
 
     private static func editor(_ preferences: Preferences) async {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("captura-regression-\(UUID().uuidString).captura")
+        let file = TestRun.folder.appendingPathComponent("captura-regression-\(UUID().uuidString).captura")
         defer { try? FileManager.default.removeItem(at: file) }
         let image = NSImage(cgImage: interface(), size: NSSize(width: 800, height: 500))
         let before = NSPasteboard.general.changeCount
@@ -228,7 +293,7 @@ enum RegressionTests {
 
     private static func recordingFiles() async {
         let manager = FileManager.default
-        let folder = manager.temporaryDirectory.appendingPathComponent("captura-files", isDirectory: true)
+        let folder = TestRun.folder.appendingPathComponent("captura-files", isDirectory: true)
         try? manager.removeItem(at: folder)
         try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? manager.removeItem(at: folder) }
@@ -260,7 +325,7 @@ enum RegressionTests {
     }
 
     private static func gifWriter() {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("captura-regression.gif")
+        let file = TestRun.folder.appendingPathComponent("captura-regression.gif")
         defer { try? FileManager.default.removeItem(at: file) }
         let width = 320, height = 200
         func frame(_ step: Int) -> CGImage {
@@ -287,7 +352,7 @@ enum RegressionTests {
 
     /// Mac sound and voice arrive as two tracks and must leave as one.
     private static func soundMix() async {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("captura-mix", isDirectory: true)
+        let folder = TestRun.folder.appendingPathComponent("captura-mix", isDirectory: true)
         try? FileManager.default.removeItem(at: folder)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -368,7 +433,7 @@ enum RegressionTests {
     static func runRecording(_ part: String) async -> Bool {
         failures = 0
         guard let screen = NSScreen.main else { return false }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("captura-recording-\(part)", isDirectory: true)
+        let folder = TestRun.folder.appendingPathComponent("captura-recording-\(part)", isDirectory: true)
         try? FileManager.default.removeItem(at: folder)
         // Something that moves, so there are frames to record. In its own
         // process this window would be excluded, so the area is the display.

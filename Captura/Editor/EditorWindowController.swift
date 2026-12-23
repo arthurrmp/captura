@@ -1086,7 +1086,7 @@ final class EditorWindowController: NSWindowController {
         let options = preferences.fileOptions
         let format = options.format
         panel.allowedContentTypes = [format.contentType]
-        panel.nameFieldStringValue = "Captura-\(Self.timestamp()).\(format.rawValue)"
+        panel.nameFieldStringValue = "\(name).\(format.rawValue)"
         panel.directoryURL = preferences.saveDirectory
 
         panel.beginSheetModal(for: window) { [weak self] response in
@@ -1131,7 +1131,7 @@ final class EditorWindowController: NSWindowController {
         guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
               let data = ImageEncoder.data(for: source, pointSize: image.size, options: options) else { return }
         let file = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Captura-\(Self.timestamp()).\(options.format.rawValue)")
+            .appendingPathComponent("\(name).\(options.format.rawValue)")
         guard (try? data.write(to: file)) != nil else {
             state.showToast(icon: "exclamationmark.triangle", "Sharing failed. Is the disk full?")
             return
@@ -1161,14 +1161,9 @@ final class EditorWindowController: NSWindowController {
         }
     }
 
-    private static let timestampFormatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd-HHmmss"
-        return f
-    }()
-
-    private static func timestamp() -> String {
-        timestampFormatter.string(from: Date())
+    /// The same name everywhere: in Recents, saved, shared or dragged out.
+    private var name: String {
+        documentURL?.deletingPathExtension().lastPathComponent ?? CaptureName.make(nil)
     }
 }
 

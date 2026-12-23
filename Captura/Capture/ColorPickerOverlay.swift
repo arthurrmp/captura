@@ -178,17 +178,7 @@ final class ColorPickerOverlay {
             loupeView.capturedImage = NSImage(cgImage: cropped, size: NSSize(width: capturePixels, height: capturePixels))
         }
 
-        // Get center pixel color
-        let centerCropRect = CGRect(x: imgX - scale / 2, y: imgY - scale / 2, width: scale, height: scale)
-            .intersection(CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
-
-        if centerCropRect.width > 0, centerCropRect.height > 0,
-           let pixel = cgImage.cropping(to: centerCropRect) {
-            let bitmapRep = NSBitmapImageRep(cgImage: pixel)
-            if let color = bitmapRep.colorAt(x: 0, y: 0) {
-                loupeView.currentColor = color
-            }
-        }
+        if let color = Self.color(in: cgImage, x: Int(imgX), y: Int(imgY)) { loupeView.currentColor = color }
 
         loupeView.needsDisplay = true
     }
@@ -214,11 +204,23 @@ final class ColorPickerOverlay {
         let scale = CGFloat(cgImage.width) / snapshot.frame.width
         let imgX = (mouseLocation.x - snapshot.frame.minX) * scale
         let imgY = (snapshot.frame.maxY - mouseLocation.y) * scale
-        let rect = CGRect(x: imgX - scale / 2, y: imgY - scale / 2, width: scale, height: scale)
-            .intersection(CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
-        guard rect.width > 0, rect.height > 0, let pixel = cgImage.cropping(to: rect) else { return nil }
-        let bitmapRep = NSBitmapImageRep(cgImage: pixel)
-        return bitmapRep.colorAt(x: 0, y: 0)
+        return Self.color(in: cgImage, x: Int(imgX), y: Int(imgY))
+    }
+
+    /// The numbers of one pixel in sRGB, the colors web and design tools use.
+    /// Read straight from the bytes: `NSBitmapImageRep.colorAt` calls them
+    /// "calibrated", and converting that made every color lighter.
+    static func color(in image: CGImage, x: Int, y: Int) -> NSColor? {
+        guard x >= 0, y >= 0, x < image.width, y < image.height,
+              let pixel = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)) else { return nil }
+        var bytes = [UInt8](repeating: 0, count: 4)
+        guard let context = CGContext(
+            data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: ImageEncoder.sRGB,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else { return nil }
+        context.interpolationQuality = .none
+        context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return NSColor(srgbRed: CGFloat(bytes[0]) / 255, green: CGFloat(bytes[1]) / 255, blue: CGFloat(bytes[2]) / 255, alpha: 1)
     }
 
     private func copyColor(_ color: NSColor) {
@@ -308,9 +310,9 @@ extension NSColor {
         let rgb = usingColorSpace(.sRGB) ?? self
         return String(
             format: "#%02X%02X%02X",
-            Int(rgb.redComponent * 255),
-            Int(rgb.greenComponent * 255),
-            Int(rgb.blueComponent * 255)
+            Int((rgb.redComponent * 255).rounded()),
+            Int((rgb.greenComponent * 255).rounded()),
+            Int((rgb.blueComponent * 255).rounded())
         )
     }
 }

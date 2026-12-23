@@ -11,7 +11,7 @@ struct CapturaApp: App {
     // toggle (via Preferences.save) hides/shows the icon live. AppStorage is
     // the one binding MenuBarExtra reliably observes, a hand-rolled Binding
     // into an ObservableObject never re-inserted the item.
-    @AppStorage("showMenuBarIcon") private var showMenuBarIcon = true
+    @AppStorage("showMenuBarIcon", store: .captura) private var showMenuBarIcon = true
 
     var body: some Scene {
         MenuBarExtra(isInserted: $showMenuBarIcon) {
@@ -50,7 +50,7 @@ final class ReopenObserver: NSObject {
 final class AppState: ObservableObject {
     @Published var preferences = Preferences()
     @Published var captureDelay: Int {
-        didSet { UserDefaults.standard.set(captureDelay, forKey: "captureDelay") }
+        didSet { UserDefaults.captura.set(captureDelay, forKey: "captureDelay") }
     }
 
     let captureService = CaptureService()
@@ -64,18 +64,16 @@ final class AppState: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     init() {
-        captureDelay = UserDefaults.standard.integer(forKey: "captureDelay")
+        captureDelay = UserDefaults.captura.integer(forKey: "captureDelay")
 
         let arguments = ProcessInfo.processInfo.arguments
 
         // Dev flag: relive the onboarding (clears the completed marker).
         if Self.devHooksEnabled, arguments.contains("--reset-onboarding") {
-            UserDefaults.standard.removeObject(forKey: "onboardingCompleted")
+            UserDefaults.captura.removeObject(forKey: "onboardingCompleted")
         }
 
-        let isPreview = Self.devHooksEnabled && arguments.contains {
-            $0.hasPrefix("--preview") || $0.hasPrefix("--test-") || $0.hasPrefix("--dump-") || $0 == "--capture-menubar"
-        }
+        let isPreview = TestRun.isActive
 
         AppPresence.staysOutOfDock = isPreview
 
@@ -86,6 +84,7 @@ final class AppState: ObservableObject {
         hotkeyService.onOCRCapture = { [weak self] in self?.hotkeyCapture(.text) }
         hotkeyService.onRepeatLast = { [weak self] in self?.repeatLastCapture() }
         hotkeyService.onScrollCapture = { [weak self] in self?.hotkeyCapture(.scroll) }
+        hotkeyService.onEditLast = { [weak self] in self?.editLastCapture() }
         hotkeyService.onRecord = { [weak self] in self?.recordHotkey() }
 
         // Dev/preview instances must NOT register global hotkeys: they would
@@ -127,6 +126,17 @@ final class AppState: ObservableObject {
                 preferences.showMenuBarIcon = true
                 HUD.show(icon: "menubar.arrow.up.rectangle", "Menu bar icon restored")
             }
+            // Macs with a notch hide icons that do not fit: opening the app
+            // again must always show something.
+            guard !captureUIBusy, !RecordingController.isRecording else { return }
+            if let open = NSApp.windows.first(where: { $0.isVisible && $0.styleMask.contains(.titled) }) {
+                open.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+            } else if UserDefaults.captura.bool(forKey: "onboardingCompleted") {
+                showPreferences()
+            } else {
+                showOnboarding()
+            }
         }
         ReopenObserver.shared.install()
 
@@ -153,7 +163,7 @@ final class AppState: ObservableObject {
         // see); new users get the fix inline on onboarding's shortcuts step,
         // the launch alert only covers users onboarded before it existed.
         if !isPreview {
-            if UserDefaults.standard.bool(forKey: "onboardingCompleted") {
+            if UserDefaults.captura.bool(forKey: "onboardingCompleted") {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     SystemShortcuts.offerTakeoverIfNeeded(hotkeys: self.preferences.allHotkeys)
                 }
@@ -265,7 +275,7 @@ final class AppState: ObservableObject {
         // Resume where a previous run left off: granting Screen Recording
         // forces a relaunch mid-onboarding, and starting over at the welcome
         // step reads as lost progress.
-        let savedStep = min(max(UserDefaults.standard.integer(forKey: OnboardingModel.stepKey), 0), 2)
+        let savedStep = min(max(UserDefaults.captura.integer(forKey: OnboardingModel.stepKey), 0), 2)
         let model = OnboardingModel(step: startAtPermission ? 1 : savedStep)
         let window = OnboardingWindow.window(model: model, preferences: preferences) { [weak self] in
             self?.onboardingWindow?.close()
@@ -283,8 +293,8 @@ final class AppState: ObservableObject {
                 NotificationCenter.default.removeObserver(closeObserver)
             }
             if model?.step == 2 {
-                UserDefaults.standard.set(true, forKey: "onboardingCompleted")
-                UserDefaults.standard.removeObject(forKey: OnboardingModel.stepKey)
+                UserDefaults.captura.set(true, forKey: "onboardingCompleted")
+                UserDefaults.captura.removeObject(forKey: OnboardingModel.stepKey)
             }
         }
         window.makeKeyAndOrderFront(nil)
@@ -364,11 +374,23 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// The newest picture, in the editor, with its marks still editable.
+    func editLastCapture() {
+        guard !captureUIBusy else { return }
+        guard let item = historyService.items.first(where: { !$0.isRecording }) else {
+            HUD.show(icon: "photo", "No screenshot yet")
+            return
+        }
+        CaptureCard.close()
+        openFromHistory(item)
+    }
+
     /// Every successful capture lands here: history, optional auto-save, then
     /// the card in the corner, or the editor for who prefers that.
-    func handleCapture(_ image: NSImage) {
-        let item = historyService.record(image)
-        let saving = preferences.autoSaveToFolder ? Task { await save(image) } : nil
+    func handleCapture(_ capture: Capture) {
+        let image = capture.image
+        let item = historyService.record(capture)
+        let saving = preferences.autoSaveToFolder ? Task { await save(image, name: capture.name) } : nil
         guard let item, !preferences.openEditorAfterCapture else {
             let controller = openEditor(with: image, documentURL: item.map(historyService.documentURL))
             if let item {
@@ -389,7 +411,7 @@ final class AppState: ObservableObject {
                     Clipboard.copy(image, options: preferences.clipboardOptions)
                     HUD.show(icon: "doc.on.doc.fill", "Picture copied")
                 },
-                save: { [weak self] in await self?.save(image) },
+                save: { [weak self] in await self?.save(image, name: capture.name) },
                 prepare: { [weak self] in self?.historyService.prepareExport(item) },
                 file: { [weak self] in self?.historyService.exportURL(for: item) }
             )
@@ -402,23 +424,12 @@ final class AppState: ObservableObject {
     }
 
     /// Writes the picture to the person's folder. Says so when that fails.
-    private func save(_ image: NSImage) async -> URL? {
+    private func save(_ image: NSImage, name: String) async -> URL? {
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
         let pointSize = image.size
         let options = preferences.fileOptions
-        let format = options.format
         let directory = preferences.saveDirectory
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd-HHmmss-SSS"
-        let base = "Captura-\(formatter.string(from: Date()))"
-
-        // Never clobber an earlier capture: bump a suffix on collision.
-        var url = directory.appendingPathComponent("\(base).\(format.rawValue)")
-        var counter = 2
-        while FileManager.default.fileExists(atPath: url.path) {
-            url = directory.appendingPathComponent("\(base)-\(counter).\(format.rawValue)")
-            counter += 1
-        }
+        let url = CaptureName.unused(name, options.format.rawValue, in: directory)
 
         // Encoding a full-resolution capture is slow, keep it off the main thread.
         let isSaved = await Task.detached(priority: .utility) { () -> Bool in
@@ -491,7 +502,7 @@ final class AppState: ObservableObject {
             guard let self else { return }
             Task {
                 if let image = await self.captureService.captureRegion(region, roundedCorners: self.preferences.roundedAreaCorners) {
-                    self.handleCapture(image)
+                    self.handleCapture(Capture(image: image))
                 } else {
                     self.captureFailed()
                 }
@@ -524,7 +535,7 @@ final class AppState: ObservableObject {
             guard let self else { return }
             Task {
                 if let image = await self.captureService.captureWindowImage(windowID: id, shadow: self.preferences.includeWindowShadow) {
-                    self.handleCapture(image)
+                    self.handleCapture(Capture(image: image))
                 } else {
                     self.captureFailed()
                 }
@@ -540,7 +551,7 @@ final class AppState: ObservableObject {
             captureService.captureFullscreen(screen: screen) { [weak self] image in
                 guard let self else { return }
                 if let image {
-                    handleCapture(image)
+                    handleCapture(Capture(image: image))
                 } else {
                     captureFailed()
                 }
@@ -567,7 +578,7 @@ final class AppState: ObservableObject {
                 captureService.repeatLastCapture(roundedCorners: preferences.roundedAreaCorners) { [weak self] image in
                     guard let self else { return }
                     if let image {
-                        handleCapture(image)
+                        handleCapture(Capture(image: image))
                     } else {
                         captureFailed()
                     }
@@ -610,7 +621,7 @@ final class AppState: ObservableObject {
             guard let self else { return }
             ScrollCaptureController.start(captureService: captureService) { [weak self] image in
                 guard let self, let image else { return }
-                handleCapture(image)
+                handleCapture(Capture(image: image))
             }
             showModePicker(current: .scroll)
         }
@@ -742,7 +753,7 @@ final class AppState: ObservableObject {
             exit(ok ? 0 : 1)
         }
         if arguments.contains("--test-persist-io") {
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("captura-persist-io.captura")
+            let url = TestRun.folder.appendingPathComponent("captura-persist-io.captura")
             try? FileManager.default.removeItem(at: url)
             let controller = EditorWindowController(image: Self.previewImage(), ocrService: ocrService, preferences: preferences, documentURL: url)
             controller.showWindow(nil)
