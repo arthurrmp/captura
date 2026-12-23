@@ -45,11 +45,13 @@ enum Gallery {
             await window("welcome-\(step + 1)", welcome(state, step: step), settle: 2.2)
         }
         if wants("editor") { await editor(state) }
+        if wants("covers") { await covers(state) }
         if wants("popovers") {
             let editorState = EditorState()
             editorState.backdropImage = SamplePicture.page
             editorState.background = CaptureBackground.presets[3]
             await window("popover-color", panel(ColorSwatchPopover(selection: .constant(Color(nsColor: .systemRed))), radius: 14))
+            await window("popover-cover", panel(CoverSwatchPopover(selection: .constant(nil)), radius: 14))
             await window("popover-background", panel(BackgroundPopover(state: editorState), radius: 14))
         }
         if wants("crop") {
@@ -190,6 +192,64 @@ enum Gallery {
         await picture("editor-zoomed", around: window.frame.insetBy(dx: -40, dy: -40))
         window.close()
         await wait(0.3)
+    }
+
+    /// Covers of both kinds, private details, and a window on a background.
+    private static func covers(_ state: AppState) async {
+        func open(_ image: NSImage, margin: CGFloat = 0) async -> EditorWindowController {
+            let controller = EditorWindowController(image: image, ocrService: OCRService(), preferences: state.preferences, shadowMargin: margin, copiesOnOpen: false)
+            controller.window?.setContentSize(NSSize(width: 1080, height: 700))
+            controller.showWindow(nil)
+            await wait(0.6)
+            return controller
+        }
+        func picture(_ name: String, of controller: EditorWindowController) async {
+            await wait(0.6)
+            if let window = controller.window { await self.picture(name, around: window.frame.insetBy(dx: -40, dy: -40)) }
+        }
+        let editor = await open(SamplePicture.page), canvas = editor.testCanvas
+        editor.testState.tool = .annotate(.blur)
+        canvas.addAnnotations([
+            BlurAnnotation(bounds: CGRect(x: 50, y: 376, width: 220, height: 50)),
+            BlurAnnotation(bounds: CGRect(x: 50, y: 352, width: 240, height: 24)),
+        ])
+        await picture("covers-blur", of: editor)
+        editor.testState.coverColor = .black
+        canvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 60, y: 74, width: 190, height: 34), color: canvas.currentCoverColor))
+        await picture("covers-solid", of: editor)
+        editor.window?.close()
+
+        let private_ = SamplePicture.draw(NSSize(width: 800, height: 500)) { _ in
+            NSColor.white.setFill()
+            NSRect(x: 0, y: 0, width: 800, height: 500).fill()
+            for (index, line) in ["Booking for 24 December 2026", "maria.santos@example.com", "+64 21 123 4567", "Card 4242 4242 4242 4242", "Total $1,299.00", "sk_live_51H8xYzAbC3dEfG7hJ"].enumerated() {
+                (line as NSString).draw(at: NSPoint(x: 70, y: 400 - index * 60), withAttributes: [.font: NSFont.systemFont(ofSize: 20, weight: .medium), .foregroundColor: Design.hex(0x1B2A30)])
+            }
+        }
+        let details = await open(private_)
+        details.hideDetails()
+        for _ in 0..<300 where details.testCanvas.annotations.isEmpty { await wait(0.1) }
+        await picture("covers-private", of: details)
+        details.window?.close()
+
+        let shape = SamplePicture.draw(NSSize(width: 640, height: 400)) { context in
+            context.addPath(CGPath(roundedRect: CGRect(x: 0, y: 0, width: 640, height: 400), cornerWidth: 18, cornerHeight: 18, transform: nil))
+            context.clip()
+            SamplePicture.page.draw(in: CGRect(x: 0, y: 0, width: 640, height: 400))
+        }
+        let shot = SamplePicture.draw(NSSize(width: 720, height: 480)) { context in
+            context.setShadow(offset: CGSize(width: 0, height: -24), blur: 60, color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.45))
+            shape.draw(in: CGRect(x: 40, y: 40, width: 640, height: 400))
+        }
+        let framed = await open(shot, margin: 40)
+        await picture("window-plain", of: framed)
+        framed.testState.background = CaptureBackground.presets[3]
+        await picture("window-background", of: framed)
+        let file = framed.testCanvas.renderFinalImage()
+        if let image = file.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            try? ImageEncoder.losslessPNG(for: image, pointSize: file.size)?.write(to: folder.appendingPathComponent("window-file.png"))
+        }
+        framed.window?.close()
     }
 
     /// Every hint of a window: is it there, how large is the area, and one

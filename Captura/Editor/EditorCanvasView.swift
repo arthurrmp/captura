@@ -13,6 +13,8 @@ final class EditorCanvasView: NSView {
     var currentColor: NSColor = .systemRed
     var currentStrokeWidth: CGFloat = 2
     var currentArrowHeadLength: CGFloat = 18
+    /// `.clear` blurs, any other color is a solid cover.
+    var currentCoverColor: NSColor = .clear
     var numberCounter = 1
 
     /// Export background drawn live around the capture, so the editor matches
@@ -31,6 +33,11 @@ final class EditorCanvasView: NSView {
             needsDisplay = true
             onFitRequested?()
         }
+    }
+    /// See-through room for the shadow around the picture of a window. A
+    /// background brings its own border and shadow, so this goes away then.
+    var shadowMargin: CGFloat = 0 {
+        didSet { windowPictureCache = nil }
     }
     /// Fired when the framing (background/padding) changes so the host scroll
     /// view can re-fit the padded content into the viewport.
@@ -194,11 +201,21 @@ final class EditorCanvasView: NSView {
     // Blur
     private let ciContext = CIContext()
     /// Rendered blur tiles keyed by annotation id; see drawBlurRegion.
-    private var blurRenderCache: [UUID: (bounds: CGRect, radius: CGFloat, image: CGImage)] = [:]
+    private var blurRenderCache: [UUID: (bounds: CGRect, block: CGFloat, image: CGImage)] = [:]
+
+    // Background
+    private var windowPictureCache: CGImage?
+    private var shadowCache: (card: CGRect, image: CGImage)?
 
     /// Where the current image sits inside the original capture (points):
     /// moves with every crop, so the crop can be saved with the annotations.
     private(set) var frameOrigin = CGPoint.zero
+    private let fullSize: CGSize
+
+    /// Marks that a crop cut off, with where they were in the full capture,
+    /// for the frame it left. They must not make the picture grow back; one
+    /// that is moved afterwards counts again.
+    private var cutMarks: [(frame: CGRect, places: [UUID: CGRect])] = []
 
     /// Working margin around the image: annotations may overhang the capture
     /// (the export grows to include them) but can never escape the canvas.
@@ -206,6 +223,7 @@ final class EditorCanvasView: NSView {
 
     init(image: NSImage) {
         self.image = image
+        self.fullSize = image.size
         let margin = Self.contentMargin
         super.init(frame: NSRect(
             x: 0, y: 0,
@@ -228,31 +246,65 @@ final class EditorCanvasView: NSView {
     /// drawing.
     var previewFitRect: CGRect {
         guard background != .none else { return imageRect }
-        return imageRect.insetBy(dx: -backgroundPadding, dy: -backgroundPadding)
+        return pictureRect.insetBy(dx: -framePadding, dy: -framePadding)
     }
 
-    /// True when the image genuinely has see-through pixels (after subject
-    /// lift). Drawn over a checkerboard, and growth fill is skipped.
+    /// Pixels per point.
+    private lazy var pixelScale = Self.pixelScale(of: image)
+
+    private static func pixelScale(of image: NSImage) -> CGFloat {
+        guard image.size.width > 0, let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return 1 }
+        return CGFloat(cgImage.width) / image.size.width
+    }
+
+    /// Whole pixels, or the picture would land between them and get soft.
+    private var framePadding: CGFloat {
+        let scale = pixelScale
+        return (backgroundPadding * scale).rounded() / scale
+    }
+
+    /// The window itself, when the picture has room for a shadow around it.
+    private var windowRect: CGRect? {
+        guard shadowMargin > 0 else { return nil }
+        let window = CGRect(origin: .zero, size: fullSize).insetBy(dx: shadowMargin, dy: shadowMargin)
+            .offsetBy(dx: -frameOrigin.x, dy: -frameOrigin.y).intersection(imageRect)
+        let scale = pixelScale
+        let pixels = CGRect(x: (window.minX * scale).rounded(), y: (window.minY * scale).rounded(), width: (window.width * scale).rounded(), height: (window.height * scale).rounded())
+        guard !window.isNull, pixels.width >= 1, pixels.height >= 1 else { return nil }
+        return CGRect(x: pixels.minX / scale, y: pixels.minY / scale, width: pixels.width / scale, height: pixels.height / scale)
+    }
+
+    /// The part of the picture that is shown.
+    private var pictureRect: CGRect {
+        background == .none ? imageRect : windowRect ?? imageRect
+    }
+
+    /// Only the window, without the old shadow. Nil for every other picture.
+    private var windowPicture: CGImage? {
+        guard let rect = windowRect else { return nil }
+        if let windowPictureCache { return windowPictureCache }
+        let scale = pixelScale
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let window = cgImage.cropping(to: CGRect(
+                  x: rect.minX * scale, y: CGFloat(cgImage.height) - rect.maxY * scale, width: rect.width * scale, height: rect.height * scale
+              )) else { return nil }
+        windowPictureCache = CaptureBackground.withoutShadow(window)
+        return windowPictureCache
+    }
+
+    /// What a background is put around, for the small preview.
+    var pictureForBackground: NSImage {
+        guard let rect = windowRect, let picture = windowPicture else { return image }
+        return NSImage(cgImage: picture, size: rect.size)
+    }
+
+    /// True when any pixel is see-through: a removed background, a window with
+    /// its shadow or only its round corners. Drawn over a checkerboard, and
+    /// growth fill is skipped.
     private(set) lazy var imageHasTransparency: Bool = Self.hasTransparency(image)
 
     static func hasTransparency(_ image: NSImage) -> Bool {
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
-              cgImage.alphaInfo != .none, cgImage.alphaInfo != .noneSkipFirst, cgImage.alphaInfo != .noneSkipLast
-        else { return false }
-        let side = 48
-        var buffer = [UInt8](repeating: 0, count: side * side * 4)
-        guard let ctx = CGContext(
-            data: &buffer, width: side, height: side,
-            bitsPerComponent: 8, bytesPerRow: side * 4,
-            space: ImageEncoder.sRGB,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return false }
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
-        // Alpha lives in every 4th byte with premultipliedLast.
-        for i in stride(from: 3, to: buffer.count, by: 4) where buffer[i] < 200 {
-            return true
-        }
-        return false
+        image.cgImage(forProposedRect: nil, context: nil, hints: nil).map(ImageEncoder.hasTransparency) ?? false
     }
 
     /// Fill for canvas area exposed by overhanging annotations, the
@@ -260,22 +312,70 @@ final class EditorCanvasView: NSView {
     /// screenshot simply continues (a white page grows white).
     private lazy var edgeFillColor: NSColor = Self.dominantEdgeColor(of: image)
 
-    /// The rect the export will cover: the image plus any overhanging
-    /// annotations (with padding for strokes, arrowheads, and shadows).
+    /// The rect the export will cover: the picture plus the ink of marks that
+    /// hang over its edge.
     func expandedContentRect(includeTemp: Bool = false) -> CGRect {
-        var contentRect = imageRect
-        var all = annotations
-        if includeTemp, let temp = tempAnnotation {
-            all.append(temp)
+        let picture = pictureRect, scale = pixelScale
+        var rect = picture
+        for mark in annotations + (includeTemp ? [tempAnnotation].compactMap { $0 } : [])
+        where !mark.staysInPicture && !isCut(mark) {
+            rect = rect.union(ink(of: mark))
         }
-        for annotation in all {
-            var pad = max(12, annotation.strokeWidth * 2)
-            if let arrow = annotation as? ArrowAnnotation {
-                pad = max(pad, arrow.headLength)
-            }
-            contentRect = contentRect.union(annotation.bounds.insetBy(dx: -pad, dy: -pad))
-        }
-        return contentRect.intersection(bounds).integral
+        guard rect != picture else { return picture }
+        rect = rect.intersection(bounds.union(picture))
+        // Whole pixels, and exactly the edge of the picture where nothing hangs over.
+        let minX = min(picture.minX, (rect.minX * scale).rounded(.down) / scale), maxX = max(picture.maxX, (rect.maxX * scale).rounded(.up) / scale)
+        let minY = min(picture.minY, (rect.minY * scale).rounded(.down) / scale), maxY = max(picture.maxY, (rect.maxY * scale).rounded(.up) / scale)
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    /// Everything a mark paints, with its shadow (see `withAnnotationShadow`),
+    /// which has the same size in pixels at every density.
+    private func ink(of mark: Annotation) -> CGRect {
+        guard !(mark is TranslationPatchAnnotation) else { return mark.inkBounds }
+        let pixel = 1 / pixelScale, ink = mark.inkBounds.insetBy(dx: -4 * pixel, dy: -4 * pixel)
+        return CGRect(x: ink.minX, y: ink.minY - 1.5 * pixel, width: ink.width, height: ink.height + 1.5 * pixel)
+    }
+
+    // MARK: - Marks and crops
+
+    private static func isSame(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX - b.minX) < 0.01 && abs(a.minY - b.minY) < 0.01 && abs(a.width - b.width) < 0.01 && abs(a.height - b.height) < 0.01
+    }
+
+    /// The marks that the crop to `frame` (in the full capture) cut off and
+    /// that are still where they were.
+    func cutMarks(in frame: CGRect) -> Set<UUID> {
+        guard let places = cutMarks.last(where: { Self.isSame($0.frame, frame) })?.places else { return [] }
+        return Set(annotations.filter { mark in
+            places[mark.id].map { Self.isSame($0, mark.bounds.offsetBy(dx: frameOrigin.x, dy: frameOrigin.y)) } ?? false
+        }.map(\.id))
+    }
+
+    private var frameInCapture: CGRect { CGRect(origin: frameOrigin, size: image.size) }
+
+    private func isCut(_ mark: Annotation) -> Bool {
+        !cutMarks.isEmpty && cutMarks(in: frameInCapture).contains(mark.id)
+    }
+
+    private func rememberCut(_ marks: [Annotation]) {
+        let frame = frameInCapture
+        cutMarks.removeAll { Self.isSame($0.frame, frame) }
+        cutMarks.append((frame, Dictionary(uniqueKeysWithValues: marks.map { ($0.id, $0.bounds.offsetBy(dx: frameOrigin.x, dy: frameOrigin.y)) })))
+    }
+
+    /// Bottom first. A cover hides translated text too, but an arrow or a word
+    /// that someone puts on a cover stays on top of it.
+    private var inDrawingOrder: [Annotation] {
+        func layer(_ mark: Annotation) -> Int { mark is TranslationPatchAnnotation ? 0 : mark is BlurAnnotation ? 1 : 2 }
+        return (0...2).flatMap { index in annotations.filter { layer($0) == index } }
+    }
+
+    /// What the pointer can find: not the marks that a crop left outside.
+    private var reachable: [Annotation] {
+        guard !cutMarks.isEmpty else { return inDrawingOrder }
+        let cut = cutMarks(in: frameInCapture)
+        return inDrawingOrder.filter { !cut.contains($0.id) || ink(of: $0).intersects(imageRect) }
     }
 
     /// Dominant border color: histogram of a quantized 1-ring of edge pixels
@@ -364,12 +464,12 @@ final class EditorCanvasView: NSView {
 
         // Grabbable geometry wins in every mode (click-through editing):
         // handles show directional resize, bodies show a hand.
-        for annotation in annotations.reversed() {
+        for annotation in reachable.reversed() {
             if let handle = annotation.handleAtPoint(point) {
                 return handle.cursor
             }
         }
-        if annotations.last(where: { $0.hitTest(point) }) != nil {
+        if reachable.contains(where: { $0.hitTest(point) }) {
             return .openHand
         }
 
@@ -472,45 +572,15 @@ final class EditorCanvasView: NSView {
 
         // Live preview of the grown canvas: overhanging annotations extend
         // the image with its own border color, Shottr-style. Transparent
-        // images (after subject lift) get a checkerboard instead, and no
-        // color fill.
+        // images get a checkerboard instead, and no color fill.
         let content = expandedContentRect(includeTemp: true)
-
-        // WYSIWYG export framing: when a background is chosen, draw it (with the
-        // same padding, rounded card and shadow the export uses) and clip the
-        // capture to the rounded card, so the editor shows the copied result.
-        let framed = background != .none && !imageHasTransparency
-        if framed {
-            drawExportBackdrop(in: ctx, card: content)
-            ctx.saveGState()
-            let radius = min(Self.exportCornerRadius, content.width / 4, content.height / 4)
-            ctx.addPath(CGPath(roundedRect: content, cornerWidth: radius, cornerHeight: radius, transform: nil))
-            ctx.clip()
-        }
-
-        if imageHasTransparency {
-            drawCheckerboard(in: content, ctx: ctx)
-        } else if content != imageRect {
-            ctx.setFillColor(edgeFillColor.cgColor)
-            ctx.fill(content)
-        }
-        image.draw(in: imageRect)
-        renderAnnotations(in: ctx)
-
-        if let temp = tempAnnotation {
-            // Show the real blur while drawing it, not just an outline.
-            if let blur = temp as? BlurAnnotation { drawBlurRegion(blur, in: ctx, cached: false) }
-            temp.draw(in: ctx, imageSize: image.size)
-        }
-
-        if framed {
-            ctx.restoreGState() // drop the rounded clip before handles/overlays
-        }
+        if imageHasTransparency, background == .none { drawCheckerboard(in: content, ctx: ctx) }
+        paint(content, in: ctx, temp: tempAnnotation)
 
         // Arrow/line handles are always visible (dimmed until selected);
         // shape handles appear on selection. Hidden while cropping.
         if case .crop = mode {} else {
-            for annotation in annotations {
+            for annotation in reachable {
                 ctx.saveGState()
                 if !annotation.isSelected { ctx.setAlpha(0.55) }
                 annotation.drawHandles(in: ctx)
@@ -535,50 +605,66 @@ final class EditorCanvasView: NSView {
         }
     }
 
-    /// Corner radius of the capture card, matching `CaptureBackground.render`.
-    private static let exportCornerRadius: CGFloat = 14
-
-    /// Fills the export background behind `card` and casts the card's shadow,
-    /// mirroring `CaptureBackground.render` so the live editor matches the file.
-    private func drawExportBackdrop(in ctx: CGContext, card: CGRect) {
-        let padded = card.insetBy(dx: -backgroundPadding, dy: -backgroundPadding)
-        switch background {
-        case .none:
-            return
-        case .solid(_, let color):
-            ctx.setFillColor(color.cgColor)
-            ctx.fill(padded)
-        case .gradient(_, let colors, let angle):
-            ctx.saveGState()
-            ctx.clip(to: padded)
-            let cgColors = colors.map(\.cgColor) as CFArray
-            if let gradient = CGGradient(colorsSpace: ImageEncoder.sRGB, colors: cgColors, locations: nil) {
-                let radians = angle * .pi / 180
-                let dx = cos(radians), dy = sin(radians)
-                let half = hypot(padded.width, padded.height) / 2
-                let center = CGPoint(x: padded.midX, y: padded.midY)
-                ctx.drawLinearGradient(
-                    gradient,
-                    start: CGPoint(x: center.x - dx * half, y: center.y - dy * half),
-                    end: CGPoint(x: center.x + dx * half, y: center.y + dy * half),
-                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
-                )
+    /// Everything a person gets: background, shadow, picture and marks. The
+    /// canvas and the exported file both come from here, so they are the same.
+    private func paint(_ content: CGRect, in ctx: CGContext, temp: Annotation? = nil) {
+        let isCard = background != .none && !imageHasTransparency
+        ctx.saveGState()
+        if background != .none {
+            // The shadow of the card, or of the shape of a see-through picture.
+            let card = isCard ? content : pictureRect
+            background.fill(content.insetBy(dx: -framePadding, dy: -framePadding), shadow: shadow(of: card), of: card, in: ctx)
+            if isCard {
+                ctx.addPath(CaptureBackground.cardPath(content))
+                ctx.clip()
             }
-            ctx.restoreGState()
+        }
+        if !imageHasTransparency, content != imageRect {
+            ctx.setFillColor(edgeFillColor.cgColor)
+            ctx.fill(content)
         }
 
-        // Soft drop shadow cast by the rounded card (filled white behind it).
-        let radius = min(Self.exportCornerRadius, card.width / 4, card.height / 4)
-        ctx.saveGState()
-        ctx.setShadow(
-            offset: CGSize(width: 0, height: -10),
-            blur: 32,
-            color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.4)
-        )
-        ctx.addPath(CGPath(roundedRect: card, cornerWidth: radius, cornerHeight: radius, transform: nil))
-        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
-        ctx.fillPath()
+        let marks = inDrawingOrder + [temp].compactMap { $0 }
+        let covers = marks.compactMap { $0 as? BlurAnnotation }
+        // A cover replaces what is under it. In its own layer, or it would
+        // take away the background as well.
+        let isLayered = imageHasTransparency && !covers.isEmpty
+        if isLayered { ctx.beginTransparencyLayer(in: content, auxiliaryInfo: nil) }
+        if background != .none, let window = windowPicture {
+            ctx.draw(window, in: pictureRect)
+        } else {
+            image.draw(in: imageRect)
+        }
+        ctx.clip(to: content)
+        for case let patch as TranslationPatchAnnotation in marks { patch.draw(in: ctx, imageSize: image.size) }
+        for cover in covers {
+            inPicture(ctx) { draw(cover, in: ctx, replacing: isLayered, cached: cover !== temp) }
+        }
+        if isLayered {
+            ctx.endTransparencyLayer()
+            ctx.clip(to: content)
+        }
+
+        for mark in marks where !(mark is BlurAnnotation || mark is TranslationPatchAnnotation) {
+            guard mark.staysInPicture else { mark.draw(in: ctx, imageSize: image.size); continue }
+            inPicture(ctx) { mark.draw(in: ctx, imageSize: image.size) }
+        }
+        if let temp = temp as? BlurAnnotation { temp.draw(in: ctx, imageSize: image.size) }
         ctx.restoreGState()
+    }
+
+    private func inPicture(_ ctx: CGContext, _ body: () -> Void) {
+        ctx.saveGState()
+        ctx.clip(to: pictureRect)
+        body()
+        ctx.restoreGState()
+    }
+
+    private func shadow(of card: CGRect) -> CGImage? {
+        if let shadowCache, shadowCache.card == card { return shadowCache.image }
+        let shape = imageHasTransparency ? windowPicture ?? image.cgImage(forProposedRect: nil, context: nil, hints: nil) : nil
+        shadowCache = CaptureBackground.shadow(of: shape, size: card.size).map { (card, $0) }
+        return shadowCache?.image
     }
 
     /// The classic transparency checkerboard, drawn behind see-through images.
@@ -773,18 +859,26 @@ final class EditorCanvasView: NSView {
         drawCropButtons()
     }
 
-    private func renderAnnotations(in ctx: CGContext) {
-        for annotation in annotations {
-            if let blur = annotation as? BlurAnnotation {
-                drawBlurRegion(blur, in: ctx)
-            }
-        }
-        for annotation in annotations where !(annotation is BlurAnnotation) {
-            annotation.draw(in: ctx, imageSize: image.size)
-        }
+    /// Where the covers are. When this changes, what was read before from the
+    /// picture may show something that is hidden now.
+    var coveredAreas: [CGRect] { annotations.filter { $0 is BlurAnnotation }.map(\.bounds) }
+
+    /// The picture with only the covers on it, at full pixel size. Everything
+    /// that reads the picture reads this one, or it gives away what is hidden.
+    func coveredImage() -> NSImage {
+        let covers = annotations.compactMap { $0 as? BlurAnnotation }
+        guard !covers.isEmpty, let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let ctx = CGContext(
+                  data: nil, width: cgImage.width, height: cgImage.height, bitsPerComponent: 8, bytesPerRow: 0,
+                  space: ImageEncoder.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return image }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
+        ctx.scaleBy(x: CGFloat(cgImage.width) / image.size.width, y: CGFloat(cgImage.height) / image.size.height)
+        for cover in covers { draw(cover, in: ctx, replacing: true) }
+        return ctx.makeImage().map { NSImage(cgImage: $0, size: image.size) } ?? image
     }
 
-    private func drawBlurRegion(_ blur: BlurAnnotation, in ctx: CGContext, cached useCache: Bool = true) {
+    private func draw(_ blur: BlurAnnotation, in ctx: CGContext, replacing: Bool, cached useCache: Bool = true) {
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
 
         let scaleX = CGFloat(cgImage.width) / image.size.width
@@ -800,20 +894,6 @@ final class EditorCanvasView: NSView {
         let clampedRect = imgRect.integral.intersection(CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
         guard clampedRect.width > 0, clampedRect.height > 0 else { return }
 
-        // The Gaussian blur is far too slow to re-run on every needsDisplay
-        // (each drag frame re-blurs every region); cache per annotation and
-        // invalidate on geometry/radius/base-image change.
-        let output: CGImage
-        if let cached = blurRenderCache[blur.id],
-           cached.bounds == blur.bounds, cached.radius == blur.blurRadius {
-            output = cached.image
-        } else {
-            guard let cropped = cgImage.cropping(to: clampedRect) else { return }
-            guard let rendered = Self.obscured(cropped, radius: blur.blurRadius * scaleX, context: ciContext) else { return }
-            if useCache { blurRenderCache[blur.id] = (bounds: blur.bounds, radius: blur.blurRadius, image: rendered) }
-            output = rendered
-        }
-
         // Draw into the view-space equivalent of the CLAMPED rect: for a
         // region straddling the image edge, drawing into blur.bounds would
         // stretch the in-image crop across the whole region.
@@ -824,18 +904,45 @@ final class EditorCanvasView: NSView {
             height: clampedRect.height / scaleY
         )
         ctx.saveGState()
+        defer { ctx.restoreGState() }
+        // See-through places have a see-through blur, and the original must
+        // not show through that.
+        if replacing { ctx.setBlendMode(.copy) }
+
+        if blur.isSolid {
+            // No soft edge: that would mix in what is under it.
+            ctx.setShouldAntialias(false)
+            ctx.setFillColor(blur.color.withAlphaComponent(1).cgColor)
+            ctx.fill(drawRect)
+            return
+        }
+
+        // The Gaussian blur is far too slow to re-run on every needsDisplay
+        // (each drag frame re-blurs every region); cache per annotation and
+        // invalidate on geometry/strength/base-image change.
+        let output: CGImage
+        if let cached = blurRenderCache[blur.id],
+           cached.bounds == blur.bounds, cached.block == blur.blockSize {
+            output = cached.image
+        } else {
+            guard let cropped = cgImage.cropping(to: clampedRect) else { return }
+            guard let rendered = Self.obscured(cropped, block: blur.blockSize * scaleX, isOpaque: !imageHasTransparency, context: ciContext) else { return }
+            if useCache { blurRenderCache[blur.id] = (bounds: blur.bounds, block: blur.blockSize, image: rendered) }
+            output = rendered
+        }
         ctx.draw(output, in: drawRect)
-        ctx.restoreGState()
     }
 
-    /// Hides what is in `image` for good. Blocks are averaged first and then
-    /// smoothed: a plain blur of this size leaves large text readable and can
-    /// be undone. Edges are extended outward, because a blur that fades to
-    /// transparent there let the original show through.
-    static func obscured(_ image: CGImage, radius: CGFloat, context: CIContext) -> CGImage? {
+    /// Hides what is in `image` well enough that it cannot be read. It is
+    /// still made from the original, so secrets are for a solid cover. Blocks
+    /// are averaged first and then smoothed: a plain blur of this size leaves
+    /// large text readable and is easier to undo. Edges are extended outward,
+    /// because a blur that fades to transparent there let the original show
+    /// through.
+    static func obscured(_ image: CGImage, block: CGFloat, isOpaque: Bool, context: CIContext) -> CGImage? {
         let source = CIImage(cgImage: image)
         let extent = source.extent
-        let block = max(4, radius)
+        let block = max(4, block)
         // CIPixellate samples rather than averages, so smooth before it too.
         let result = source.clampedToExtent()
             .applyingGaussianBlur(sigma: Double(block * 0.5))
@@ -845,7 +952,8 @@ final class EditorCanvasView: NSView {
             ])
             .applyingGaussianBlur(sigma: Double(block * 0.6))
             .cropped(to: extent)
-        return context.createCGImage(result, from: extent, format: .RGBA8, colorSpace: ImageEncoder.sRGB)
+        // Rounding leaves some of it at 254 of 255: a trace of the original.
+        return context.createCGImage(isOpaque ? result.settingAlphaOne(in: extent) : result, from: extent, format: .RGBA8, colorSpace: ImageEncoder.sRGB)
     }
 
     // MARK: - Mouse Events
@@ -978,7 +1086,7 @@ final class EditorCanvasView: NSView {
 
     private func handleSelectionMouseDown(at point: CGPoint, clickCount: Int) {
         if clickCount == 2,
-           let textAnnotation = annotations.last(where: { $0.hitTest(point) }) as? TextAnnotation {
+           let textAnnotation = reachable.last(where: { $0.hitTest(point) }) as? TextAnnotation {
             beginTextEditing(at: point, existing: textAnnotation)
             return
         }
@@ -994,7 +1102,7 @@ final class EditorCanvasView: NSView {
     /// starting a geometry edit. Returns false when nothing is there.
     private func grabAnnotation(at point: CGPoint) -> Bool {
         // Handles win over bodies; topmost annotation wins.
-        for annotation in annotations.reversed() {
+        for annotation in reachable.reversed() {
             if let handle = annotation.handleAtPoint(point) {
                 deselectAll()
                 annotation.isSelected = true
@@ -1009,7 +1117,7 @@ final class EditorCanvasView: NSView {
             }
         }
 
-        if let hit = annotations.last(where: { $0.hitTest(point) }) {
+        if let hit = reachable.last(where: { $0.hitTest(point) }) {
             deselectAll()
             hit.isSelected = true
             activeAnnotation = hit
@@ -1028,26 +1136,32 @@ final class EditorCanvasView: NSView {
         didDragSelection = false
     }
 
-    /// Keeps drag targets on the canvas so annotations can never be pushed
-    /// fully outside it (where they'd become unclickable).
-    private func clamped(_ point: CGPoint) -> CGPoint {
+    /// Where a mark can go: the canvas, so it can never be pushed fully
+    /// outside it (where it would become unclickable), or for covers and
+    /// highlights the picture. What a crop left outside may stay there.
+    private func room(for mark: Annotation) -> CGRect {
+        mark.staysInPicture ? imageRect.union(mark.bounds) : bounds
+    }
+
+    private func clamped(_ point: CGPoint, to room: CGRect) -> CGPoint {
         CGPoint(
-            x: min(max(point.x, bounds.minX), bounds.maxX),
-            y: min(max(point.y, bounds.minY), bounds.maxY)
+            x: min(max(point.x, room.minX), room.maxX),
+            y: min(max(point.y, room.minY), room.maxY)
         )
     }
 
-    /// Restricts a move delta so `rect` stays inside the canvas. Axes where
-    /// the rect is larger than the canvas are left free (clamping would
-    /// invert and force movement).
-    private func clampedMoveDelta(_ delta: CGSize, for rect: CGRect) -> CGSize {
+    /// Restricts a move delta so `mark` stays inside its room. Axes where
+    /// it is larger than the room are left free (clamping would invert and
+    /// force movement).
+    private func clampedMoveDelta(_ delta: CGSize, for mark: Annotation) -> CGSize {
+        let rect = mark.bounds, room = room(for: mark)
         var dx = delta.width
         var dy = delta.height
-        if rect.width <= bounds.width {
-            dx = min(max(dx, bounds.minX - rect.minX), bounds.maxX - rect.maxX)
+        if rect.width <= room.width {
+            dx = min(max(dx, room.minX - rect.minX), room.maxX - rect.maxX)
         }
-        if rect.height <= bounds.height {
-            dy = min(max(dy, bounds.minY - rect.minY), bounds.maxY - rect.maxY)
+        if rect.height <= room.height {
+            dy = min(max(dy, room.minY - rect.minY), room.maxY - rect.maxY)
         }
         return CGSize(width: dx, height: dy)
     }
@@ -1057,8 +1171,9 @@ final class EditorCanvasView: NSView {
         let shift = modifiers.contains(.shift)
 
         if let handle = activeHandle {
-            // Handles follow the cursor, but never past the canvas edge.
-            let target = clamped(point)
+            // Handles follow the cursor, but never past the edge.
+            let room = room(for: annotation)
+            let target = clamped(point, to: room)
 
             // Shift on a line/arrow endpoint locks it to 45-degree steps
             // around the opposite endpoint.
@@ -1086,6 +1201,9 @@ final class EditorCanvasView: NSView {
 
             let delta = CGSize(width: target.x - start.x, height: target.y - start.y)
             annotation.applyResize(handle: handle, delta: delta)
+            // The handle is held a few points beside the edge.
+            let inside = annotation.bounds.intersection(room)
+            if annotation.staysInPicture, !inside.isNull { annotation.bounds = inside }
             dragStart = target
         } else {
             var raw = CGSize(width: point.x - start.x, height: point.y - start.y)
@@ -1097,7 +1215,7 @@ final class EditorCanvasView: NSView {
                     raw.width = 0
                 }
             }
-            let delta = clampedMoveDelta(raw, for: annotation.bounds)
+            let delta = clampedMoveDelta(raw, for: annotation)
             annotation.move(by: delta)
             // Advance the reference by what was actually applied, so the
             // annotation unsticks exactly when the cursor comes back.
@@ -1141,7 +1259,7 @@ final class EditorCanvasView: NSView {
         // pointer always draws (it is suppressed below radius + 2).
         let minGap = radius + 20
         let others = annotations.compactMap { ($0 as? NumberAnnotation)?.badgeRect }
-        let room = imageRect.insetBy(dx: radius + 2, dy: radius + 2)
+        let room = imageRect.insetBy(dx: radius + 6, dy: radius + 6) // with its shadow
 
         func badgeRect(_ center: CGPoint) -> CGRect {
             CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
@@ -1495,6 +1613,7 @@ final class EditorCanvasView: NSView {
             annotation.move(by: CGSize(width: -rect.minX, height: -rect.minY))
         }
         replaceImage(with: newImage)
+        rememberCut(annotations.filter { !imageRect.contains(ink(of: $0)) })
         cropRect = nil
         onAnnotationsChanged?()
         return true
@@ -1505,8 +1624,9 @@ final class EditorCanvasView: NSView {
     }
 
     /// Reapplies a saved crop. The annotations are already relative to it,
-    /// and undo brings the full capture back.
-    func restoreCrop(_ saved: CGRect) {
+    /// and undo brings the full capture back. `cut` are the marks that the crop
+    /// had cut off; older versions did not save them.
+    func restoreCrop(_ saved: CGRect, cut: [Int]? = nil) {
         let rect = saved.intersection(imageRect)
         guard !rect.isNull, let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
         let scaleX = CGFloat(cgImage.width) / image.size.width
@@ -1520,6 +1640,7 @@ final class EditorCanvasView: NSView {
         recordUndo(.crop(previous: image, current: newImage, origin: rect.origin))
         moveFrame(by: rect.origin)
         replaceImage(with: newImage)
+        rememberCut(cut?.filter(annotations.indices.contains).map { annotations[$0] } ?? annotations.filter { !ink(of: $0).intersects(imageRect) })
         onAnnotationsChanged?()
     }
 
@@ -1546,6 +1667,9 @@ final class EditorCanvasView: NSView {
         image = newImage
         // Blur tiles were rendered from the old pixels.
         blurRenderCache.removeAll()
+        windowPictureCache = nil
+        shadowCache = nil
+        pixelScale = Self.pixelScale(of: newImage)
         edgeFillColor = Self.dominantEdgeColor(of: newImage)
         imageHasTransparency = Self.hasTransparency(newImage)
         let margin = Self.contentMargin
@@ -1568,6 +1692,7 @@ final class EditorCanvasView: NSView {
         if grabAnnotation(at: point) {
             return
         }
+        deselectAll()
 
         dragStart = point
 
@@ -1593,13 +1718,13 @@ final class EditorCanvasView: NSView {
     private func handleToolMouseDrag(to rawPoint: CGPoint, modifiers: NSEvent.ModifierFlags = []) {
         guard let start = dragStart, case .tool(let tool) = mode else { return }
         let shift = modifiers.contains(.shift)
-        var point = clamped(rawPoint)
+        var point = clamped(rawPoint, to: bounds)
 
         // Shift: 45-degree lock for line-based tools, squares for box tools.
         if shift {
             switch tool {
             case .arrow, .line:
-                point = clamped(Self.snapped45(from: start, to: point))
+                point = clamped(Self.snapped45(from: start, to: point), to: bounds)
             default:
                 let w = point.x - start.x
                 let h = point.y - start.y
@@ -1607,7 +1732,7 @@ final class EditorCanvasView: NSView {
                 point = clamped(CGPoint(
                     x: start.x + (w < 0 ? -side : side),
                     y: start.y + (h < 0 ? -side : side)
-                ))
+                ), to: bounds)
             }
         }
 
@@ -1617,6 +1742,7 @@ final class EditorCanvasView: NSView {
             width: abs(point.x - start.x),
             height: abs(point.y - start.y)
         )
+        let inside = rect.intersection(imageRect)
 
         switch tool {
         case .arrow:
@@ -1632,9 +1758,9 @@ final class EditorCanvasView: NSView {
         case .ellipse:
             tempAnnotation = EllipseAnnotation(bounds: rect, color: currentColor, strokeWidth: currentStrokeWidth)
         case .blur:
-            tempAnnotation = BlurAnnotation(bounds: rect)
+            tempAnnotation = inside.isEmpty ? nil : BlurAnnotation(bounds: inside, color: currentCoverColor)
         case .highlight:
-            tempAnnotation = HighlightAnnotation(bounds: rect, color: currentColor)
+            tempAnnotation = inside.isEmpty ? nil : HighlightAnnotation(bounds: inside, color: currentColor)
         case .number:
             pendingNumber?.moveBadge(to: point)
         case .text:
@@ -1865,7 +1991,9 @@ final class EditorCanvasView: NSView {
     }
 
     func deselectAll() {
+        guard hasSelection else { return }
         for a in annotations { a.isSelected = false }
+        onSelectionChanged?()
     }
 
     func selectAll() {
@@ -1882,7 +2010,7 @@ final class EditorCanvasView: NSView {
         guard !selected.isEmpty else { return }
         var delta = CGSize(width: dx, height: dy)
         for annotation in selected {
-            delta = clampedMoveDelta(delta, for: annotation.bounds)
+            delta = clampedMoveDelta(delta, for: annotation)
         }
         let restores = selected.map { $0.captureGeometry() }
         for annotation in selected {
@@ -1933,6 +2061,12 @@ final class EditorCanvasView: NSView {
                 get: { $0.color }, set: { $0.color = $1 })
     }
 
+    /// `.clear` makes the selected covers a blur, any other color solid.
+    func applyCoverToSelection(_ color: NSColor) {
+        restyle("cover", selectedAnnotations.filter { $0 is BlurAnnotation }, to: color,
+                get: { $0.color }, set: { $0.color = $1 })
+    }
+
     func applyStrokeWidthToSelection(_ width: CGFloat) {
         restyle("stroke", selectedAnnotations.filter { $0.strokeWidth > 0 && !($0 is HighlightAnnotation) }, to: width,
                 get: { $0.strokeWidth }, set: { $0.strokeWidth = $1 })
@@ -1957,7 +2091,7 @@ final class EditorCanvasView: NSView {
                 number.number = numberCounter
                 numberCounter += 1
             }
-            clone.move(by: CGSize(width: 16, height: -16))
+            clone.move(by: clampedMoveDelta(CGSize(width: 16, height: -16), for: clone))
             clone.isSelected = true
             clones.append(clone)
         }
@@ -2066,15 +2200,16 @@ final class EditorCanvasView: NSView {
 
     // MARK: - Export
 
-    /// Renders the image with annotations at the full pixel resolution of the
-    /// source capture (annotations are in point coordinates, so the context is
-    /// scaled up to preserve retina detail). The output grows beyond the
-    /// capture when annotations overhang its edges.
+    /// The finished picture at the full pixel resolution of the source capture
+    /// (annotations are in point coordinates, so the context is scaled up to
+    /// preserve retina detail). It is larger than the capture when marks hang
+    /// over its edges, or with a background.
     func renderFinalImage() -> NSImage {
         commitTextEditing()
         deselectAll()
 
-        let contentRect = expandedContentRect()
+        let content = expandedContentRect()
+        let frame = background == .none ? content : content.insetBy(dx: -framePadding, dy: -framePadding)
 
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return image }
         let scaleX = CGFloat(cgImage.width) / max(image.size.width, 1)
@@ -2082,8 +2217,8 @@ final class EditorCanvasView: NSView {
 
         guard let ctx = CGContext(
             data: nil,
-            width: Int(contentRect.width * scaleX),
-            height: Int(contentRect.height * scaleY),
+            width: Int((frame.width * scaleX).rounded()),
+            height: Int((frame.height * scaleY).rounded()),
             bitsPerComponent: 8,
             bytesPerRow: 0,
             space: ImageEncoder.sRGB,
@@ -2091,23 +2226,16 @@ final class EditorCanvasView: NSView {
         ) else { return image }
 
         ctx.scaleBy(x: scaleX, y: scaleY)
-        ctx.translateBy(x: -contentRect.minX, y: -contentRect.minY)
+        ctx.translateBy(x: -frame.minX, y: -frame.minY)
 
         let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = nsCtx
-
-        if contentRect != imageRect, !imageHasTransparency {
-            ctx.setFillColor(edgeFillColor.cgColor)
-            ctx.fill(contentRect)
-        }
-        image.draw(in: imageRect)
-        renderAnnotations(in: ctx)
-
+        paint(content, in: ctx)
         NSGraphicsContext.restoreGraphicsState()
 
         guard let output = ctx.makeImage() else { return image }
-        return NSImage(cgImage: output, size: contentRect.size)
+        return NSImage(cgImage: output, size: frame.size)
     }
 }
 

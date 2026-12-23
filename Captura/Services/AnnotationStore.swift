@@ -15,6 +15,8 @@ struct AnnotationDocument: Codable {
     /// the bottom left). The file on disk is never cropped, and the
     /// annotations are relative to the crop, so both are needed to reopen.
     var crop: [Double]?
+    /// Which annotations the crop cut off. Nil in files of older versions.
+    var cut: [Int]?
 
     var isEmpty: Bool { annotations.isEmpty && crop == nil && backgroundID == CaptureBackground.none.id }
 
@@ -53,14 +55,16 @@ enum AnnotationStore {
     /// The capture with its saved edits, without opening an editor. Nil when
     /// the document cannot be read.
     @MainActor
-    static func render(_ original: NSImage, documentURL: URL) -> NSImage? {
+    static func render(_ original: NSImage, documentURL: URL, shadowMargin: CGFloat = 0) -> NSImage? {
         guard let data = try? Data(contentsOf: documentURL),
               let document = try? JSONDecoder().decode(AnnotationDocument.self, from: data) else { return nil }
         let canvas = EditorCanvasView(image: original)
+        canvas.shadowMargin = shadowMargin
+        canvas.background = background(for: document.backgroundID)
+        canvas.backgroundPadding = CGFloat(document.backgroundPadding)
         canvas.loadAnnotations(document.annotations.compactMap(decode))
-        if let crop = document.cropRect { canvas.restoreCrop(crop) }
-        return background(for: document.backgroundID)
-            .render(around: canvas.renderFinalImage(), padding: CGFloat(document.backgroundPadding))
+        if let crop = document.cropRect { canvas.restoreCrop(crop, cut: document.cut) }
+        return canvas.renderFinalImage()
     }
 
     // MARK: - Encode
@@ -109,7 +113,7 @@ enum AnnotationStore {
             )
         case let b as BlurAnnotation:
             return CodableAnnotation(
-                kind: .blur, bounds: rect(b.bounds), blurRadius: Double(b.blurRadius)
+                kind: .blur, color: b.isSolid ? rgba(b.color) : nil, bounds: rect(b.bounds), blurRadius: Double(b.blurRadius)
             )
         case let h as HighlightAnnotation:
             return CodableAnnotation(
@@ -155,7 +159,7 @@ enum AnnotationStore {
             return TextAnnotation(origin: b.origin, text: text, color: color(item.color), fontSize: item.fontSize.map { CGFloat($0) } ?? 16)
         case .blur:
             guard let b = cgRect(item.bounds) else { return nil }
-            return BlurAnnotation(bounds: b, blurRadius: item.blurRadius.map { CGFloat($0) } ?? 10)
+            return BlurAnnotation(bounds: b, blurRadius: item.blurRadius.map { CGFloat($0) } ?? 10, color: item.color.map(color) ?? .clear)
         case .highlight:
             guard let b = cgRect(item.bounds) else { return nil }
             return HighlightAnnotation(bounds: b, color: color(item.color), strokeWidth: stroke(item.strokeWidth) == 0 ? 20 : stroke(item.strokeWidth))
@@ -172,11 +176,11 @@ enum AnnotationStore {
 
     // MARK: - Primitive conversions
 
-    private static func rgba(_ c: NSColor) -> [Double] {
+    static func rgba(_ c: NSColor) -> [Double] {
         let s = c.usingColorSpace(.sRGB) ?? c
         return [s.redComponent, s.greenComponent, s.blueComponent, s.alphaComponent].map(Double.init)
     }
-    private static func color(_ a: [Double]?) -> NSColor {
+    static func color(_ a: [Double]?) -> NSColor {
         guard let a, a.count == 4 else { return .systemRed }
         return NSColor(srgbRed: CGFloat(a[0]), green: CGFloat(a[1]), blue: CGFloat(a[2]), alpha: CGFloat(a[3]))
     }

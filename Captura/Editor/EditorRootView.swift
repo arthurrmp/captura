@@ -60,83 +60,18 @@ enum CaptureBackground: Equatable, Identifiable {
         .solid(name: "Graphite", color: NSColor(calibratedWhite: 0.16, alpha: 1)),
         .solid(name: "Paper", color: NSColor(calibratedWhite: 0.94, alpha: 1)),
     ]
-
-    /// Wraps `image` in this background with padding, rounded corners and a
-    /// soft shadow. Rendered at the image's native pixel scale.
-    func render(around image: NSImage, padding: CGFloat) -> NSImage {
-        guard self != .none,
-              let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        else { return image }
-
-        let scale = image.size.width > 0 ? CGFloat(cgImage.width) / image.size.width : 1
-        let padPx = padding * scale
-        let width = cgImage.width + Int(padPx * 2)
-        let height = cgImage.height + Int(padPx * 2)
-
-        guard let ctx = CGContext(
-            data: nil, width: width, height: height,
-            bitsPerComponent: 8, bytesPerRow: 0,
-            space: ImageEncoder.sRGB,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return image }
-
-        let full = CGRect(x: 0, y: 0, width: width, height: height)
-        switch self {
-        case .none:
-            break
-        case .solid(_, let color):
-            ctx.setFillColor(color.cgColor)
-            ctx.fill(full)
-        case .gradient(_, let colors, let angle):
-            let cgColors = colors.map(\.cgColor) as CFArray
-            if let gradient = CGGradient(colorsSpace: ImageEncoder.sRGB, colors: cgColors, locations: nil) {
-                let radians = angle * .pi / 180
-                let dx = cos(radians), dy = sin(radians)
-                let half = hypot(full.width, full.height) / 2
-                let center = CGPoint(x: full.midX, y: full.midY)
-                ctx.drawLinearGradient(
-                    gradient,
-                    start: CGPoint(x: center.x - dx * half, y: center.y - dy * half),
-                    end: CGPoint(x: center.x + dx * half, y: center.y + dy * half),
-                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
-                )
-            }
-        }
-
-        let imageRect = CGRect(x: padPx, y: padPx, width: CGFloat(cgImage.width), height: CGFloat(cgImage.height))
-        let radius = min(14 * scale, imageRect.width / 4, imageRect.height / 4)
-        let path = CGPath(roundedRect: imageRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
-
-        // Cast the shadow from the rounded shape, then clip and draw the capture.
-        ctx.saveGState()
-        ctx.setShadow(
-            offset: CGSize(width: 0, height: -10 * scale),
-            blur: 32 * scale,
-            color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.4)
-        )
-        ctx.addPath(path)
-        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
-        ctx.fillPath()
-        ctx.restoreGState()
-
-        ctx.saveGState()
-        ctx.addPath(path)
-        ctx.clip()
-        ctx.draw(cgImage, in: imageRect)
-        ctx.restoreGState()
-
-        guard let output = ctx.makeImage() else { return image }
-        return NSImage(
-            cgImage: output,
-            size: NSSize(width: image.size.width + padding * 2, height: image.size.height + padding * 2)
-        )
-    }
 }
 
 @MainActor
 final class EditorState: ObservableObject {
     @Published var tool: EditorTool = .annotate(.arrow)
     @Published var color: Color = Color(nsColor: .systemRed)
+    /// How covers look: nil is blurred, a color is solid.
+    @Published var coverColor: Color?
+    /// Nil when nothing is selected.
+    @Published var selectionIsCover: Bool?
+    /// The dot in the palette is about covers, not about the color of marks.
+    var showsCover: Bool { selectionIsCover ?? (tool == .annotate(.blur)) }
     @Published var strokeWidth: Double = 3
     @Published var arrowHeadLength: Double = 18
     @Published var background: CaptureBackground = .none
@@ -186,11 +121,13 @@ final class EditorState: ObservableObject {
 
     private var toastTask: Task<Void, Never>?
 
-    func showToast(icon: String, _ message: String) {
+    /// `stays` until the next message, for work that can take a while.
+    func showToast(icon: String, _ message: String, stays: Bool = false) {
         toastTask?.cancel()
         withAnimation(.spring(duration: 0.35)) {
             toast = Toast(icon: icon, message: message)
         }
+        guard !stays else { return }
         toastTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2.2))
             guard let self, !Task.isCancelled else { return }
@@ -208,7 +145,7 @@ struct EditorActions {
     var ocr: () -> Void = {}
     var liftSubject: () -> Void = {}
     var openQR: () -> Void = {}
-    var blurFaces: () -> Void = {}
+    var hideDetails: () -> Void = {}
     var translate: () -> Void = {}
     /// Runs the translation with the pair picked in the popover
     /// (source nil = auto-detect).
@@ -334,16 +271,24 @@ private struct ToolPalette: View {
                 .floatingBar()
 
                 HStack(spacing: 2) {
-                    PaletteAccessoryButton(help: "Color of arrows and text") {
+                    PaletteAccessoryButton(help: state.showsCover ? "Blur or a solid color" : "Color of arrows and text") {
                         colorPopoverShown.toggle()
                     } label: {
-                        Circle()
-                            .fill(state.color)
-                            .frame(width: 20, height: 20)
-                            .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 1))
+                        if state.showsCover, state.coverColor == nil {
+                            BlurSpot().frame(width: 20, height: 20)
+                        } else {
+                            Circle()
+                                .fill(state.showsCover ? state.coverColor ?? .black : state.color)
+                                .frame(width: 20, height: 20)
+                                .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 1))
+                        }
                     }
                     .popover(isPresented: $colorPopoverShown, arrowEdge: .top) {
-                        ColorSwatchPopover(selection: $state.color)
+                        if state.showsCover {
+                            CoverSwatchPopover(selection: $state.coverColor)
+                        } else {
+                            ColorSwatchPopover(selection: $state.color)
+                        }
                     }
 
                     PaletteAccessoryButton(help: "Background behind the picture") {
@@ -375,8 +320,35 @@ private struct ToolPalette: View {
 
 // MARK: - Color swatches
 
+/// How the blur looks in the row of colors.
+struct BlurSpot: View {
+    var body: some View {
+        Circle()
+            .fill(Design.fillHover)
+            .overlay { Image(systemName: AnnotationTool.blur.icon).font(.system(size: 13, weight: .medium)).foregroundStyle(Design.ink) }
+            .overlay(Circle().strokeBorder(Design.ink.opacity(0.22), lineWidth: 1))
+    }
+}
+
+/// Blur first, then the same colors in the same places as for the other
+/// tools: a color makes the cover solid.
+struct CoverSwatchPopover: View {
+    @Binding var selection: Color?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ColorSwatchPopover(
+            selection: Binding(get: { selection ?? .black }, set: { selection = $0 }),
+            pickBlur: { selection = nil; dismiss() }, isBlur: selection == nil
+        )
+    }
+}
+
 struct ColorSwatchPopover: View {
     @Binding var selection: Color
+    /// Only for covers, where the first spot is the blur.
+    var pickBlur: (() -> Void)?
+    var isBlur = false
     @Environment(\.dismiss) private var dismiss
 
     private static let presets: [Color] = [
@@ -395,7 +367,14 @@ struct ColorSwatchPopover: View {
     var body: some View {
         VStack(spacing: 12) {
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(26), spacing: 10), count: 5), spacing: 10) {
-                ForEach(Array(Self.presets.enumerated()), id: \.offset) { _, color in
+                if let pickBlur {
+                    Button(action: pickBlur) {
+                        BlurSpot().frame(width: 24, height: 24).overlay { ring(isBlur) }.contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .hint("Blur")
+                }
+                ForEach(Array(colors.enumerated()), id: \.offset) { _, color in
                     Button {
                         selection = color
                         dismiss()
@@ -404,13 +383,7 @@ struct ColorSwatchPopover: View {
                             .fill(color)
                             .frame(width: 24, height: 24)
                             .overlay(Circle().strokeBorder(Design.ink.opacity(0.22), lineWidth: 1))
-                            .overlay {
-                                if selection == color {
-                                    Circle()
-                                        .strokeBorder(Design.ink, lineWidth: 2)
-                                        .padding(-4)
-                                }
-                            }
+                            .overlay { ring(!isBlur && selection.looksLike(color)) }
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
@@ -423,6 +396,22 @@ struct ColorSwatchPopover: View {
                 .font(.system(size: 12))
         }
         .padding(14)
+    }
+
+    /// The blur takes the place of one color, so the rows stay full.
+    private var colors: [Color] {
+        pickBlur == nil ? Self.presets : Self.presets.filter { $0 != Color(nsColor: .systemIndigo) }
+    }
+
+    @ViewBuilder private func ring(_ isOn: Bool) -> some View {
+        if isOn { Circle().strokeBorder(Design.ink, lineWidth: 2).padding(-4) }
+    }
+}
+
+private extension Color {
+    /// A color that was saved is not the same value as the preset it came from.
+    func looksLike(_ other: Color) -> Bool {
+        zip(AnnotationStore.rgba(NSColor(self)), AnnotationStore.rgba(NSColor(other))).allSatisfy { abs($0 - $1) < 0.01 }
     }
 }
 
@@ -630,7 +619,7 @@ private struct EditorToolbar: ToolbarContent {
                 Label("Remove background", systemImage: "person.and.background.dotted")
             }
             .hint(state.isSubjectLifted ? "Restore background" : "Remove background", "U")
-            button("Blur faces", "face.dashed", "F", actions.blurFaces)
+            button("Hide private details", "eye.slash", "F", actions.hideDetails)
             button("Translate", "translate", "\u{2318}T", actions.translate)
                 .popover(isPresented: $state.translationPickerShown, arrowEdge: .bottom) {
                     TranslateLanguagePopover(state: state, onTranslate: actions.performTranslate)

@@ -21,11 +21,13 @@
 		2521B566CAFC44734972E1CB /* SelectionOverlayWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80C4B43F80C241162F0427EF /* SelectionOverlayWindow.swift */; };
 		258F9DAE3549FDD1913C4979 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = F7C6F49907DE4B03F9248C9C /* Sparkle */; };
 		394F0AAC6B9139EED54FCE55 /* MenuBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8E9762709F9B40CADE1F68D /* MenuBarView.swift */; };
+		399B2D683071E734F6B16665 /* PrivateDetails.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEF664572502D3ECB56358A6 /* PrivateDetails.swift */; };
 		3A24B59526985DC7A7D6FB4C /* SettingsStages.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8A964E1060ADF9693EF5BE4 /* SettingsStages.swift */; };
 		40C8D049904939411FA69AC4 /* RecordingController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 309853E950D16363F42A76FE /* RecordingController.swift */; };
 		53CD5682B8B84C8913433602 /* SelectionOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCBE87AB2F5CB71D77DD0799 /* SelectionOverlayView.swift */; };
 		561D667123E5FD1167DD512F /* RecordingWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED66ADDE0884BA3B63AA6C3D /* RecordingWindow.swift */; };
 		5A0E559D29FFCF5ACCD8877E /* OCRService.swift in Sources */ = {isa = PBXBuildFile; fileRef = F71A4F6AE04A57150F89C499 /* OCRService.swift */; };
+		638C191E83D44BF4A4E8CC56 /* BackgroundDrawing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17BCA2232CF7E47E8F37367A /* BackgroundDrawing.swift */; };
 		64210641913FC8C9BCCAE76D /* Annotation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B1ADAD5D963A6F27C383797 /* Annotation.swift */; };
 		64FE3FE5A75679F0BC3F83B5 /* Hint.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9601B6BCE71FBABE7F6621F /* Hint.swift */; };
 		6A488E7DAA4BBA8D845AB70C /* ScreenRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 160EF3C7A298C1DCC0BD7905 /* ScreenRecorder.swift */; };
@@ -64,6 +66,7 @@
 		0D96F085094DCEE203941AEC /* HistoryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryService.swift; sourceTree = "<group>"; };
 		160EF3C7A298C1DCC0BD7905 /* ScreenRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenRecorder.swift; sourceTree = "<group>"; };
 		17334ECD6FFE294F0064EB8B /* PreferencesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreferencesView.swift; sourceTree = "<group>"; };
+		17BCA2232CF7E47E8F37367A /* BackgroundDrawing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundDrawing.swift; sourceTree = "<group>"; };
 		1BF2577980C9923D085AAB58 /* EditorRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorRootView.swift; sourceTree = "<group>"; };
 		2A1B01D9929D9391F8D82196 /* ColorPickerOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColorPickerOverlay.swift; sourceTree = "<group>"; };
 		2BE899CAFA5C0802BA43519B /* EditorWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorWindowController.swift; sourceTree = "<group>"; };
@@ -88,6 +91,7 @@
 		9C9088A590379A9D81F063C1 /* AnnotationStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnnotationStore.swift; sourceTree = "<group>"; };
 		A91454F2EF0AEE1FD02F758C /* TranslationTypography.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranslationTypography.swift; sourceTree = "<group>"; };
 		A9601B6BCE71FBABE7F6621F /* Hint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Hint.swift; sourceTree = "<group>"; };
+		AEF664572502D3ECB56358A6 /* PrivateDetails.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivateDetails.swift; sourceTree = "<group>"; };
 		B8A33B42E4682BB6258E647E /* HotkeyService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotkeyService.swift; sourceTree = "<group>"; };
 		BCBE87AB2F5CB71D77DD0799 /* SelectionOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelectionOverlayView.swift; sourceTree = "<group>"; };
 		C5E34CBF2410ABDAE901D5C4 /* SystemShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemShortcuts.swift; sourceTree = "<group>"; };
@@ -132,6 +136,7 @@
 		48247D8AE985129AD862FAA9 /* Editor */ = {
 			isa = PBXGroup;
 			children = (
+				17BCA2232CF7E47E8F37367A /* BackgroundDrawing.swift */,
 				6E8CB834EC3755D829B77D21 /* EditorCanvasView.swift */,
 				1BF2577980C9923D085AAB58 /* EditorRootView.swift */,
 				2BE899CAFA5C0802BA43519B /* EditorWindowController.swift */,
@@ -171,6 +176,7 @@
 				0112F2E925EC961366000EB0 /* KeyNames.swift */,
 				F71A4F6AE04A57150F89C499 /* OCRService.swift */,
 				E7D2EB9F97244E160727A50B /* PersistenceTests.swift */,
+				AEF664572502D3ECB56358A6 /* PrivateDetails.swift */,
 				3EEACF1FE4A0E75A51EFAC59 /* RegressionTests.swift */,
 				2CD85387154D2577D021E3D6 /* ScreenPermissions.swift */,
 				C5E34CBF2410ABDAE901D5C4 /* SystemShortcuts.swift */,
@@ -335,6 +341,7 @@
 				64210641913FC8C9BCCAE76D /* Annotation.swift in Sources */,
 				BE60B21BCC46AEF0574DDF31 /* AnnotationStore.swift in Sources */,
 				14CA2C33B8936E6731C7CF15 /* AppLifecycle.swift in Sources */,
+				638C191E83D44BF4A4E8CC56 /* BackgroundDrawing.swift in Sources */,
 				109BD01BD4707F2EB05BD630 /* CapturaApp.swift in Sources */,
 				C08619D95CF4C1582958E889 /* CaptureCard.swift in Sources */,
 				BF4BCEE7516DB393BE15D383 /* CaptureModePicker.swift in Sources */,
@@ -360,6 +367,7 @@
 				88316BC075E341FBE6813EA9 /* PersistenceTests.swift in Sources */,
 				F1E5A64B190BA94537F724A1 /* Preferences.swift in Sources */,
 				82BFB3D376CEE732ACB47EE6 /* PreferencesView.swift in Sources */,
+				399B2D683071E734F6B16665 /* PrivateDetails.swift in Sources */,
 				40C8D049904939411FA69AC4 /* RecordingController.swift in Sources */,
 				CF63406C786201FC005DCB7C /* RecordingFiles.swift in Sources */,
 				561D667123E5FD1167DD512F /* RecordingWindow.swift in Sources */,

@@ -37,7 +37,8 @@ enum AppPresence {
             cameFrom = front == .current ? nil : front
         }
         windows.insert(ObjectIdentifier(owner))
-        if !staysOutOfDock { NSApp.setActivationPolicy(.regular) }
+        guard !staysOutOfDock else { return } // nor take the keyboard from whoever works there
+        NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
     }
 

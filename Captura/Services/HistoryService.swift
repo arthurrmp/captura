@@ -38,8 +38,8 @@ final class HistoryService: ObservableObject {
     var exportOptions = ImageEncoder.Options() {
         didSet {
             // Remembered across launches: the cache is only stale when the
-            // settings really changed.
-            let key = "\(exportOptions.format.rawValue)-\(exportOptions.compact)-\(exportOptions.standardResolution)"
+            // settings really changed, or the way edits are drawn (the end).
+            let key = "\(exportOptions.format.rawValue)-\(exportOptions.compact)-\(exportOptions.standardResolution)-covers2"
             guard UserDefaults.captura.string(forKey: "exportCacheOptions") != key else { return }
             UserDefaults.captura.set(key, forKey: "exportCacheOptions")
             try? FileManager.default.removeItem(at: exportDirectory)
@@ -144,7 +144,7 @@ final class HistoryService: ObservableObject {
         try? FileManager.default.removeItem(at: url)
         guard let original = image(for: item) else { return nil }
         guard changed(document) != nil else { return writeExport(original, to: url) ? url : nil }
-        guard let edited = AnnotationStore.render(original, documentURL: document) else { return nil }
+        guard let edited = AnnotationStore.render(original, documentURL: document, shadowMargin: shadowMargin(of: item)) else { return nil }
         return writeExport(edited, to: url) ? url : nil
     }
 
