@@ -1,0 +1,146 @@
+import AVFoundation
+
+/// Keeps one stretch of a recording.
+///
+/// Copying a stretch without encoding is quick, but a picture depends on the
+/// ones before it, back to the last key picture some seconds ago. A copy has
+/// to take those along and only marks them as "do not show", and a player or
+/// another app can still read them. Somebody who cuts a password out of the
+/// start must not send it anyway: such a cut is encoded again.
+enum VideoTrimmer {
+    static func trim(_ asset: AVAsset, to range: CMTimeRange, into destination: URL) async throws {
+        guard let picture = try await asset.loadTracks(withMediaType: .video).first else { throw RecordingError.noFrames }
+        let length = try await asset.load(.duration)
+        let start = max(range.start, .zero), end = min(range.end, length)
+        guard end > start else { throw RecordingError.noFrames }
+        if try await canCopy(picture, start: start, isEndCut: end < length) {
+            try await RecordingFiles.export(asset, range: CMTimeRange(start: start, end: end), to: destination)
+        } else {
+            try await encode(asset, picture, start: start, end: end, to: destination)
+        }
+    }
+
+    /// The picture shown at `start` stands on its own, and none is stored
+    /// before one that is shown earlier.
+    static func canCopy(_ picture: AVAssetTrack, start: CMTime, isEndCut: Bool) async throws -> Bool {
+        if isEndCut, try await picture.load(.requiresFrameReordering) { return false }
+        guard start > .zero else { return true }
+        return try await cursor(picture, at: start)?.currentSampleSyncInfo.sampleIsFullSync.boolValue ?? false
+    }
+
+    private static func cursor(_ track: AVAssetTrack, at time: CMTime) async throws -> AVSampleCursor? {
+        try await track.load(.canProvideSampleCursors) ? track.makeSampleCursor(presentationTimeStamp: time) : nil
+    }
+
+    // MARK: - Encoding
+
+    private static func encode(_ asset: AVAsset, _ picture: AVAssetTrack, start: CMTime, end: CMTime, to destination: URL) async throws {
+        let size = try await picture.load(.naturalSize)
+        let frameRate = try await picture.load(.nominalFrameRate)
+        let writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
+        writer.shouldOptimizeForNetworkUse = true
+
+        // From the picture that is on screen at `start`, which began earlier.
+        let first = try await cursor(picture, at: start)?.presentationTimeStamp ?? .zero
+        let pictures = try AVAssetReader(asset: asset)
+        pictures.timeRange = CMTimeRange(start: min(first, start), end: end)
+        let videoOut = AVAssetReaderTrackOutput(track: picture, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        ])
+        videoOut.alwaysCopiesSampleData = false
+        pictures.add(videoOut)
+        let videoIn = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: Int(size.width),
+            AVVideoHeightKey: Int(size.height),
+            AVVideoColorPropertiesKey: ScreenRecorder.colors,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: try await bitRate(picture, size: size, start: start, end: end),
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                AVVideoH264EntropyModeKey: AVVideoH264EntropyModeCABAC,
+                AVVideoExpectedSourceFrameRateKey: max(1, Int(frameRate.rounded())),
+                AVVideoMaxKeyFrameIntervalDurationKey: 4,
+                AVVideoAllowFrameReorderingKey: false,
+            ] as [String: Any],
+        ])
+        videoIn.expectsMediaDataInRealTime = false
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: videoIn, sourcePixelBufferAttributes: nil)
+        writer.add(videoIn)
+
+        // Sound can be cut anywhere, so it gets a reader with the exact ends.
+        let sounds = try AVAssetReader(asset: asset)
+        sounds.timeRange = CMTimeRange(start: start, end: end)
+        var pumps: [RecordingFiles.Pump] = []
+        for track in try await asset.loadTracks(withMediaType: .audio) {
+            let channels = try await track.load(.formatDescriptions).first?.audioStreamBasicDescription?.mChannelsPerFrame ?? 1
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+                AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: channels,
+                AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
+            ])
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000,
+                AVNumberOfChannelsKey: channels, AVEncoderBitRateKey: channels == 1 ? 96_000 : 160_000,
+            ])
+            input.expectsMediaDataInRealTime = false
+            sounds.add(output)
+            writer.add(input)
+            pumps.append(.init(output: output, input: input, writer: writer))
+        }
+
+        guard pictures.startReading() else { throw RecordingError.writer(pictures.error) }
+        if !pumps.isEmpty { guard sounds.startReading() else { throw RecordingError.writer(sounds.error) } }
+        guard writer.startWriting() else { throw RecordingError.writer(writer.error) }
+        writer.startSession(atSourceTime: start)
+        let frames = Frames(output: videoOut, input: videoIn, adaptor: adaptor, writer: writer, start: start, end: end)
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await frames.run() }
+            for pump in pumps { group.addTask { await pump.run() } }
+        }
+        if let failed = [pictures, sounds].first(where: { $0.status == .failed }) {
+            writer.cancelWriting()
+            throw RecordingError.writer(failed.error)
+        }
+        guard writer.status == .writing else { throw RecordingError.writer(writer.error) }
+        writer.endSession(atSourceTime: end)
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw RecordingError.writer(writer.error) }
+    }
+
+    /// Moves the frames. What began before the cut is shown from the cut on;
+    /// of several such frames only the last one was still visible.
+    private struct Frames: @unchecked Sendable {
+        let output: AVAssetReaderTrackOutput
+        let input: AVAssetWriterInput
+        let adaptor: AVAssetWriterInputPixelBufferAdaptor
+        let writer: AVAssetWriter
+        let start: CMTime, end: CMTime
+
+        func run() async {
+            var waiting: (frame: CVPixelBuffer, time: CMTime)?
+            while writer.status == .writing, let sample = output.copyNextSampleBuffer() {
+                guard let frame = sample.imageBuffer, sample.presentationTimeStamp < end else { continue }
+                let time = max(sample.presentationTimeStamp, start)
+                if let ready = waiting, time > ready.time { await append(ready) }
+                waiting = (frame, time)
+            }
+            if let waiting { await append(waiting) }
+            if writer.status == .writing { input.markAsFinished() }
+        }
+
+        private func append(_ item: (frame: CVPixelBuffer, time: CMTime)) async {
+            while writer.status == .writing, !input.isReadyForMoreMediaData { try? await Task.sleep(for: .milliseconds(2)) }
+            guard writer.status == .writing else { return }
+            adaptor.append(item.frame, withPresentationTime: item.time)
+        }
+    }
+
+    /// As many bits as this stretch has now, and some more, because encoding
+    /// twice costs a little each time.
+    private static func bitRate(_ track: AVAssetTrack, size: CGSize, start: CMTime, end: CMTime) async throws -> Int {
+        let least = RecordingQuality.small.bitRate(size: size, fps: 30)
+        guard let cursor = try await cursor(track, at: start) else { return least * 2 }
+        var bytes: Int64 = 0
+        repeat { bytes += cursor.currentSampleStorageRange.length } while cursor.stepInDecodeOrder(byCount: 1) == 1 && cursor.presentationTimeStamp < end
+        return max(least, Int(Double(bytes) * 8 / max((end - start).seconds, 0.1) * 1.3))
+    }
+}

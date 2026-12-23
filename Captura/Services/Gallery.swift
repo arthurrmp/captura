@@ -527,13 +527,13 @@ enum Gallery {
         let screen = NSScreen.main!
         let around = NSRect(x: screen.frame.minX + 250, y: screen.frame.minY + 250, width: 860, height: 580)
         // The hardest place to read the bar: over a white page.
-        RecordingController.begin(target: .region(SelectedRegion(localRect: NSRect(x: 330, y: 580, width: 700, height: 200), on: screen)), preferences: state.preferences) { _ in }
+        RecordingController.begin(target: .region(SelectedRegion(localRect: NSRect(x: 330, y: 580, width: 700, height: 200), on: screen)), preferences: state.preferences) { _, _ in }
         await wait(0.8)
         await picture("record-white", around: around)
         RecordingController.testDiscard()
         await wait(0.5)
         let region = SelectedRegion(localRect: NSRect(x: 330, y: 360, width: 700, height: 420), on: screen)
-        RecordingController.begin(target: .region(region), preferences: state.preferences) { _ in }
+        RecordingController.begin(target: .region(region), preferences: state.preferences) { _, _ in }
         await wait(0.8)
         await picture("record-ready", around: around)
         if let bar = NSApp.windows.first(where: { $0 is KeyableOverlayWindow && $0.isVisible }) { await hints(bar, "record") }

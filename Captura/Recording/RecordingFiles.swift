@@ -50,10 +50,11 @@ enum RecordingFiles {
     /// Finishes `raw` into an MP4 in `directory`. The raw file is removed only
     /// after the result exists. When there is no room for a second copy, or
     /// converting fails, the raw file itself is moved there: it plays too.
-    static func finish(raw: URL, in wanted: URL, date: Date = Date()) async throws -> URL {
+    /// `source` is the app of the recorded window, for the name.
+    static func finish(raw: URL, in wanted: URL, source: String? = nil, date: Date = Date()) async throws -> URL {
         let manager = FileManager.default
         let directory = try usableFolder(wanted)
-        let name = "Captura \(CaptureName.timestamp(date))"
+        let name = CaptureName.make(source, fallback: "Recording", date: date)
         let size = (try? manager.attributesOfItem(atPath: raw.path)[.size] as? Int64) ?? 0
         let temporary = raw.deletingPathExtension().appendingPathExtension("mp4")
         try? manager.removeItem(at: temporary)
@@ -89,7 +90,7 @@ enum RecordingFiles {
     }
 
     /// Files without a single readable frame go to the Trash.
-    static func recover(_ raw: URL, in directory: URL) async -> URL? {
+    static func recover(_ raw: URL, in directory: URL, source: String? = nil) async -> URL? {
         let asset = AVURLAsset(url: raw)
         guard let length = try? await asset.load(.duration), length.seconds > 0.1,
               let tracks = try? await asset.loadTracks(withMediaType: .video), !tracks.isEmpty else {
@@ -97,7 +98,7 @@ enum RecordingFiles {
             return nil
         }
         let date = (try? raw.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date()
-        return try? await finish(raw: raw, in: directory, date: date)
+        return try? await finish(raw: raw, in: directory, source: source, date: date)
     }
 
     static func freeSpace(at wanted: URL) -> Int64 {
@@ -126,7 +127,8 @@ enum RecordingFiles {
         }
     }
 
-    /// Copies without re-encoding, optionally only a part.
+    /// Copies without re-encoding, optionally only a part. For cutting use
+    /// `VideoTrimmer`: a copied part can bring along what was cut off.
     static func export(_ asset: AVAsset, range: CMTimeRange?, to destination: URL) async throws {
         guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
             throw RecordingError.writer(nil)
@@ -179,7 +181,7 @@ enum RecordingFiles {
     /// Moves samples from a reader to a writer until there are none left. It
     /// also ends when the writer fails: waiting for a callback that a failed
     /// writer never sends would leave "Saving" on screen forever.
-    private struct Pump: @unchecked Sendable {
+    struct Pump: @unchecked Sendable {
         let output: AVAssetReaderOutput
         let input: AVAssetWriterInput
         let writer: AVAssetWriter

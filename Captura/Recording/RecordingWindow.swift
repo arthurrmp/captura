@@ -18,7 +18,8 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
     /// The file moved, changed or went away; keeps Recents in step.
     var onChange: ((URL) -> Void)?
 
-    static func show(_ url: URL, onChange: @escaping (URL) -> Void) {
+    /// `takesKeyboard` is off when nobody asked for the window right now.
+    static func show(_ url: URL, takesKeyboard: Bool = true, onChange: @escaping (URL) -> Void) {
         if let open = controllers.first(where: { $0.url == url }) {
             open.window?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -34,8 +35,8 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
             let controller = RecordingWindowController(url: url, videoSize: size)
             controller.onChange = onChange
             controllers.append(controller)
-            AppPresence.opened(controller)
-            controller.showWindow(nil)
+            AppPresence.opened(controller, takesKeyboard: takesKeyboard)
+            if takesKeyboard { controller.showWindow(nil) } else { controller.window?.orderFrontRegardless() }
             controller.fitToVideo()
         }
     }
@@ -173,7 +174,7 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
             defer { model.isBusy = false }
             let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
             do {
-                try await RecordingFiles.export(AVURLAsset(url: source), range: range, to: temporary)
+                try await VideoTrimmer.trim(AVURLAsset(url: source), to: range, into: temporary)
                 playerView.player = nil
                 // Trimming replaces the file, but the full version goes to
                 // the Trash: a wrong cut must not cost the recording.
@@ -204,17 +205,15 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
                 return
             }
             model.gifProgress = 0
-            let result = RecordingFiles.unusedURL(source.deletingLastPathComponent(), source.deletingPathExtension().lastPathComponent, "gif")
             do {
-                try await GIFExporter.export(asset, to: result) { [weak model] value in
+                let name = source.deletingPathExtension().lastPathComponent
+                let result = try await GIFExporter.export(asset, named: name, in: source.deletingLastPathComponent()) { [weak model] value in
                     Task { @MainActor in if model?.gifProgress != nil { model?.gifProgress = value } }
                 }
-                try Task.checkCancellation()
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.writeObjects([result as NSURL])
                 HUD.show(icon: "photo.stack", "GIF saved and copied (\(Self.fileSize(result)))", duration: 3)
             } catch {
-                try? FileManager.default.removeItem(at: result)
                 guard !(error is CancellationError) else { return }
                 HUD.show(icon: "exclamationmark.triangle", "The GIF could not be made", duration: 3)
             }

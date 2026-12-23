@@ -30,6 +30,7 @@ enum RegressionTests {
         names()
         keys()
         await isolation(preferences)
+        failures += await RecordingTests.run()
         print("regressions: \(failures) failed")
         return failures == 0
     }
@@ -478,8 +479,7 @@ enum RegressionTests {
                 let file = try await RecordingFiles.finish(raw: recorder.rawURL, in: folder)
                 try await inspect(file, length: length, sounds: 1)
                 check("no sound is dropped", recorder.droppedSounds == 0, "\(recorder.droppedSounds) buffers")
-                let gif = folder.appendingPathComponent("test.gif")
-                try await GIFExporter.export(AVURLAsset(url: file), to: gif) { _ in }
+                let gif = try await GIFExporter.export(AVURLAsset(url: file), named: "test", in: folder) { _ in }
                 check("GIF export", (CGImageSourceCreateWithURL(gif as CFURL, nil).map(CGImageSourceGetCount) ?? 0) > 0,
                       "\(RecordingWindowController.fileSize(gif)) from \(RecordingWindowController.fileSize(file))")
             case "crash":
@@ -538,7 +538,7 @@ enum RegressionTests {
         func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
 
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        RecordingController.begin(target: .region(region), preferences: state.preferences) { saved = $0 }
+        RecordingController.begin(target: .region(region), preferences: state.preferences) { url, _ in saved = url }
         await wait(0.8); await picture("1-bar")
         check("captures wait while the bar is up", RecordingController.isPreparing)
         RecordingController.testRecord()
@@ -563,7 +563,7 @@ enum RegressionTests {
         check("deleting moves it to the Trash", !FileManager.default.fileExists(atPath: saved.path))
         state.showPreferences()
         await wait(0.8); await picture("6-settings")
-        RecordingController.begin(target: .screen(screen.displayID), preferences: preferencesWithoutCountdown(state.preferences)) { _ in }
+        RecordingController.begin(target: .screen(screen.displayID), preferences: preferencesWithoutCountdown(state.preferences)) { _, _ in }
         RecordingController.testRecord()
         await wait(1.5)
         RecordingController.testDiscard()

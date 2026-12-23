@@ -643,9 +643,9 @@ final class AppState: ObservableObject {
                 RecordingController.begin(
                     target: target, preferences: preferences,
                     onChangeTarget: { [weak self] in self?.startRecording() }
-                ) { [weak self] url in
+                ) { [weak self] url, endedByItself in
                     guard let self else { return }
-                    openRecording(url)
+                    openRecording(url, takesKeyboard: !endedByItself)
                     await historyService.addRecording(url)
                 }
             }
@@ -661,8 +661,8 @@ final class AppState: ObservableObject {
         RecordingController.active == nil ? hotkeyCapture(.video) : RecordingController.shortcutPressed()
     }
 
-    func openRecording(_ url: URL) {
-        RecordingWindowController.show(url) { [weak self] changed in
+    func openRecording(_ url: URL, takesKeyboard: Bool = true) {
+        RecordingWindowController.show(url, takesKeyboard: takesKeyboard) { [weak self] changed in
             Task { await self?.historyService.refreshRecording(changed) }
         }
     }
