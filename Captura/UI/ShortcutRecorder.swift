@@ -3,35 +3,29 @@ import Carbon
 
 // MARK: - Row
 
-/// A shortcut row in the new design language: tinted icon tile, title, and
-/// a keycap-based recorder. Used by Settings and onboarding.
+/// One action and its shortcut. Used by Settings and the welcome window.
 struct ShortcutRow: View {
-    var icon: String?
-    var tint: Color = .accentColor
-    let title: String
-    @Binding var combo: HotkeyCombo?
-    /// Combos owned by other actions; recording one of these is rejected.
-    var others: [HotkeyCombo] = []
+    let action: ShortcutAction
+    @ObservedObject var preferences: Preferences
 
     var body: some View {
-        HStack(spacing: 11) {
-            if let icon {
-                Image(systemName: icon)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 27, height: 27)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(tint.gradient))
-            }
-
-            Text(title)
-                .font(.system(size: 13, weight: .medium))
-
+        HStack(spacing: 12) {
+            Image(systemName: action.icon)
+                .font(.system(size: 14, weight: .medium))
+                .frame(width: 20)
+            Text(action.title)
+                .font(.system(size: 13))
             Spacer(minLength: 12)
-
-            ShortcutRecorder(combo: $combo, others: others)
+            ShortcutRecorder(
+                combo: Binding(get: { preferences[keyPath: action.path] }, set: { preferences[keyPath: action.path] = $0 }),
+                others: preferences.hotkeys(except: action.path), name: action.title
+            )
+            // The keys end where the line under them ends.
+            .padding(.trailing, -4)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.vertical, 5)
+        .frame(minHeight: 40)
+        .contentShape(Rectangle())
     }
 }
 
@@ -43,6 +37,7 @@ struct ShortcutRow: View {
 struct ShortcutRecorder: View {
     @Binding var combo: HotkeyCombo?
     var others: [HotkeyCombo] = []
+    var name = "Keyboard shortcut"
 
     @State private var isRecording = false
     @State private var heldModifiers: UInt32 = 0
@@ -71,7 +66,7 @@ struct ShortcutRecorder: View {
             withAnimation(.easeOut(duration: 0.12)) { isHovered = hovering }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Keyboard shortcut")
+        .accessibilityLabel("Shortcut for \(name)")
         .accessibilityValue(combo?.displayString ?? "None")
         .accessibilityHint(isRecording ? "Recording, press the new shortcut now" : "Starts recording a new shortcut")
         .accessibilityAddTraits(.isButton)
@@ -96,7 +91,7 @@ struct ShortcutRecorder: View {
             if isRecording {
                 let held = HotkeyCombo.modifierParts(from: heldModifiers)
                 if held.isEmpty {
-                    Text("Type shortcut")
+                    Text("Press the keys")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 6)
@@ -110,34 +105,18 @@ struct ShortcutRecorder: View {
                     KeyCap(symbol: symbol)
                 }
             } else {
-                Text("Record")
+                Text("Add")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Design.quiet)
                     .padding(.horizontal, 6)
             }
         }
         .padding(4)
-        .frame(minWidth: 78, minHeight: 30)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(
-                    isRecording
-                        ? AnyShapeStyle(Color.accentColor.opacity(0.14))
-                        : fieldHovered ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.quinary)
-                )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(
-                    isRecording
-                        ? AnyShapeStyle(Color.accentColor)
-                        : AnyShapeStyle(.white.opacity(fieldHovered ? 0.3 : 0.09)),
-                    lineWidth: isRecording ? 1.5 : 1
-                )
-        )
-        .scaleEffect(fieldHovered && !isRecording ? 1.04 : 1)
+        .frame(minWidth: 78, minHeight: 30, alignment: .trailing)
+        .background(RoundedRectangle.item.fill(isRecording || fieldHovered ? Design.fill : .clear))
+        .overlay(RoundedRectangle.item.strokeBorder(isRecording ? Design.ink : .clear, lineWidth: 1.5))
         .modifier(Shake(animatableData: shakePhase))
-        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .contentShape(.item)
         .pointerStyle(.link)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.12)) { fieldHovered = hovering }
@@ -179,30 +158,7 @@ struct ShortcutRecorder: View {
             .frame(width: 0, height: 0)
         )
         .animation(.easeOut(duration: 0.15), value: isRecording)
-        .help(isRecording ? "Press keys, Esc cancels" : "Click to record a shortcut")
-    }
-}
-
-// MARK: - Keycap
-
-private struct KeyCap: View {
-    let symbol: String
-    var active = false
-
-    var body: some View {
-        Text(symbol)
-            .font(.system(size: 12, weight: .semibold, design: .rounded))
-            .frame(minWidth: 14)
-            .padding(.horizontal, 4)
-            .frame(height: 22)
-            .background(
-                RoundedRectangle(cornerRadius: 5.5)
-                    .fill(active ? AnyShapeStyle(Color.accentColor.opacity(0.4)) : AnyShapeStyle(.quaternary))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 5.5)
-                    .strokeBorder(.white.opacity(0.14), lineWidth: 1)
-            )
+        .help(isRecording ? "Press the keys, or Esc to cancel" : "Click to change")
     }
 }
 

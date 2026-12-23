@@ -95,40 +95,10 @@ private final class ScreenPickView: NSView {
 
         guard hovered else { return }
 
-        // Inset and rounded so the ring reads as a deliberate selection card
-        // and clears the physical corner curvature of built-in displays
-        // (notched panels have visibly rounded glass; externals get a
-        // gentler radius).
-        let inset: CGFloat = 8
-        let radius: CGFloat = screen.safeAreaInsets.top > 0 ? 24 : 12
-        NSColor.controlAccentColor.setStroke()
-        let border = NSBezierPath(
-            roundedRect: bounds.insetBy(dx: inset, dy: inset),
-            xRadius: radius,
-            yRadius: radius
-        )
-        border.lineWidth = 4
-        border.stroke()
-
-        let text = "Click to capture this screen"
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 13, weight: .medium),
-            .foregroundColor: NSColor.white,
-        ]
-        let size = (text as NSString).size(withAttributes: attrs)
-        let labelRect = NSRect(
-            x: bounds.midX - size.width / 2 - 14,
-            y: bounds.midY - size.height / 2 - 6,
-            width: size.width + 28,
-            height: size.height + 12
-        )
-        let bg = NSBezierPath(roundedRect: labelRect, xRadius: labelRect.height / 2, yRadius: labelRect.height / 2)
-        NSColor.black.withAlphaComponent(0.55).setFill()
-        bg.fill()
-        (text as NSString).draw(
-            at: NSPoint(x: labelRect.origin.x + 14, y: labelRect.origin.y + 6),
-            withAttributes: attrs
-        )
+        // Inset and rounded so the corners clear the curve of built-in
+        // displays (notched panels have visibly rounded glass).
+        OverlayLabel.frame(around: bounds.insetBy(dx: 14, dy: 14), radius: screen.safeAreaInsets.top > 0 ? 20 : 12)
+        OverlayLabel.draw([.text("Click to capture this screen"), .key("esc"), .text("cancel")], center: NSPoint(x: bounds.midX, y: bounds.midY))
     }
 
     override func mouseEntered(with event: NSEvent) {

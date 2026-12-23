@@ -161,6 +161,7 @@ final class EditorCanvasView: NSView {
     private func recordUndo(_ action: UndoAction) {
         undoActions.append(action)
         redoActions.removeAll()
+        lastStyleEdit = nil
         if undoActions.count > Self.maxUndoDepth {
             undoActions.removeFirst(undoActions.count - Self.maxUndoDepth)
         }
@@ -194,6 +195,10 @@ final class EditorCanvasView: NSView {
     private let ciContext = CIContext()
     /// Rendered blur tiles keyed by annotation id; see drawBlurRegion.
     private var blurRenderCache: [UUID: (bounds: CGRect, radius: CGFloat, image: CGImage)] = [:]
+
+    /// Where the current image sits inside the original capture (points):
+    /// moves with every crop, so the crop can be saved with the annotations.
+    private(set) var frameOrigin = CGPoint.zero
 
     /// Working margin around the image: annotations may overhang the capture
     /// (the export grows to include them) but can never escape the canvas.
@@ -239,7 +244,7 @@ final class EditorCanvasView: NSView {
         guard let ctx = CGContext(
             data: &buffer, width: side, height: side,
             bitsPerComponent: 8, bytesPerRow: side * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: ImageEncoder.sRGB,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return false }
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
@@ -282,7 +287,7 @@ final class EditorCanvasView: NSView {
         guard let ctx = CGContext(
             data: &buffer, width: side, height: side,
             bitsPerComponent: 8, bytesPerRow: side * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: ImageEncoder.sRGB,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return .white }
         ctx.interpolationQuality = .low
@@ -395,7 +400,10 @@ final class EditorCanvasView: NSView {
     /// bar) that overlays the canvas, the canvas must not manage the cursor
     /// there, or it stomps the chrome's own cursor and hover treatment.
     private func pointerIsOverChrome(locationInWindow: NSPoint) -> Bool {
-        guard let contentView = window?.contentView, let container = contentView.superview else { return false }
+        guard let window, let contentView = window.contentView, let container = contentView.superview else { return false }
+        // The canvas runs on under the toolbar, which is not in the content
+        // view, so a hit test there would still find the canvas.
+        if locationInWindow.y >= window.contentLayoutRect.maxY { return true }
         // hitTest expects the SUPERVIEW's coordinate space. The hosting
         // content view is flipped, so converting into it first would mirror Y
         // and probe the wrong edge of the window.
@@ -412,6 +420,10 @@ final class EditorCanvasView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         cursor(at: point).set()
     }
+
+    #if DEBUG
+    func testIsOverChrome(_ point: NSPoint) -> Bool { pointerIsOverChrome(locationInWindow: point) }
+    #endif
 
     private var wasOverChrome = false
 
@@ -486,6 +498,8 @@ final class EditorCanvasView: NSView {
         renderAnnotations(in: ctx)
 
         if let temp = tempAnnotation {
+            // Show the real blur while drawing it, not just an outline.
+            if let blur = temp as? BlurAnnotation { drawBlurRegion(blur, in: ctx, cached: false) }
             temp.draw(in: ctx, imageSize: image.size)
         }
 
@@ -538,7 +552,7 @@ final class EditorCanvasView: NSView {
             ctx.saveGState()
             ctx.clip(to: padded)
             let cgColors = colors.map(\.cgColor) as CFArray
-            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: cgColors, locations: nil) {
+            if let gradient = CGGradient(colorsSpace: ImageEncoder.sRGB, colors: cgColors, locations: nil) {
                 let radians = angle * .pi / 180
                 let dx = cos(radians), dy = sin(radians)
                 let half = hypot(padded.width, padded.height) / 2
@@ -598,7 +612,7 @@ final class EditorCanvasView: NSView {
         for (index, target) in targets.enumerated() {
             let isHovered = hoveredPickIndex == index
             let isPicked = pickedIndices.contains(index)
-            let accent = NSColor.controlAccentColor
+            let accent = NSColor.white
 
             if let mask = target.mask {
                 // Silhouette highlight: tint exactly the subject's pixels.
@@ -607,7 +621,7 @@ final class EditorCanvasView: NSView {
                 if isPicked || isHovered {
                     ctx.setFillColor(accent.withAlphaComponent(isPicked ? 0.5 : 0.35).cgColor)
                 } else {
-                    ctx.setFillColor(NSColor.white.withAlphaComponent(0.22).cgColor)
+                    ctx.setFillColor(NSColor.white.withAlphaComponent(0.12).cgColor)
                 }
                 ctx.fill(imageRect)
                 ctx.restoreGState()
@@ -629,7 +643,7 @@ final class EditorCanvasView: NSView {
             let text = target.label
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-                .foregroundColor: NSColor.white,
+                .foregroundColor: isHovered || isPicked ? Design.hex(0x17181B) : NSColor.white,
             ]
             let size = (text as NSString).size(withAttributes: attrs)
             let badge = NSRect(
@@ -639,7 +653,7 @@ final class EditorCanvasView: NSView {
                 height: size.height + 6
             )
             let bg = NSBezierPath(roundedRect: badge, xRadius: badge.height / 2, yRadius: badge.height / 2)
-            ((isHovered || isPicked) ? NSColor.controlAccentColor : NSColor.black.withAlphaComponent(0.75)).setFill()
+            ((isHovered || isPicked) ? NSColor.white : Design.hex(0x17181B, 0.86)).setFill()
             bg.fill()
             (text as NSString).draw(at: NSPoint(x: badge.origin.x + 7, y: badge.origin.y + 3), withAttributes: attrs)
         }
@@ -648,13 +662,13 @@ final class EditorCanvasView: NSView {
     private func drawStrokeWidthLabel(for annotation: Annotation) {
         let text = "\(Int(annotation.strokeWidth)) pt"
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .medium),
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
             .foregroundColor: NSColor.white,
         ]
         let size = (text as NSString).size(withAttributes: attrs)
         let dot = annotation.strokeControlPoint
         let labelRect = NSRect(x: dot.x + 12, y: dot.y - size.height / 2 - 3, width: size.width + 12, height: size.height + 6)
-        let bg = NSBezierPath(roundedRect: labelRect, xRadius: 5, yRadius: 5)
+        let bg = NSBezierPath(roundedRect: labelRect, xRadius: labelRect.height / 2, yRadius: labelRect.height / 2)
         NSColor.black.withAlphaComponent(0.75).setFill()
         bg.fill()
         (text as NSString).draw(at: NSPoint(x: labelRect.origin.x + 6, y: labelRect.origin.y + 3), withAttributes: attrs)
@@ -720,6 +734,15 @@ final class EditorCanvasView: NSView {
             ctx.addLine(to: CGPoint(x: rect.minX - o, y: rect.midY + tick / 2))
             ctx.move(to: CGPoint(x: rect.maxX + o, y: rect.midY - tick / 2))
             ctx.addLine(to: CGPoint(x: rect.maxX + o, y: rect.midY + tick / 2))
+            // A dark edge, or they vanish on white pages.
+            if let handles = ctx.path {
+                ctx.setStrokeColor(Design.hex(0x17181B, 0.55).cgColor)
+                ctx.setLineWidth(6)
+                ctx.strokePath()
+                ctx.addPath(handles)
+                ctx.setStrokeColor(NSColor.white.cgColor)
+                ctx.setLineWidth(4)
+            }
             ctx.strokePath()
         }
         ctx.restoreGState()
@@ -727,7 +750,7 @@ final class EditorCanvasView: NSView {
         // Size label above the box (the action bar owns the space below).
         let text = "\(Int(rect.width)) × \(Int(rect.height))"
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .medium),
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
             .foregroundColor: NSColor.white,
         ]
         let size = (text as NSString).size(withAttributes: attrs)
@@ -739,7 +762,7 @@ final class EditorCanvasView: NSView {
             width: size.width + 16,
             height: size.height + 6
         )
-        let bg = NSBezierPath(roundedRect: labelRect, xRadius: 5, yRadius: 5)
+        let bg = NSBezierPath(roundedRect: labelRect, xRadius: labelRect.height / 2, yRadius: labelRect.height / 2)
         NSColor.black.withAlphaComponent(0.75).setFill()
         bg.fill()
         (text as NSString).draw(
@@ -761,7 +784,7 @@ final class EditorCanvasView: NSView {
         }
     }
 
-    private func drawBlurRegion(_ blur: BlurAnnotation, in ctx: CGContext) {
+    private func drawBlurRegion(_ blur: BlurAnnotation, in ctx: CGContext, cached useCache: Bool = true) {
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
 
         let scaleX = CGFloat(cgImage.width) / image.size.width
@@ -774,7 +797,7 @@ final class EditorCanvasView: NSView {
             height: blur.bounds.height * scaleY
         )
 
-        let clampedRect = imgRect.intersection(CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
+        let clampedRect = imgRect.integral.intersection(CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
         guard clampedRect.width > 0, clampedRect.height > 0 else { return }
 
         // The Gaussian blur is far too slow to re-run on every needsDisplay
@@ -786,11 +809,8 @@ final class EditorCanvasView: NSView {
             output = cached.image
         } else {
             guard let cropped = cgImage.cropping(to: clampedRect) else { return }
-            let ciImage = CIImage(cgImage: cropped)
-            let blurred = ciImage.applyingGaussianBlur(sigma: Double(blur.blurRadius))
-                .cropped(to: ciImage.extent)
-            guard let rendered = ciContext.createCGImage(blurred, from: blurred.extent) else { return }
-            blurRenderCache[blur.id] = (bounds: blur.bounds, radius: blur.blurRadius, image: rendered)
+            guard let rendered = Self.obscured(cropped, radius: blur.blurRadius * scaleX, context: ciContext) else { return }
+            if useCache { blurRenderCache[blur.id] = (bounds: blur.bounds, radius: blur.blurRadius, image: rendered) }
             output = rendered
         }
 
@@ -806,6 +826,26 @@ final class EditorCanvasView: NSView {
         ctx.saveGState()
         ctx.draw(output, in: drawRect)
         ctx.restoreGState()
+    }
+
+    /// Hides what is in `image` for good. Blocks are averaged first and then
+    /// smoothed: a plain blur of this size leaves large text readable and can
+    /// be undone. Edges are extended outward, because a blur that fades to
+    /// transparent there let the original show through.
+    static func obscured(_ image: CGImage, radius: CGFloat, context: CIContext) -> CGImage? {
+        let source = CIImage(cgImage: image)
+        let extent = source.extent
+        let block = max(4, radius)
+        // CIPixellate samples rather than averages, so smooth before it too.
+        let result = source.clampedToExtent()
+            .applyingGaussianBlur(sigma: Double(block * 0.5))
+            .applyingFilter("CIPixellate", parameters: [
+                kCIInputScaleKey: block,
+                kCIInputCenterKey: CIVector(x: extent.midX, y: extent.midY),
+            ])
+            .applyingGaussianBlur(sigma: Double(block * 0.6))
+            .cropped(to: extent)
+        return context.createCGImage(result, from: extent, format: .RGBA8, colorSpace: ImageEncoder.sRGB)
     }
 
     // MARK: - Mouse Events
@@ -1352,9 +1392,9 @@ final class EditorCanvasView: NSView {
     private func drawCropButtons() {
         guard let buttons = cropButtonRects() else { return }
 
-        func drawSymbol(_ name: String, centeredIn rect: CGRect, offsetX: CGFloat = 0) {
+        func drawSymbol(_ name: String, centeredIn rect: CGRect, offsetX: CGFloat = 0, color: NSColor = .white) {
             let config = NSImage.SymbolConfiguration(pointSize: 12, weight: .bold)
-                .applying(.init(paletteColors: [.white]))
+                .applying(.init(paletteColors: [color]))
             guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
                 .withSymbolConfiguration(config) else { return }
             let size = symbol.size
@@ -1376,29 +1416,19 @@ final class EditorCanvasView: NSView {
         cancelRing.stroke()
         drawSymbol("xmark", centeredIn: buttons.cancel)
 
-        // Apply: accent capsule with icon + label.
+        // Apply: the one filled button.
         let applyHovered = hoveredCropButton == .apply
-        let accent = NSColor.controlAccentColor
-        (applyHovered ? accent.blended(withFraction: 0.15, of: .white) ?? accent : accent).setFill()
-        let capsule = NSBezierPath(
-            roundedRect: buttons.apply,
-            xRadius: buttons.apply.height / 2,
-            yRadius: buttons.apply.height / 2
-        )
-        capsule.fill()
+        NSColor(white: applyHovered ? 0.88 : 1, alpha: 1).setFill()
+        NSBezierPath(smooth: buttons.apply, radius: buttons.apply.height / 2).fill()
         NSColor.white.withAlphaComponent(0.22).setStroke()
-        let applyRing = NSBezierPath(
-            roundedRect: buttons.apply.insetBy(dx: 0.5, dy: 0.5),
-            xRadius: buttons.apply.height / 2,
-            yRadius: buttons.apply.height / 2
-        )
+        let applyRing = NSBezierPath(smooth: buttons.apply.insetBy(dx: 0.5, dy: 0.5), radius: buttons.apply.height / 2)
         applyRing.lineWidth = 1
         applyRing.stroke()
 
         let title = "Crop"
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-            .foregroundColor: NSColor.white,
+            .foregroundColor: Design.hex(0x17181B),
         ]
         let textSize = (title as NSString).size(withAttributes: attrs)
         let iconWidth: CGFloat = 15
@@ -1408,7 +1438,7 @@ final class EditorCanvasView: NSView {
         drawSymbol("crop", centeredIn: CGRect(
             x: contentX, y: buttons.apply.minY,
             width: iconWidth, height: buttons.apply.height
-        ))
+        ), color: Design.hex(0x17181B))
         (title as NSString).draw(
             at: NSPoint(
                 x: contentX + iconWidth + spacing,
@@ -1459,6 +1489,7 @@ final class EditorCanvasView: NSView {
 
         let newImage = NSImage(cgImage: croppedCG, size: rect.size)
         recordUndo(.crop(previous: image, current: newImage, origin: rect.origin))
+        moveFrame(by: rect.origin)
 
         for annotation in annotations {
             annotation.move(by: CGSize(width: -rect.minX, height: -rect.minY))
@@ -1467,6 +1498,29 @@ final class EditorCanvasView: NSView {
         cropRect = nil
         onAnnotationsChanged?()
         return true
+    }
+
+    private func moveFrame(by delta: CGPoint) {
+        frameOrigin = CGPoint(x: frameOrigin.x + delta.x, y: frameOrigin.y + delta.y)
+    }
+
+    /// Reapplies a saved crop. The annotations are already relative to it,
+    /// and undo brings the full capture back.
+    func restoreCrop(_ saved: CGRect) {
+        let rect = saved.intersection(imageRect)
+        guard !rect.isNull, let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        let scaleX = CGFloat(cgImage.width) / image.size.width
+        let scaleY = CGFloat(cgImage.height) / image.size.height
+        let pixels = CGRect(
+            x: rect.minX * scaleX, y: (image.size.height - rect.maxY) * scaleY,
+            width: rect.width * scaleX, height: rect.height * scaleY
+        ).intersection(CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
+        guard pixels.width >= 1, pixels.height >= 1, let cropped = cgImage.cropping(to: pixels) else { return }
+        let newImage = NSImage(cgImage: cropped, size: rect.size)
+        recordUndo(.crop(previous: image, current: newImage, origin: rect.origin))
+        moveFrame(by: rect.origin)
+        replaceImage(with: newImage)
+        onAnnotationsChanged?()
     }
 
     /// Replaces the base image in place (same size, annotations untouched)
@@ -1480,6 +1534,7 @@ final class EditorCanvasView: NSView {
     /// restoring the untrimmed original.
     func applyImageTransition(to newImage: NSImage, shiftingAnnotationsBy origin: CGPoint) {
         recordUndo(.crop(previous: image, current: newImage, origin: origin))
+        moveFrame(by: origin)
         for annotation in annotations {
             annotation.move(by: CGSize(width: -origin.x, height: -origin.y))
         }
@@ -1848,25 +1903,45 @@ final class EditorCanvasView: NSView {
 
     // MARK: - Styling the selection
 
-    func applyColorToSelection(_ color: NSColor) {
-        for annotation in selectedAnnotations where !(annotation is BlurAnnotation) {
-            annotation.color = color
+    private var lastStyleEdit: (key: String, time: Date)?
+
+    /// Changes one style of `targets` as an undoable step. Dragging through
+    /// the color wheel sends dozens of values; those collapse into one step.
+    private func restyle<Value: Equatable>(
+        _ name: String, _ targets: [Annotation], to value: Value,
+        get: (Annotation) -> Value, set: @escaping (Annotation, Value) -> Void
+    ) {
+        let before = targets.map { ($0, get($0)) }
+        guard before.contains(where: { $0.1 != value }) else { return }
+        let reapply = { for target in targets { set(target, value) } }
+        reapply()
+
+        let key = name + targets.map(\.id.uuidString).joined()
+        if let last = lastStyleEdit, last.key == key, Date().timeIntervalSince(last.time) < 1,
+           case .edit(let revert, _)? = undoActions.last {
+            undoActions[undoActions.count - 1] = .edit(revert: revert, reapply: reapply)
+        } else {
+            recordUndo(.edit(revert: { for (target, old) in before { set(target, old) } }, reapply: reapply))
         }
+        lastStyleEdit = (key, Date())
+        onAnnotationsChanged?()
         needsDisplay = true
+    }
+
+    func applyColorToSelection(_ color: NSColor) {
+        restyle("color", selectedAnnotations.filter { !($0 is BlurAnnotation) }, to: color,
+                get: { $0.color }, set: { $0.color = $1 })
     }
 
     func applyStrokeWidthToSelection(_ width: CGFloat) {
-        for annotation in selectedAnnotations where annotation.strokeWidth > 0 {
-            annotation.strokeWidth = width
-        }
-        needsDisplay = true
+        restyle("stroke", selectedAnnotations.filter { $0.strokeWidth > 0 && !($0 is HighlightAnnotation) }, to: width,
+                get: { $0.strokeWidth }, set: { $0.strokeWidth = $1 })
     }
 
     func applyArrowHeadLengthToSelection(_ length: CGFloat) {
-        for case let arrow as ArrowAnnotation in selectedAnnotations {
-            arrow.headLength = length
-        }
-        needsDisplay = true
+        restyle("head", selectedAnnotations.filter { $0 is ArrowAnnotation }, to: length,
+                get: { ($0 as? ArrowAnnotation)?.headLength ?? length },
+                set: { ($0 as? ArrowAnnotation)?.headLength = $1 })
     }
 
     /// Duplicates the selection with a small offset; clones become the new
@@ -1905,6 +1980,7 @@ final class EditorCanvasView: NSView {
 
     func performUndo() {
         guard let action = undoActions.popLast() else { return }
+        lastStyleEdit = nil
         switch action {
         case .add(let annotation):
             annotations.removeAll { $0.id == annotation.id }
@@ -1916,6 +1992,7 @@ final class EditorCanvasView: NSView {
             for annotation in annotations {
                 annotation.move(by: CGSize(width: origin.x, height: origin.y))
             }
+            moveFrame(by: CGPoint(x: -origin.x, y: -origin.y))
             replaceImage(with: previous)
             redoActions.append(.crop(previous: previous, current: current, origin: origin))
         case .edit(let revert, let reapply):
@@ -1928,6 +2005,7 @@ final class EditorCanvasView: NSView {
 
     func performRedo() {
         guard let action = redoActions.popLast() else { return }
+        lastStyleEdit = nil
         switch action {
         case .add(let annotation):
             annotations.append(annotation)
@@ -1939,6 +2017,7 @@ final class EditorCanvasView: NSView {
             for annotation in annotations {
                 annotation.move(by: CGSize(width: -origin.x, height: -origin.y))
             }
+            moveFrame(by: origin)
             replaceImage(with: current)
             undoActions.append(.crop(previous: previous, current: current, origin: origin))
         case .edit(let revert, let reapply):
@@ -2007,7 +2086,7 @@ final class EditorCanvasView: NSView {
             height: Int(contentRect.height * scaleY),
             bitsPerComponent: 8,
             bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: ImageEncoder.sRGB,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return image }
 

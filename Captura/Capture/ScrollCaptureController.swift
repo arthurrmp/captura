@@ -40,7 +40,9 @@ struct ScrollStitcher {
 
     /// Reject a match when the mean row difference exceeds this (0–255 scale).
     private let scoreThreshold: Float = 6.0
-    private let maxTotalHeight = 30_000
+    /// Very tall captures cost memory by area: about 100 million pixels
+    /// (400 MB) is where Macs with 8 GB start to struggle.
+    private var maxTotalHeight: Int { min(30_000, 100_000_000 / max(width, 1)) }
 
     /// Rows of fixed bottom chrome (sticky footers). A trailing run of rows
     /// that stayed equal across scrolled pairs counts only when it contains
@@ -213,7 +215,7 @@ struct ScrollStitcher {
         guard let ctx = CGContext(
             data: nil, width: w, height: h,
             bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: ImageEncoder.sRGB,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
         ctx.interpolationQuality = .low
@@ -240,7 +242,7 @@ struct ScrollStitcher {
         guard let ctx = CGContext(
             data: nil, width: w, height: h,
             bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: ImageEncoder.sRGB,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
         ctx.interpolationQuality = .low
@@ -253,7 +255,7 @@ struct ScrollStitcher {
         guard let ctx = CGContext(
             data: nil, width: width, height: totalHeight,
             bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: ImageEncoder.sRGB,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
 
@@ -363,7 +365,7 @@ struct ScrollStitcher {
               let ctx = CGContext(
                   data: nil, width: image.width, height: rows,
                   bitsPerComponent: 8, bytesPerRow: 0,
-                  space: CGColorSpaceCreateDeviceRGB(),
+                  space: ImageEncoder.sRGB,
                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
               )
         else { return nil }
@@ -410,7 +412,7 @@ final class ScrollCaptureController {
                 return
             }
             guard region.rect.width >= 120, region.rect.height >= 150 else {
-                HUD.show(icon: "exclamationmark.triangle", "Select a larger region for scrolling capture")
+                HUD.show(icon: "exclamationmark.triangle", "Choose a larger area to scroll")
                 completion(nil)
                 return
             }
@@ -547,7 +549,7 @@ final class ScrollCaptureController {
     private func startAutoScroll() {
         guard ScreenPermissions.accessibilityTrusted else {
             ScreenPermissions.requestAccessibility()
-            HUD.show(icon: "accessibility", "Grant Accessibility to auto-scroll, then press Auto again")
+            HUD.show(icon: "accessibility", "Allow Accessibility, then press Scroll for me again")
             return
         }
         unchangedStreak = 0
@@ -612,7 +614,7 @@ final class ScrollCaptureController {
                 width: CGFloat(composed.width) / pixelScale,
                 height: CGFloat(composed.height) / pixelScale
             )
-            completion(NSImage(cgImage: composed, size: size))
+            completion(NSImage(cgImage: ImageEncoder.normalized(composed), size: size))
         }
     }
 
@@ -636,7 +638,7 @@ final class ScrollCaptureController {
     // MARK: UI
 
     private func showBorder() {
-        let frame = region.cocoaRect.insetBy(dx: -3, dy: -3)
+        let frame = region.cocoaRect.insetBy(dx: -7, dy: -7)
         let window = NSWindow(
             contentRect: frame,
             styleMask: .borderless,
@@ -657,8 +659,13 @@ final class ScrollCaptureController {
 
     // Preview render budget, in pixels. Capping both axes keeps the per-tick
     // cost flat no matter how tall the capture grows.
-    private static let previewPixelWidth = 340
-    private static let previewPixelHeight = 1400
+    nonisolated private static let previewPixelWidth = 340
+    nonisolated private static let previewPixelHeight = 1400
+
+    fileprivate static let shadowRoom: CGFloat = 10
+    /// Taller glass has a wider shadow. This panel lets clicks through, so its
+    /// room may lie over the page.
+    fileprivate static let previewShadowRoom: CGFloat = 44
 
     /// Live preview of the stitched image, parked beside the region (right when
     /// there is room, left otherwise) so it never covers the content being
@@ -669,14 +676,17 @@ final class ScrollCaptureController {
         let bounds = screen?.visibleFrame ?? regionRect.insetBy(dx: -200, dy: -200)
 
         let imageWidth: CGFloat = 172
-        let imageHeight = min(max(regionRect.height, 240), 560)
+        // With its edges and the line of text, as tall as the frame.
+        let imageHeight = min(max(regionRect.height - 38, 240), 560)
         let view = ScrollPreviewPanel(model: model, imageWidth: imageWidth, imageHeight: imageHeight)
         let hosting = NSHostingView(rootView: view)
-        let size = hosting.fittingSize
-        hosting.setFrameSize(size)
+        hosting.setFrameSize(hosting.fittingSize)
+        // What can be seen, without the room for the shadow.
+        let room = Self.previewShadowRoom
+        let size = NSSize(width: hosting.frame.width - 2 * room, height: hosting.frame.height - 2 * room)
 
         let panel = NSPanel(
-            contentRect: NSRect(origin: .zero, size: size),
+            contentRect: hosting.frame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -691,15 +701,15 @@ final class ScrollCaptureController {
         panel.contentView = hosting
 
         var origin = NSPoint(
-            x: regionRect.maxX + 14,
+            x: regionRect.maxX + 20,
             y: regionRect.midY - size.height / 2
         )
         if origin.x + size.width > bounds.maxX - 8 {
-            origin.x = regionRect.minX - size.width - 14
+            origin.x = regionRect.minX - size.width - 20
         }
         origin.x = max(bounds.minX + 8, min(origin.x, bounds.maxX - size.width - 8))
         origin.y = max(bounds.minY + 8, min(origin.y, bounds.maxY - size.height - 8))
-        panel.setFrameOrigin(origin)
+        panel.setFrameOrigin(NSPoint(x: origin.x - room, y: origin.y - room))
         panel.orderFrontRegardless()
         previewPanel = panel
     }
@@ -736,10 +746,10 @@ final class ScrollCaptureController {
         let bounds = screen?.visibleFrame ?? region.cocoaRect.insetBy(dx: -100, dy: -100)
         var origin = NSPoint(
             x: region.cocoaRect.midX - size.width / 2,
-            y: region.cocoaRect.minY - size.height - 14
+            y: region.cocoaRect.minY - size.height - 20 + Self.shadowRoom
         )
         if origin.y < bounds.minY + 8 {
-            origin.y = region.cocoaRect.maxY + 14
+            origin.y = region.cocoaRect.maxY + 20 - Self.shadowRoom
         }
         if origin.y + size.height > bounds.maxY - 8 {
             origin.y = region.cocoaRect.minY + 16
@@ -796,9 +806,7 @@ private final class ScrollCaptureModel: ObservableObject {
 
 private struct ScrollBorderView: View {
     var body: some View {
-        RoundedRectangle(cornerRadius: 6)
-            .strokeBorder(Color.accentColor, lineWidth: 2.5)
-            .padding(0.5)
+        AreaFrame()
     }
 }
 
@@ -810,8 +818,8 @@ private struct ScrollPreviewPanel: View {
     var body: some View {
         VStack(spacing: 8) {
             ZStack {
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(.black.opacity(0.16))
+                RoundedRectangle(cornerRadius: Design.Radius.panel - 6, style: .continuous)
+                    .fill(.white.opacity(0.07))
 
                 if let preview = model.preview {
                     // Scaled to fit, so the whole capture stays visible and
@@ -821,9 +829,9 @@ private struct ScrollPreviewPanel: View {
                         .resizable()
                         .interpolation(.medium)
                         .scaledToFit()
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .clipShape(.rect(cornerRadius: Design.Radius.panel - 10, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 6)
+                            RoundedRectangle(cornerRadius: Design.Radius.panel - 10, style: .continuous)
                                 .strokeBorder(.white.opacity(0.18), lineWidth: 1)
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -832,26 +840,25 @@ private struct ScrollPreviewPanel: View {
                     VStack(spacing: 6) {
                         Image(systemName: "arrow.up.and.down.text.horizontal")
                             .font(.system(size: 18, weight: .light))
-                        Text("Preview builds\nas you scroll")
-                            .font(.system(size: 11))
+                        Text("Your page grows\nhere as you scroll")
+                            .font(.system(size: 12, weight: .medium))
                             .multilineTextAlignment(.center)
                     }
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.75))
                 }
             }
             .frame(width: imageWidth, height: imageHeight)
             .animation(.easeOut(duration: 0.18), value: model.capturedPoints)
 
-            Text("\(model.capturedPoints) pt")
-                .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                .foregroundStyle(.secondary)
+            Text(model.capturedPoints == 0 ? "Nothing yet" : "\(model.capturedPoints) points tall")
+                .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.75))
         }
-        .padding(10)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .strokeBorder(.white.opacity(0.12), lineWidth: 1)
-        )
+        .padding([.horizontal, .top], 6)
+        .padding(.bottom, 9)
+        .floatingPanel()
+        // Room for the shadow of the glass, or the panel cuts it square.
+        .padding(ScrollCaptureController.previewShadowRoom)
         .fixedSize()
     }
 }
@@ -863,70 +870,38 @@ private struct ScrollControlPanel: View {
     let onCancel: () -> Void
 
     private var hint: String {
-        if model.lostSync { return "Lost track, scroll back a little" }
-        if model.autoScrolling { return "Auto-scrolling\u{2026} pointer away pauses" }
-        return "Scroll down through the content"
+        if model.lostSync { return "Lost the page, scroll back a little" }
+        if model.autoScrolling { return "Scrolling, move the pointer away to pause" }
+        return "Scroll down the page"
     }
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 10) {
+            BarIcon(icon: "xmark", label: "Cancel (Esc)", action: onCancel)
             HStack(spacing: 7) {
-                Image(systemName: model.lostSync ? "exclamationmark.triangle.fill" : "arrow.down.circle")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(model.lostSync ? AnyShapeStyle(.yellow) : AnyShapeStyle(.secondary))
+                if model.lostSync {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                }
                 Text(hint)
-                    .font(.system(size: 12.5, weight: .medium))
             }
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.white)
+            .padding(.trailing, 6)
 
-            Text("\(model.capturedPoints) pt")
-                .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                .foregroundStyle(.secondary)
-
-            HStack(spacing: 8) {
-                Button(action: onToggleAuto) {
-                    HStack(spacing: 5) {
-                        Image(systemName: model.autoScrolling ? "pause.fill" : "play.fill")
-                            .font(.system(size: 10, weight: .bold))
-                        Text("Auto")
-                            .font(.system(size: 12, weight: .semibold))
-                    }
-                    .padding(.horizontal, 11)
-                    .frame(height: 24)
-                    .background(Capsule().fill(model.autoScrolling ? AnyShapeStyle(Color.accentColor.opacity(0.85)) : AnyShapeStyle(.white.opacity(0.12))))
-                    .foregroundStyle(model.autoScrolling ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-                }
-                .buttonStyle(.plain)
-                .help("Auto-scroll the content (needs Accessibility)")
-
-                Button(action: onCancel) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .bold))
-                        .frame(width: 24, height: 24)
-                        .background(Circle().fill(.white.opacity(0.12)))
-                }
-                .buttonStyle(.plain)
-                .help("Cancel")
-
-                Button(action: onDone) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 11, weight: .bold))
-                        Text("Done")
-                            .font(.system(size: 12, weight: .semibold))
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(height: 24)
-                    .background(Capsule().fill(Color.accentColor))
-                    .foregroundStyle(.white)
-                }
-                .buttonStyle(.plain)
-                .help("Finish and open in the editor")
+            Button(action: onToggleAuto) {
+                Label(model.autoScrolling ? "Pause" : "Scroll for me", systemImage: model.autoScrolling ? "pause.fill" : "arrow.down")
             }
+            .buttonStyle(.ink(.plain, height: Bar.control))
+            .help("Captura scrolls the page itself (needs the Accessibility permission)")
+
+            Button("Done", action: onDone)
+                .buttonStyle(.ink(.filled, height: Bar.control))
+                .help("Finish and open the picture")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 1))
+        .padding(Bar.padding)
+        .floatingBar()
+        // Room for the shadow of the glass, or the panel cuts it square.
+        .padding(ScrollCaptureController.shadowRoom)
         .fixedSize()
     }
 }

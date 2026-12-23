@@ -5,6 +5,25 @@ final class SelectionOverlayView: NSView {
     var onSelection: ((CGRect) -> Void)?
     var onCancel: (() -> Void)?
     var cursor: NSCursor = .capture
+    var hint: [OverlayLabel.Part] = [.text("Drag over an area"), .key("tab"), .text("other modes"), .key("esc"), .text("cancel")]
+
+    /// Recording also accepts a window (a click) and the whole screen
+    /// (Return); both stay nil for plain area captures.
+    struct ClickableWindow {
+        let id: CGWindowID
+        let name: String
+        /// In this view's coordinates.
+        let rect: NSRect
+    }
+    /// Front to back.
+    var clickableWindows: [ClickableWindow] = []
+    var onWindow: ((CGWindowID) -> Void)?
+    var onWholeScreen: (() -> Void)?
+
+    private var hoveredWindow: ClickableWindow? {
+        guard onWindow != nil, let mouseLocation else { return nil }
+        return clickableWindows.first { $0.rect.contains(mouseLocation) }
+    }
 
     private var startPoint: NSPoint?
     private var lastDragPoint: NSPoint?
@@ -62,11 +81,12 @@ final class SelectionOverlayView: NSView {
             return
         }
 
-        NSColor.black.withAlphaComponent(0.3).setFill()
+        let window = currentRect == nil ? hoveredWindow : nil
+        NSColor.black.withAlphaComponent(window == nil ? 0.3 : 0.45).setFill()
         bounds.fill()
 
         guard let rect = currentRect else {
-            drawCrosshair()
+            if let window { drawWindowHighlight(window) } else { drawCrosshair() }
             drawHint()
             return
         }
@@ -74,16 +94,19 @@ final class SelectionOverlayView: NSView {
         NSColor.clear.setFill()
         rect.fill(using: .copy)
 
-        NSColor.white.setStroke()
-        let border = NSBezierPath(rect: rect)
-        border.lineWidth = 1
-        border.stroke()
+        drawGuides(for: rect)
+        if rect.width > 12, rect.height > 12 {
+            OverlayLabel.frame(around: rect)
+        } else {
+            NSColor.white.setStroke()
+            NSBezierPath(rect: rect.insetBy(dx: -0.5, dy: -0.5)).stroke()
+        }
 
         drawDimensions(for: rect)
-        drawSelectionGuides(for: rect)
     }
 
     private func drawFlash() {
+        // No flash rect: a window or screen was picked, just clear the dim.
         guard let rect = flashRect, let start = flashStart else { return }
         let t = CGFloat(min(1, (CACurrentMediaTime() - start) / flashDuration))
         let easeOut = 1 - pow(1 - t, 3)
@@ -115,27 +138,21 @@ final class SelectionOverlayView: NSView {
         ring.stroke()
     }
 
+    private func drawWindowHighlight(_ window: ClickableWindow) {
+        let shape = NSBezierPath(roundedRect: window.rect, xRadius: 16, yRadius: 16)
+        // Not fully clear: a click must still land on this overlay.
+        NSGraphicsContext.current?.compositingOperation = .copy
+        NSColor.black.withAlphaComponent(0.01).setFill()
+        shape.fill()
+        NSGraphicsContext.current?.compositingOperation = .sourceOver
+        OverlayLabel.frame(around: window.rect, radius: 16)
+        guard !window.name.isEmpty else { return }
+        OverlayLabel.draw([.text("Click to record \(window.name)")], center: NSPoint(x: window.rect.midX, y: window.rect.midY), within: bounds)
+    }
+
     private func drawHint() {
         guard mouseLocation != nil, startPoint == nil else { return }
-        let text = "Drag to select an area  ·  Tab switches mode  ·  Esc to cancel"
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 13, weight: .medium),
-            .foregroundColor: NSColor.white.withAlphaComponent(0.9),
-        ]
-        let size = (text as NSString).size(withAttributes: attrs)
-        let labelRect = NSRect(
-            x: bounds.midX - size.width / 2 - 14,
-            y: bounds.maxY - 96,
-            width: size.width + 28,
-            height: size.height + 12
-        )
-        let bg = NSBezierPath(roundedRect: labelRect, xRadius: labelRect.height / 2, yRadius: labelRect.height / 2)
-        NSColor.black.withAlphaComponent(0.55).setFill()
-        bg.fill()
-        (text as NSString).draw(
-            at: NSPoint(x: labelRect.origin.x + 14, y: labelRect.origin.y + 6),
-            withAttributes: attrs
-        )
+        OverlayLabel.draw(hint, center: NSPoint(x: bounds.midX, y: bounds.maxY - 90))
     }
 
     private func beginFlash(for rect: NSRect) {
@@ -172,47 +189,34 @@ final class SelectionOverlayView: NSView {
         path.stroke()
     }
 
-    private func drawSelectionGuides(for rect: NSRect) {
-        NSColor.white.withAlphaComponent(0.3).setStroke()
-        let dashes: [CGFloat] = [4, 4]
+    /// The edges, carried on to the sides of the screen: they show what the
+    /// area lines up with.
+    private func drawGuides(for rect: NSRect) {
         let path = NSBezierPath()
         path.lineWidth = 0.5
-        path.setLineDash(dashes, count: 2, phase: 0)
-
-        // Extend edges of selection to screen edges
-        path.move(to: NSPoint(x: rect.minX, y: bounds.minY))
-        path.line(to: NSPoint(x: rect.minX, y: bounds.maxY))
-        path.move(to: NSPoint(x: rect.maxX, y: bounds.minY))
-        path.line(to: NSPoint(x: rect.maxX, y: bounds.maxY))
-        path.move(to: NSPoint(x: bounds.minX, y: rect.minY))
-        path.line(to: NSPoint(x: bounds.maxX, y: rect.minY))
-        path.move(to: NSPoint(x: bounds.minX, y: rect.maxY))
-        path.line(to: NSPoint(x: bounds.maxX, y: rect.maxY))
-
+        path.setLineDash([4, 4], count: 2, phase: 0)
+        let near = rect.insetBy(dx: -8, dy: -8)
+        for x in [rect.minX, rect.maxX] {
+            path.move(to: NSPoint(x: x, y: near.minY))
+            path.line(to: NSPoint(x: x, y: bounds.minY))
+            path.move(to: NSPoint(x: x, y: near.maxY))
+            path.line(to: NSPoint(x: x, y: bounds.maxY))
+        }
+        for y in [rect.minY, rect.maxY] {
+            path.move(to: NSPoint(x: near.minX, y: y))
+            path.line(to: NSPoint(x: bounds.minX, y: y))
+            path.move(to: NSPoint(x: near.maxX, y: y))
+            path.line(to: NSPoint(x: bounds.maxX, y: y))
+        }
+        NSColor.white.withAlphaComponent(0.45).setStroke()
         path.stroke()
     }
 
     private func drawDimensions(for rect: NSRect) {
-        let text = "\(Int(rect.width)) \u{00D7} \(Int(rect.height))"
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .medium),
-            .foregroundColor: NSColor.white,
-        ]
-        let size = (text as NSString).size(withAttributes: attrs)
-
-        let labelRect = NSRect(
-            x: rect.midX - size.width / 2 - 6,
-            y: rect.minY - size.height - 10,
-            width: size.width + 12,
-            height: size.height + 4
+        OverlayLabel.draw(
+            [.text("\(Int(rect.width)) \u{00D7} \(Int(rect.height))")],
+            center: NSPoint(x: rect.midX, y: rect.minY - 28), within: bounds
         )
-
-        let bg = NSBezierPath(roundedRect: labelRect, xRadius: 4, yRadius: 4)
-        NSColor.black.withAlphaComponent(0.7).setFill()
-        bg.fill()
-
-        let textPoint = NSPoint(x: labelRect.origin.x + 6, y: labelRect.origin.y + 2)
-        (text as NSString).draw(at: textPoint, withAttributes: attrs)
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -248,7 +252,9 @@ final class SelectionOverlayView: NSView {
     private func beginDrag(at point: NSPoint, modifiers: NSEvent.ModifierFlags) {
         startPoint = point
         lastDragPoint = point
+        mouseLocation = point
         currentRect = nil
+        animationTargetRect = nil
         optionAnchor = nil
         updateOptionAnchor(modifiers: modifiers)
     }
@@ -401,6 +407,11 @@ final class SelectionOverlayView: NSView {
             currentRect = nil
             animationTargetRect = nil
             needsDisplay = true
+            // A click, not a drag: in recording mode that picks the window.
+            if startPoint != nil, let window = hoveredWindow {
+                selectionLocked = true
+                onWindow?(window.id)
+            }
             return
         }
         beginFlash(for: rect)
@@ -411,8 +422,15 @@ final class SelectionOverlayView: NSView {
         // Once the selection is locked the completion has fired; Esc during
         // the flash would deliver a second, cancelling callback.
         guard !selectionLocked else { return }
-        if event.keyCode == 53 { // Escape
+        switch event.keyCode {
+        case 53: // Escape
             onCancel?()
+        case 36, 76: // Return, Enter
+            guard let onWholeScreen else { return }
+            selectionLocked = true
+            onWholeScreen()
+        default:
+            break
         }
     }
 }

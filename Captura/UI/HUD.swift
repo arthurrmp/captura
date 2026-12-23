@@ -70,22 +70,21 @@ private struct HUDView: View {
     var body: some View {
         HStack(spacing: 8) {
             if let swatch {
-                RoundedRectangle(cornerRadius: 5)
+                RoundedRectangle.small
                     .fill(swatch)
                     .frame(width: 18, height: 18)
-                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.white.opacity(0.3), lineWidth: 1))
+                    .overlay(RoundedRectangle.small.strokeBorder(.white.opacity(0.3), lineWidth: 1))
             } else {
                 Image(systemName: icon)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.secondary)
             }
             Text(message)
                 .font(.system(size: 13, weight: .medium))
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 1))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 17)
+        .frame(height: 40)
+        .floatingBar()
         .fixedSize()
     }
 }
@@ -125,7 +124,7 @@ final class CountdownHUD {
     private func show() {
         let hosting = NSHostingView(rootView: CountdownView(seconds: remaining, onCancel: {
             Self.cancel()
-            HUD.show(icon: "xmark.circle", "Capture Canceled")
+            HUD.show(icon: "xmark.circle", "Canceled")
         }))
         hosting.setFrameSize(hosting.fittingSize)
 
@@ -171,7 +170,7 @@ final class CountdownHUD {
         }
         panel?.contentView = NSHostingView(rootView: CountdownView(seconds: remaining, onCancel: {
             Self.cancel()
-            HUD.show(icon: "xmark.circle", "Capture Canceled")
+            HUD.show(icon: "xmark.circle", "Canceled")
         }))
     }
 
@@ -191,17 +190,16 @@ private struct CountdownView: View {
         Button(action: onCancel) {
             HStack(spacing: 10) {
                 Text("\(seconds)")
-                    .font(.system(size: 26, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .frame(width: 34)
+                    .font(.system(size: 26, weight: .semibold).monospacedDigit())
+                    .frame(minWidth: 34)
                 Text("Click to cancel")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.7))
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 1))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 20)
+            .frame(height: 52)
+            .floatingBar()
             .fixedSize()
         }
         .buttonStyle(.plain)

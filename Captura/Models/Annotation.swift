@@ -94,7 +94,7 @@ extension Annotation {
         guard isSelected, supportsStrokeControl else { return }
         let dot = strokeControlPoint
         let rect = CGRect(x: dot.x - 4, y: dot.y - 4, width: 8, height: 8)
-        ctx.setFillColor(NSColor.controlAccentColor.cgColor)
+        ctx.setFillColor(Design.handle)
         ctx.setStrokeColor(NSColor.white.cgColor)
         ctx.setLineWidth(1.5)
         ctx.fillEllipse(in: rect)
@@ -131,7 +131,7 @@ extension Annotation {
         guard isSelected else { return }
         let handleSize: CGFloat = 8
         ctx.setFillColor(NSColor.white.cgColor)
-        ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
+        ctx.setStrokeColor(Design.handle)
         ctx.setLineWidth(1.5)
         for (_, rect) in handleRects(handleSize: handleSize) {
             ctx.fillEllipse(in: rect)
@@ -312,11 +312,11 @@ final class ArrowAnnotation: Annotation {
             let rect = CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8)
             // The curve handle reads as secondary: accent fill, white ring.
             if handle == .curveMid {
-                ctx.setFillColor(NSColor.controlAccentColor.cgColor)
+                ctx.setFillColor(Design.handle)
                 ctx.setStrokeColor(NSColor.white.cgColor)
             } else {
                 ctx.setFillColor(NSColor.white.cgColor)
-                ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
+                ctx.setStrokeColor(Design.handle)
             }
             ctx.fillEllipse(in: rect)
             ctx.strokeEllipse(in: rect)
@@ -507,7 +507,7 @@ final class LineAnnotation: Annotation {
     func drawHandles(in ctx: CGContext) {
         drawStrokeControlDot(in: ctx)
         ctx.setFillColor(NSColor.white.cgColor)
-        ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
+        ctx.setStrokeColor(Design.handle)
         ctx.setLineWidth(1.5)
         for p in [startPoint, endPoint] {
             let rect = CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8)
@@ -1116,7 +1116,7 @@ final class NumberAnnotation: Annotation {
     func drawHandles(in ctx: CGContext) {
         guard let tail = tailPoint else { return }
         ctx.setFillColor(NSColor.white.cgColor)
-        ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
+        ctx.setStrokeColor(Design.handle)
         ctx.setLineWidth(1.5)
         let rect = CGRect(x: tail.x - 4, y: tail.y - 4, width: 8, height: 8)
         ctx.fillEllipse(in: rect)

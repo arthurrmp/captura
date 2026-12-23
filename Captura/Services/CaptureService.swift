@@ -134,6 +134,24 @@ final class CaptureService {
         windowPicker?.beginSelection()
     }
 
+    /// Picks what to record: an area, a window, or a whole screen.
+    func selectRecordingTarget(completion: @escaping (RecordingTarget?) -> Void) {
+        guard !isSelectionActive else {
+            completion(nil)
+            return
+        }
+        func finish(_ target: RecordingTarget?) {
+            selectionOverlay?.close()
+            selectionOverlay = nil
+            completion(target)
+        }
+        selectionOverlay = SelectionOverlayWindow(
+            onPick: { finish($0) },
+            completion: { finish($0.map(RecordingTarget.region)) }
+        )
+        selectionOverlay?.beginSelection()
+    }
+
     func startWindowCapture(shadow: Bool, completion: @escaping (NSImage?) -> Void) {
         selectWindow { [weak self] windowID in
             guard let self, let windowID else {
@@ -177,10 +195,11 @@ final class CaptureService {
             config.height = Int(rect.height * scale)
 
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-            let final = roundedCorners ? Self.applyRoundedCorners(to: image, pointRadius: 10, pixelScale: scale) ?? image : image
+            let square = ImageEncoder.normalized(image)
+            let final = roundedCorners ? Self.applyRoundedCorners(to: square, pointRadius: 10, pixelScale: scale) ?? square : square
             return NSImage(cgImage: final, size: NSSize(width: rect.width, height: rect.height))
         } catch {
-            print("Area capture failed: \(error)")
+            AppState.debugLog("Area capture failed: \(error)")
             return nil
         }
     }
@@ -206,9 +225,9 @@ final class CaptureService {
                 let size = NSSize(width: frame.width + 80, height: frame.height + 80)
                 return NSImage(cgImage: padded, size: size)
             }
-            return NSImage(cgImage: image, size: NSSize(width: frame.width, height: frame.height))
+            return NSImage(cgImage: ImageEncoder.normalized(image), size: NSSize(width: frame.width, height: frame.height))
         } catch {
-            print("Window capture failed: \(error)")
+            AppState.debugLog("Window capture failed: \(error)")
             return nil
         }
     }
@@ -237,7 +256,7 @@ final class CaptureService {
             config.height = Int(CGFloat(display.height) * scale)
 
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-            return NSImage(cgImage: image, size: NSSize(width: display.width, height: display.height))
+            return NSImage(cgImage: ImageEncoder.normalized(image), size: NSSize(width: display.width, height: display.height))
         } catch {
             AppState.debugLog("Fullscreen capture failed: \(error)")
             return nil
@@ -246,7 +265,7 @@ final class CaptureService {
 
     // MARK: - Helpers
 
-    static func screenshotConfiguration() -> SCStreamConfiguration {
+    nonisolated static func screenshotConfiguration() -> SCStreamConfiguration {
         let config = SCStreamConfiguration()
         config.capturesAudio = false
         config.showsCursor = false
@@ -262,7 +281,7 @@ final class CaptureService {
 
     /// Captura's own windows (selection overlays, HUDs, the menu bar panel)
     /// should never appear in a capture.
-    static func ownApplications(in content: SCShareableContent) -> [SCRunningApplication] {
+    nonisolated static func ownApplications(in content: SCShareableContent) -> [SCRunningApplication] {
         guard let bundleID = Bundle.main.bundleIdentifier else { return [] }
         return content.applications.filter { $0.bundleIdentifier == bundleID }
     }
@@ -272,7 +291,7 @@ final class CaptureService {
         let height = image.height
         let pixelRadius = pointRadius * pixelScale
 
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let colorSpace = ImageEncoder.sRGB
         guard let context = CGContext(
             data: nil,
             width: width,
@@ -296,7 +315,7 @@ final class CaptureService {
         let newWidth = image.width + Int(pad * 2)
         let newHeight = image.height + Int(pad * 2)
 
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let colorSpace = ImageEncoder.sRGB
         guard let context = CGContext(
             data: nil,
             width: newWidth,

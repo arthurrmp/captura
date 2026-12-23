@@ -1,0 +1,386 @@
+import AVFoundation
+import ScreenCaptureKit
+
+/// What a recording shows.
+enum RecordingTarget {
+    case region(SelectedRegion)
+    case window(CGWindowID)
+    case screen(CGDirectDisplayID)
+}
+
+enum RecordingQuality: String, CaseIterable, Identifiable {
+    case small, balanced, high
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .small: "Small file"
+        case .balanced: "Balanced"
+        case .high: "Best quality"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .small: "Standard resolution, up to 1080p. Easiest to send."
+        case .balanced: "Sharp text, up to 1440p. Good for almost everything."
+        case .high: "Full Retina resolution, up to 4K. Bigger files."
+        }
+    }
+
+    /// Output size in pixels for a target of `points` on a display of
+    /// `scale`. Even numbers only (H.264), inside the encoder's limits.
+    func pixelSize(points: CGSize, scale: CGFloat) -> CGSize {
+        let native = CGSize(width: points.width * scale, height: points.height * scale)
+        let base = self == .small ? points : native
+        let longest: CGFloat = switch self {
+        case .small: 1920
+        case .balanced: 2560
+        case .high: 4096
+        }
+        let shortest: CGFloat = longest * 9 / 16
+        // Portrait targets get the same pixel budget, turned around.
+        let limit = base.width >= base.height
+            ? CGSize(width: longest, height: max(shortest, longest * 0.7))
+            : CGSize(width: max(shortest, longest * 0.7), height: longest)
+        var factor = min(1, limit.width / max(base.width, 1), limit.height / max(base.height, 1))
+        let maxPixels: CGFloat = 4096 * 2304
+        let pixels = base.width * base.height * factor * factor
+        if pixels > maxPixels { factor *= (maxPixels / pixels).squareRoot() }
+        func even(_ value: CGFloat) -> CGFloat { max(32, (value * factor / 2).rounded(.down) * 2) }
+        return CGSize(width: even(base.width), height: even(base.height))
+    }
+
+    func bitRate(size: CGSize, fps: Int) -> Int {
+        let bitsPerPixel: CGFloat = switch self {
+        case .small: 0.045
+        case .balanced: 0.055
+        case .high: 0.08
+        }
+        // 60 fps does not need twice the bits: neighbors are more alike.
+        let rate: CGFloat = fps > 30 ? 45 : CGFloat(fps)
+        return max(700_000, Int(size.width * size.height * rate * bitsPerPixel))
+    }
+}
+
+struct RecordingSettings {
+    var quality: RecordingQuality = .balanced
+    var fps = 30
+    var systemAudio = false
+    var microphone = false
+    var showsCursor = true
+    var showsClicks = true
+}
+
+enum RecordingError: LocalizedError {
+    case targetGone, noFrames, writer(Error?)
+
+    var errorDescription: String? {
+        switch self {
+        case .targetGone: "That window or display is no longer available."
+        case .noFrames: "macOS did not send any picture."
+        case .writer(let error): error?.localizedDescription ?? "The video file could not be written."
+        }
+    }
+}
+
+/// Records the screen into a QuickTime file.
+///
+/// The file is written in fragments, so if the app or the Mac goes down the
+/// part recorded so far can still be opened (see `RecordingFiles.recover`).
+/// All mutable state lives on `queue`; the capture callbacks arrive there too.
+final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    let rawURL: URL
+    private let settings: RecordingSettings
+    private let queue = DispatchQueue(label: "dev.arthurmachado.Captura.recorder", qos: .userInitiated)
+
+    private var stream: SCStream?
+    private var writer: AVAssetWriter?
+    private var video: AVAssetWriterInput?
+    private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
+    private var systemAudio: AVAssetWriterInput?
+    private var microphone: AVAssetWriterInput?
+
+    /// Capture time of the first frame: zero in the file.
+    private var origin: CMTime?
+    private var pausedAt: CMTime?
+    private var resumedAt: CMTime?
+    private var pausedTotal = CMTime.zero
+    private var lastFrame: CVPixelBuffer?
+    private var lastVideoTime = CMTime.invalid
+    private var lastAudioTimes: [ObjectIdentifier: CMTime] = [:]
+    private var ended = false
+    private var heartbeat: DispatchSourceTimer?
+    /// Sound buffers thrown away, for the tests.
+    private(set) var droppedSounds = 0
+
+    /// The capture stopped by itself: the window closed, the display went
+    /// away, the user pressed "Stop Sharing" in the menu bar, or the file
+    /// could not be written. Called once, on the main queue.
+    var onInterrupted: ((Error?) -> Void)?
+
+    init(rawURL: URL, settings: RecordingSettings) {
+        self.rawURL = rawURL
+        self.settings = settings
+    }
+
+    // MARK: - Control
+
+    func start(_ target: RecordingTarget) async throws {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let config = SCStreamConfiguration()
+        let filter: SCContentFilter
+        var points: CGSize
+
+        switch target {
+        case .window(let id):
+            guard let window = content.windows.first(where: { $0.windowID == id }) else { throw RecordingError.targetGone }
+            filter = SCContentFilter(desktopIndependentWindow: window)
+            points = window.frame.size
+            config.ignoreShadowsSingleWindow = true
+        case .screen(let id):
+            guard let display = content.displays.first(where: { $0.displayID == id }) else { throw RecordingError.targetGone }
+            filter = SCContentFilter(display: display, excludingApplications: CaptureService.ownApplications(in: content), exceptingWindows: [])
+            points = CGSize(width: display.width, height: display.height)
+        case .region(let region):
+            guard let display = content.displays.first(where: { $0.displayID == region.displayID }) else { throw RecordingError.targetGone }
+            filter = SCContentFilter(display: display, excludingApplications: CaptureService.ownApplications(in: content), exceptingWindows: [])
+            points = region.rect.size
+            config.sourceRect = region.rect
+        }
+
+        let size = settings.quality.pixelSize(points: points, scale: CGFloat(filter.pointPixelScale))
+        config.width = Int(size.width)
+        config.height = Int(size.height)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(settings.fps))
+        config.queueDepth = 8
+        config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        config.colorSpaceName = CGColorSpace.itur_709
+        config.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
+        config.captureResolution = .best
+        config.captureDynamicRange = .SDR
+        config.showsCursor = settings.showsCursor
+        config.showMouseClicks = settings.showsCursor && settings.showsClicks
+        config.capturesAudio = settings.systemAudio
+        config.excludesCurrentProcessAudio = true
+        config.sampleRate = 48_000
+        config.channelCount = 2
+        config.captureMicrophone = settings.microphone
+
+        try prepareWriter(size: size)
+
+        let stream = SCStream(filter: filter, configuration: config, delegate: self)
+        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+        if settings.systemAudio { try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue) }
+        if settings.microphone { try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: queue) }
+        self.stream = stream
+        startHeartbeat()
+        do {
+            try await stream.startCapture()
+        } catch {
+            queue.sync { ended = true }
+            writer?.cancelWriting()
+            try? FileManager.default.removeItem(at: rawURL)
+            throw error
+        }
+    }
+
+    /// macOS sends no frames while nothing moves, and the file only grows a
+    /// recoverable piece when a frame arrives: a crash after minutes of
+    /// talking over a still slide lost all of it. So a still picture is
+    /// repeated once a second, which costs next to nothing.
+    private func startHeartbeat() {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 1, repeating: 1)
+        timer.setEventHandler { [weak self] in
+            guard let self, !ended, pausedAt == nil, let origin, let lastFrame else { return }
+            // Slightly in the past: a real frame on its way must stay newer.
+            let time = now - CMTime(value: 150, timescale: 1000)
+            guard (time - origin - pausedTotal - lastVideoTime).seconds > 0.8 else { return }
+            append(lastFrame, at: time)
+        }
+        timer.resume()
+        heartbeat = timer
+    }
+
+    func pause() {
+        queue.async { [self] in
+            guard pausedAt == nil, !ended else { return }
+            pausedAt = now
+        }
+    }
+
+    func resume() {
+        queue.async { [self] in
+            guard let start = pausedAt, !ended else { return }
+            let time = now
+            // Paused before the first frame: nothing to subtract yet.
+            if origin != nil { pausedTotal = pausedTotal + (time - start) }
+            pausedAt = nil
+            resumedAt = time
+            // The screen may have changed meanwhile without a new frame coming.
+            if let lastFrame { append(lastFrame, at: time) }
+        }
+    }
+
+    /// Ends the capture and closes the file. Returns its length in seconds.
+    func stop() async throws -> TimeInterval {
+        let end = queue.sync { () -> CMTime in pausedAt ?? now }
+        try? await stream?.stopCapture()
+        let length = try queue.sync { () throws -> CMTime in
+            ended = true
+            heartbeat?.cancel()
+            guard let origin, let writer else { throw RecordingError.noFrames }
+            guard writer.status == .writing else { throw RecordingError.writer(writer.error) }
+            pausedAt = nil
+            // Frames only arrive when something changes; repeat the last one so
+            // a still ending keeps its full length.
+            if let lastFrame { append(lastFrame, at: end, force: true) }
+            let length = max(end - origin - pausedTotal, lastVideoTime)
+            video?.markAsFinished()
+            systemAudio?.markAsFinished()
+            microphone?.markAsFinished()
+            writer.endSession(atSourceTime: length)
+            lastFrame = nil
+            return length
+        }
+        await writer?.finishWriting()
+        guard writer?.status == .completed else { throw RecordingError.writer(writer?.error) }
+        return length.seconds
+    }
+
+    func cancel() async {
+        queue.sync { ended = true; lastFrame = nil; heartbeat?.cancel() }
+        try? await stream?.stopCapture()
+        writer?.cancelWriting()
+        try? FileManager.default.removeItem(at: rawURL)
+    }
+
+    // MARK: - Writing
+
+    private func prepareWriter(size: CGSize) throws {
+        let writer = try AVAssetWriter(outputURL: rawURL, fileType: .mov)
+        writer.movieFragmentInterval = CMTime(seconds: 5, preferredTimescale: 600)
+
+        let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: Int(size.width),
+            AVVideoHeightKey: Int(size.height),
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+            ],
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: settings.quality.bitRate(size: size, fps: settings.fps),
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                AVVideoH264EntropyModeKey: AVVideoH264EntropyModeCABAC,
+                AVVideoExpectedSourceFrameRateKey: settings.fps,
+                AVVideoMaxKeyFrameIntervalDurationKey: 4,
+            ] as [String: Any],
+        ])
+        video.expectsMediaDataInRealTime = true
+        writer.add(video)
+        self.video = video
+        adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video, sourcePixelBufferAttributes: nil)
+
+        func audioInput(channels: Int, bitRate: Int) -> AVAssetWriterInput {
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 48_000,
+                AVNumberOfChannelsKey: channels,
+                AVEncoderBitRateKey: bitRate,
+            ])
+            input.expectsMediaDataInRealTime = true
+            writer.add(input)
+            return input
+        }
+        if settings.systemAudio { systemAudio = audioInput(channels: 2, bitRate: 128_000) }
+        if settings.microphone { microphone = audioInput(channels: 1, bitRate: 96_000) }
+
+        guard writer.startWriting() else { throw RecordingError.writer(writer.error) }
+        writer.startSession(atSourceTime: .zero)
+        self.writer = writer
+    }
+
+    private var now: CMTime { CMClockGetTime(stream?.synchronizationClock ?? CMClockGetHostTimeClock()) }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard !ended, sample.isValid else { return }
+        switch type {
+        case .screen:
+            guard let info = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+                  let raw = info.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
+                  let frame = sample.imageBuffer else { return }
+            let time = sample.presentationTimeStamp
+            if origin == nil {
+                origin = time
+                // A pause pressed before the first picture starts here instead.
+                if pausedAt != nil { pausedAt = time }
+            }
+            lastFrame = frame
+            guard pausedAt == nil else { return }
+            append(frame, at: time)
+        case .audio:
+            append(sample, to: systemAudio)
+        case .microphone:
+            append(sample, to: microphone)
+        @unknown default:
+            break
+        }
+        if writer?.status == .failed { interrupt(writer?.error) }
+    }
+
+    private func append(_ frame: CVPixelBuffer, at time: CMTime, force: Bool = false) {
+        guard let origin, let video, let adaptor, writer?.status == .writing else { return }
+        let position = time - origin - pausedTotal
+        guard position >= .zero, !lastVideoTime.isValid || position > lastVideoTime else { return }
+        if force {
+            // The very last frame decides the length, so wait a moment for it.
+            for _ in 0..<50 where !video.isReadyForMoreMediaData { usleep(10_000) }
+        }
+        guard video.isReadyForMoreMediaData else { return }
+        if adaptor.append(frame, withPresentationTime: position) { lastVideoTime = position }
+    }
+
+    private func append(_ sample: CMSampleBuffer, to input: AVAssetWriterInput?) {
+        guard let origin, let input, writer?.status == .writing else { return }
+        let time = sample.presentationTimeStamp
+        // Sound captured around a pause can arrive late; keep only what
+        // belongs to the recorded stretches.
+        if let pausedAt, time + sample.duration > pausedAt { return }
+        if let resumedAt, pausedAt == nil, time < resumedAt { return }
+        var position = time - origin - pausedTotal
+        guard position >= .zero else { return }
+        let key = ObjectIdentifier(input)
+        if let end = lastAudioTimes[key], position < end {
+            // Sound clocks drift by microseconds against the Mac's. Line the
+            // buffer up; dropping it would be an audible click.
+            guard (end - position).seconds < 0.015 else { droppedSounds += 1; return }
+            position = end
+        }
+        guard input.isReadyForMoreMediaData else { droppedSounds += 1; return }
+        guard let moved = try? CMSampleBuffer(copying: sample, withNewTiming: [
+            CMSampleTimingInfo(
+                duration: CMTime(value: 1, timescale: sample.formatDescription?.audioStreamBasicDescription.map { CMTimeScale($0.mSampleRate) } ?? 48_000),
+                presentationTimeStamp: position,
+                decodeTimeStamp: .invalid
+            ),
+        ]) else { return }
+        if input.append(moved) { lastAudioTimes[key] = position + sample.duration }
+    }
+
+    private func interrupt(_ error: Error?) {
+        guard !ended else { return }
+        ended = true
+        DispatchQueue.main.async { [self] in
+            onInterrupted?(error)
+            onInterrupted = nil
+        }
+    }
+
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        queue.async { [self] in interrupt(error) }
+    }
+}

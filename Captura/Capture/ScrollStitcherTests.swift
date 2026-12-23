@@ -129,7 +129,7 @@ enum ScrollStitcherTests {
         let ctx = CGContext(
             data: nil, width: width, height: height,
             bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: ImageEncoder.sRGB,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         )!
         var seed: UInt64 = 0x9E3779B97F4A7C15
@@ -153,7 +153,7 @@ enum ScrollStitcherTests {
         let ctx = CGContext(
             data: nil, width: width, height: height,
             bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: ImageEncoder.sRGB,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         )!
         ctx.setFillColor(CGColor(red: 0.12, green: 0.12, blue: 0.14, alpha: 1))
@@ -176,7 +176,7 @@ enum ScrollStitcherTests {
         let ctx = CGContext(
             data: nil, width: frame.width, height: frame.height,
             bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: ImageEncoder.sRGB,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         )!
         ctx.draw(frame, in: CGRect(x: 0, y: 0, width: frame.width, height: frame.height))
@@ -193,7 +193,7 @@ enum ScrollStitcherTests {
             guard let ctx = CGContext(
                 data: &buffer, width: image.width, height: image.height,
                 bitsPerComponent: 8, bytesPerRow: image.width * 4,
-                space: CGColorSpaceCreateDeviceRGB(),
+                space: ImageEncoder.sRGB,
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             ) else { return nil }
             ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))

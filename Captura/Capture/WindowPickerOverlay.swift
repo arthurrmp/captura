@@ -5,6 +5,9 @@ final class WindowPickerOverlay {
     private var windows: [NSWindow] = []
     private let completion: (CGWindowID?) -> Void
     private var windowInfos: [WindowInfo] = []
+    /// Closed before its window list arrived (Tab pressed quickly). Showing
+    /// the overlay then would leave a dimmed screen nothing can dismiss.
+    private var closed = false
 
     struct WindowInfo {
         let windowID: CGWindowID
@@ -20,7 +23,7 @@ final class WindowPickerOverlay {
     func beginSelection() {
         Task {
             await loadWindows()
-            await MainActor.run { showOverlay() }
+            await MainActor.run { if !closed { showOverlay() } }
         }
     }
 
@@ -52,7 +55,7 @@ final class WindowPickerOverlay {
                 )}
                 .sorted { (rank[$0.windowID] ?? .max) < (rank[$1.windowID] ?? .max) }
         } catch {
-            print("Failed to load windows: \(error)")
+            AppState.debugLog("Failed to load windows: \(error)")
         }
     }
 
@@ -87,7 +90,9 @@ final class WindowPickerOverlay {
     }
 
     func close() {
-        NSCursor.pop()
+        closed = true
+        // The cursor is only pushed once the overlay is up.
+        if !windows.isEmpty { NSCursor.pop() }
         for window in windows {
             window.orderOut(nil)
         }
@@ -134,7 +139,7 @@ private final class WindowPickerView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.black.withAlphaComponent(0.3).setFill()
+        NSColor.black.withAlphaComponent(hoveredWindow == nil ? 0.3 : 0.45).setFill()
         bounds.fill()
 
         if let hovered = hoveredWindow {
@@ -152,33 +157,16 @@ private final class WindowPickerView: NSView {
             // corners, a square highlight ring reads as misaligned.
             let cornerRadius: CGFloat = 16
             let shape = NSBezierPath(roundedRect: windowRect, xRadius: cornerRadius, yRadius: cornerRadius)
-            NSColor.white.withAlphaComponent(0.15).setFill()
+            // Not fully clear: a click must still land on this overlay.
+            NSGraphicsContext.current?.compositingOperation = .copy
+            NSColor.black.withAlphaComponent(0.01).setFill()
             shape.fill()
+            NSGraphicsContext.current?.compositingOperation = .sourceOver
+            OverlayLabel.frame(around: windowRect, radius: cornerRadius)
 
-            NSColor.controlAccentColor.setStroke()
-            shape.lineWidth = 2
-            shape.stroke()
-
-            let text = hovered.appName.isEmpty ? hovered.title : hovered.appName
-            if !text.isEmpty {
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: 13, weight: .medium),
-                    .foregroundColor: NSColor.white,
-                ]
-                let size = (text as NSString).size(withAttributes: attrs)
-                let labelRect = NSRect(
-                    x: windowRect.midX - size.width / 2 - 8,
-                    y: windowRect.midY - size.height / 2 - 4,
-                    width: size.width + 16,
-                    height: size.height + 8
-                )
-                let bg = NSBezierPath(roundedRect: labelRect, xRadius: 6, yRadius: 6)
-                NSColor.black.withAlphaComponent(0.8).setFill()
-                bg.fill()
-                (text as NSString).draw(
-                    at: NSPoint(x: labelRect.origin.x + 8, y: labelRect.origin.y + 4),
-                    withAttributes: attrs
-                )
+            let name = hovered.appName.isEmpty ? hovered.title : hovered.appName
+            if !name.isEmpty {
+                OverlayLabel.draw([.text("Click to capture \(name)")], center: NSPoint(x: windowRect.midX, y: windowRect.midY), within: bounds)
             }
         }
     }

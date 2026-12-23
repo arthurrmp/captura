@@ -121,8 +121,8 @@ final class ColorPickerOverlay {
     }
 
     private func createLoupeWindow() {
-        let size: CGFloat = 140
-        let totalHeight = size + 30
+        let size = LoupeView.side
+        let totalHeight = LoupeView.height
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: size, height: totalHeight),
             styleMask: .borderless,
@@ -263,51 +263,43 @@ private final class ColorPickerEventView: NSView {
     }
 }
 
-private final class LoupeView: NSView {
+/// A round magnifier ringed in the color under the pointer, with its code.
+final class LoupeView: NSView {
+    static let side: CGFloat = 148, height: CGFloat = 190
     var capturedImage: NSImage?
     var currentColor: NSColor = .clear
 
     override func draw(_ dirtyRect: NSRect) {
-        let loupeSize: CGFloat = 140
-        let loupeRect = NSRect(x: 0, y: 30, width: loupeSize, height: loupeSize)
-
-        let bg = NSBezierPath(roundedRect: bounds, xRadius: 10, yRadius: 10)
-        NSColor.black.withAlphaComponent(0.85).setFill()
-        bg.fill()
-
-        if let image = capturedImage {
-            NSGraphicsContext.current?.imageInterpolation = .none
-            image.draw(in: loupeRect.insetBy(dx: 2, dy: 2))
-        }
-
-        // Center pixel highlight
-        let pixelSize = (loupeSize - 4) / 11
-        let centerX = loupeRect.midX
-        let centerY = loupeRect.midY
-        NSColor.white.setStroke()
-        let cross = NSBezierPath(rect: NSRect(
-            x: centerX - pixelSize / 2,
-            y: centerY - pixelSize / 2,
-            width: pixelSize,
-            height: pixelSize
-        ))
-        cross.lineWidth = 1.5
-        cross.stroke()
-
-        let hex = currentColor.hexString
-
+        let circle = NSRect(x: 2, y: 42, width: bounds.width - 4, height: bounds.width - 4)
+        Design.hex(0x17181B).setFill()
+        NSBezierPath(ovalIn: circle).fill()
         currentColor.setFill()
-        let swatch = NSBezierPath(roundedRect: NSRect(x: 6, y: 6, width: 18, height: 18), xRadius: 3, yRadius: 3)
-        swatch.fill()
-        NSColor.white.withAlphaComponent(0.3).setStroke()
-        swatch.lineWidth = 0.5
-        swatch.stroke()
+        NSBezierPath(ovalIn: circle.insetBy(dx: 1.5, dy: 1.5)).fill()
 
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .medium),
-            .foregroundColor: NSColor.white,
-        ]
-        (hex as NSString).draw(at: NSPoint(x: 30, y: 7), withAttributes: attrs)
+        let glass = circle.insetBy(dx: 9, dy: 9)
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(ovalIn: glass).addClip()
+        NSColor.black.setFill()
+        glass.fill()
+        NSGraphicsContext.current?.imageInterpolation = .none
+        capturedImage?.draw(in: glass)
+        NSGraphicsContext.restoreGraphicsState()
+        NSColor.black.withAlphaComponent(0.35).setStroke()
+        let rim = NSBezierPath(ovalIn: glass)
+        rim.lineWidth = 1
+        rim.stroke()
+
+        // The pixel that gets picked.
+        let side = glass.width / 11
+        let pixel = NSBezierPath(rect: NSRect(x: glass.midX - side / 2, y: glass.midY - side / 2, width: side, height: side))
+        NSColor.black.withAlphaComponent(0.6).setStroke()
+        pixel.lineWidth = 3.5
+        pixel.stroke()
+        NSColor.white.setStroke()
+        pixel.lineWidth = 1.5
+        pixel.stroke()
+
+        OverlayLabel.draw([.text(currentColor.hexString)], center: NSPoint(x: bounds.midX, y: 18))
     }
 }
 

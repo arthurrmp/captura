@@ -18,6 +18,7 @@ final class EditorWindowController: NSWindowController {
     /// Whether the user changed anything this session (annotations or framing),
     /// gating the Recents thumbnail refresh on close.
     private var didEdit = false
+    private let originalSize: CGSize
 
     /// Receives the edited render (annotations + framing) so the Recents
     /// thumbnail can be refreshed. Set by the opener that owns the history item.
@@ -25,10 +26,25 @@ final class EditorWindowController: NSWindowController {
 
     private static var controllers: [EditorWindowController] = []
 
-    init(image: NSImage, ocrService: OCRService, preferences: Preferences, documentURL: URL? = nil) {
+    #if DEBUG
+    var testCanvas: EditorCanvasView { canvasView }
+    #endif
+
+    /// Brings an already open editor for this capture forward.
+    static func focus(documentURL: URL) -> Bool {
+        guard let open = controllers.first(where: { $0.documentURL == documentURL }) else { return false }
+        open.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        return true
+    }
+
+    /// `copiesOnOpen` is for new captures only: reopening an old one must not
+    /// replace what is on the clipboard.
+    init(image: NSImage, ocrService: OCRService, preferences: Preferences, documentURL: URL? = nil, copiesOnOpen: Bool = true) {
         self.ocrService = ocrService
         self.preferences = preferences
         self.documentURL = documentURL
+        self.originalSize = image.size
         self.canvasView = EditorCanvasView(image: image)
 
         let windowSize = Self.windowSize(for: image.size)
@@ -41,10 +57,12 @@ final class EditorWindowController: NSWindowController {
         window.title = "Captura"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+        window.toolbarStyle = .unified
         window.center()
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 640, height: 440)
-        window.backgroundColor = NSColor(white: 0.11, alpha: 1)
+        window.backgroundColor = Design.hex(0x17181B)
+        // Always dark, like a darkroom: the picture is what should glow.
+        window.appearance = NSAppearance(named: .darkAqua)
 
         super.init(window: window)
 
@@ -62,11 +80,10 @@ final class EditorWindowController: NSWindowController {
             return handleKeyEvent(event) ? nil : event
         }
 
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
+        AppPresence.opened(self)
         window.makeFirstResponder(canvasView)
 
-        if preferences.copyToClipboardAfterCapture {
+        if copiesOnOpen, preferences.copyToClipboardAfterCapture {
             copyToClipboard(showToast: false)
         }
     }
@@ -80,7 +97,7 @@ final class EditorWindowController: NSWindowController {
         let maxH = screen.height * 0.85
         // Breathing room around the canvas for the floating palettes.
         let w = imageSize.width + 96
-        let h = imageSize.height + 160
+        let h = imageSize.height + 168
         return CGSize(
             width: max(min(w, maxW), 640),
             height: max(min(h, maxH), 440)
@@ -95,7 +112,8 @@ final class EditorWindowController: NSWindowController {
         canvasView.background = state.background
         canvasView.backgroundPadding = CGFloat(state.backgroundPadding)
 
-        state.backdropImage = canvasView.image
+        state.backdropImage = Self.backdrop(canvasView.image)
+        state.glow = Self.backdrop(canvasView.image, side: 8)
 
         canvasView.onAnnotationsChanged = { [weak self] in
             guard let self else { return }
@@ -108,7 +126,8 @@ final class EditorWindowController: NSWindowController {
             // The blurred backdrop echo looks glitchy when built from a
             // transparent image (after subject lift); keep the last opaque one.
             if !canvasView.imageHasTransparency {
-                state.backdropImage = image
+                state.backdropImage = Self.backdrop(image)
+                state.glow = Self.backdrop(image, side: 8)
             }
             state.isSubjectLifted = image === liftSession?.lifted
         }
@@ -130,7 +149,7 @@ final class EditorWindowController: NSWindowController {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
             Haptics.tap()
-            state.showToast(icon: "doc.on.clipboard.fill", "Copied \(text.count) Characters")
+            state.showToast(icon: "doc.on.clipboard.fill", "Copied \(text.count) characters")
         }
 
         let actions = EditorActions(
@@ -153,9 +172,21 @@ final class EditorWindowController: NSWindowController {
 
         let rootView = EditorRootView(state: state, canvasView: canvasView, actions: actions)
         let hosting = NSHostingView(rootView: rootView)
+        // The toolbar belongs to the window, the rest of its size to us.
+        hosting.sceneBridgingOptions = [.toolbars]
+        hosting.sizingOptions = .minSize
         hosting.frame = window.contentView!.bounds
         hosting.autoresizingMask = [.width, .height]
         window.contentView = hosting
+    }
+
+    /// The blurred echo behind the canvas needs no detail; blurring the full
+    /// capture there cost a second 30 MB copy on the graphics chip.
+    private static func backdrop(_ image: NSImage, side: CGFloat = 480) -> NSImage {
+        guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return image }
+        let factor = min(1, side / CGFloat(max(source.width, source.height, 1)))
+        let small = ImageEncoder.scaled(source, width: max(1, Int(CGFloat(source.width) * factor)), height: max(1, Int(CGFloat(source.height) * factor)))
+        return NSImage(cgImage: small, size: NSSize(width: small.width, height: small.height))
     }
 
     private func bindState() {
@@ -189,6 +220,7 @@ final class EditorWindowController: NSWindowController {
             .sink { [weak self] color in
                 guard let self else { return }
                 canvasView.currentColor = NSColor(color)
+                guard !isShowingSelection else { return }
                 canvasView.applyColorToSelection(NSColor(color))
             }
             .store(in: &cancellables)
@@ -197,6 +229,7 @@ final class EditorWindowController: NSWindowController {
             .sink { [weak self] width in
                 guard let self else { return }
                 canvasView.currentStrokeWidth = CGFloat(width)
+                guard !isShowingSelection else { return }
                 canvasView.applyStrokeWidthToSelection(CGFloat(width))
             }
             .store(in: &cancellables)
@@ -205,6 +238,7 @@ final class EditorWindowController: NSWindowController {
             .sink { [weak self] length in
                 guard let self else { return }
                 canvasView.currentArrowHeadLength = CGFloat(length)
+                guard !isShowingSelection else { return }
                 canvasView.applyArrowHeadLengthToSelection(CGFloat(length))
             }
             .store(in: &cancellables)
@@ -240,9 +274,17 @@ final class EditorWindowController: NSWindowController {
         if !restored.isEmpty {
             canvasView.loadAnnotations(restored)
         }
+        if let crop = document.cropRect {
+            canvasView.restoreCrop(crop)
+        }
         // Framing flows to the canvas through the state bindings.
         state.backgroundPadding = document.backgroundPadding
         state.background = AnnotationStore.background(for: document.backgroundID)
+
+        // Restoring is not editing.
+        saveWorkItem?.cancel()
+        saveWorkItem = nil
+        didEdit = false
     }
 
     /// Coalesces rapid edits into a single write shortly after activity settles.
@@ -262,22 +304,42 @@ final class EditorWindowController: NSWindowController {
         saveWorkItem?.cancel()
         saveWorkItem = nil
 
+        // A removed background is not saved (U redoes it), and removing it
+        // also trims the picture; save as if it had not happened, so the
+        // annotations land in the right place on the untrimmed capture.
+        let trim = state.isSubjectLifted ? liftSession?.trimOrigin ?? .zero : .zero
+        let size = state.isSubjectLifted ? liftSession?.original.size ?? canvasView.image.size : canvasView.image.size
+        let origin = CGPoint(x: canvasView.frameOrigin.x - trim.x, y: canvasView.frameOrigin.y - trim.y)
+        let crop = CGRect(origin: origin, size: size)
+        let annotations = canvasView.annotations.map { annotation -> Annotation in
+            guard trim != .zero, !(annotation is TranslationPatchAnnotation) else { return annotation }
+            let moved = annotation.duplicated()
+            moved.move(by: CGSize(width: trim.x, height: trim.y))
+            return moved
+        }
         let document = AnnotationStore.makeDocument(
-            annotations: canvasView.annotations,
+            annotations: annotations,
             background: state.background,
-            padding: state.backgroundPadding
+            padding: state.backgroundPadding,
+            crop: crop == CGRect(origin: .zero, size: originalSize) ? nil : crop
         )
         if document.isEmpty {
             try? FileManager.default.removeItem(at: documentURL)
             return
         }
         guard let data = try? JSONEncoder().encode(document) else { return }
-        try? data.write(to: documentURL)
+        try? data.write(to: documentURL, options: .atomic)
     }
 
     /// Reflects the selected annotation's style into the palette controls so
     /// editing the sliders/swatches tweaks what's selected.
+    private var isShowingSelection = false
+
     private func syncStateFromSelection() {
+        // Showing a style in the palette must not apply it: with several
+        // annotations selected, all of them took the first one's color.
+        isShowingSelection = true
+        defer { isShowingSelection = false }
         guard let selected = canvasView.selectedAnnotations.first else { return }
         if !(selected is BlurAnnotation) {
             state.color = Color(nsColor: selected.color)
@@ -560,6 +622,7 @@ final class EditorWindowController: NSWindowController {
                 state.showToast(icon: "person.slash", "No subject found")
                 return
             }
+            guard canvasView.image === original else { return }
             liftSession = LiftSession(original: original, observation: observation, handler: handler, hits: hits)
 
             if hits.count == 1 {
@@ -691,7 +754,7 @@ final class EditorWindowController: NSWindowController {
             let apply: ([String]?) -> Void = { [weak self] translated in
                 guard let self else { return }
                 guard let translated else {
-                    state.showToast(icon: "translate", "Translation unavailable for this language pair")
+                    state.showToast(icon: "translate", "This Mac cannot translate between these languages")
                     return
                 }
                 Task { @MainActor [weak self] in
@@ -842,6 +905,8 @@ final class EditorWindowController: NSWindowController {
             }.value
 
             guard let self, let lifted else { return }
+            // Cropped or undone meanwhile: this result is for another image.
+            guard canvasView.image === session.original else { return }
             let size = trimRect?.size ?? imageSize
             let image = NSImage(cgImage: lifted, size: size)
             let origin = trimRect?.origin ?? .zero
@@ -1008,12 +1073,9 @@ final class EditorWindowController: NSWindowController {
     /// User-invoked copy confirms via the global HUD and dismisses the editor
     /// (copy is the "I'm done" action). The silent variant runs on open.
     func copyToClipboard(showToast: Bool = true) {
-        let image = finalImage()
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.writeObjects([image])
+        Clipboard.copy(finalImage(), options: preferences.clipboardOptions)
         if showToast {
-            HUD.show(icon: "doc.on.doc.fill", "Copied to Clipboard")
+            HUD.show(icon: "doc.on.doc.fill", "Picture copied")
             window?.close()
         }
     }
@@ -1021,46 +1083,60 @@ final class EditorWindowController: NSWindowController {
     func saveToFile() {
         guard let window else { return }
         let panel = NSSavePanel()
-        let format = preferences.imageFormat
-        panel.allowedContentTypes = format == .png ? [.png] : [.jpeg]
+        let options = preferences.fileOptions
+        let format = options.format
+        panel.allowedContentTypes = [format.contentType]
         panel.nameFieldStringValue = "Captura-\(Self.timestamp()).\(format.rawValue)"
         panel.directoryURL = preferences.saveDirectory
 
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, let url = panel.url else { return }
-            write(to: url, format: format)
+            write(to: url, options: options)
         }
     }
 
-    private func write(to url: URL, format: Preferences.ImageFormat) {
+    private func write(to url: URL, options: ImageEncoder.Options) {
         let image = finalImage()
-        guard let tiff = image.tiffRepresentation,
-              let bitmap = NSBitmapImageRep(data: tiff) else { return }
-
-        let data: Data?
-        switch format {
-        case .png:
-            data = bitmap.representation(using: .png, properties: [:])
-        case .jpg:
-            data = bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.9])
-        }
-
-        guard let data else { return }
-        do {
-            try data.write(to: url)
-            state.showToast(icon: "checkmark.circle.fill", "Saved \(url.lastPathComponent)")
-        } catch {
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "Couldn't Save Image"
-            alert.informativeText = error.localizedDescription
-            alert.runModal()
+        guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        let pointSize = image.size
+        Task { [state] in
+            let result = await Task.detached(priority: .userInitiated) { () -> Result<Int, Error> in
+                Result {
+                    guard let data = ImageEncoder.data(for: source, pointSize: pointSize, options: options) else {
+                        throw CocoaError(.fileWriteUnknown)
+                    }
+                    try data.write(to: url, options: .atomic)
+                    return data.count
+                }
+            }.value
+            switch result {
+            case .success(let bytes):
+                let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+                state.showToast(icon: "checkmark.circle.fill", "Saved \(url.lastPathComponent) (\(size))")
+            case .failure(let error):
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "Couldn't Save Image"
+                alert.informativeText = error.localizedDescription
+                alert.runModal()
+            }
         }
     }
 
     func share(from anchor: NSView? = nil) {
+        // A file, not an NSImage: the receiving app would get an
+        // uncompressed copy otherwise.
         let image = finalImage()
-        let picker = NSSharingServicePicker(items: [image])
+        let options = preferences.fileOptions
+        guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let data = ImageEncoder.data(for: source, pointSize: image.size, options: options) else { return }
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Captura-\(Self.timestamp()).\(options.format.rawValue)")
+        guard (try? data.write(to: file)) != nil else {
+            state.showToast(icon: "exclamationmark.triangle", "Sharing failed. Is the disk full?")
+            return
+        }
+        let picker = NSSharingServicePicker(items: [file])
         if let anchor, anchor.window === window {
             picker.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .minY)
         } else if let contentView = window?.contentView {
@@ -1077,11 +1153,11 @@ final class EditorWindowController: NSWindowController {
             guard let self else { return }
             let blocks = await ocrService.recognizeText(in: canvasView.image)
             if blocks.isEmpty {
-                state.showToast(icon: "text.magnifyingglass", "No Text Found")
+                state.showToast(icon: "text.magnifyingglass", "No text found")
                 return
             }
             canvasView.enterTextSelection(pixelBlocks: blocks)
-            state.showToast(icon: "text.viewfinder", "Drag over text to copy it · Esc to exit")
+            state.showToast(icon: "text.viewfinder", "Drag over text to copy it. Esc when done")
         }
     }
 
@@ -1116,9 +1192,10 @@ extension EditorWindowController: NSWindowDelegate {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
         }
-        Self.controllers.removeAll { $0 === self }
-        if Self.controllers.isEmpty {
-            NSApp.setActivationPolicy(.accessory)
-        }
+        AppPresence.closed(self)
+        // This can be the last reference, and the close is still running in
+        // AppKit and often in the SwiftUI button that asked for it. Let go
+        // once they are done, or they touch freed memory.
+        DispatchQueue.main.async { Self.controllers.removeAll { $0 === self } }
     }
 }

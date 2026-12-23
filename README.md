@@ -5,7 +5,7 @@
 <h1 align="center">Captura</h1>
 
 <p align="center">
-  A fast, native screenshot tool for macOS, capture, annotate, and share without leaving the keyboard.
+  A fast, native screenshot and screen recording tool for macOS: capture, record, annotate, and share without leaving the keyboard.
 </p>
 
 <p align="center">
@@ -32,8 +32,23 @@
 - **Color picker** with a magnifying loupe, copies the hex value with a confirmation HUD, multi-display aware
 - Captures render at the display's native pixel scale and never include Captura's own windows
 
+### Record the screen
+- **Record an area, a window, or a whole screen**: drag, click, or press <kbd>⏎</kbd>
+- **Microphone and Mac sound**, mixed into one track so every app plays both
+- **Pause and resume**, click highlights, optional countdown, 30 or 60 fps
+- **Light files**: three quality levels, H.264 MP4 that plays everywhere
+- **Trim**, **Make GIF**, copy, share or drag out from the player that opens afterwards. The GIF only stores what changed between frames
+- **Hard to lose**: the file is written in pieces, so a recording cut short by a crash is recovered on the next launch, and a full disk stops and saves it. Recordings go to your save folder and are never deleted by Captura
+- Screenshots keep working while a recording runs, and Captura's own controls never show in the video
+
+### Small files
+- Captures are reduced to a compact PNG that looks the same at about a quarter of the size. The result is measured, and photos that would suffer keep every color
+- The clipboard gets that PNG too, not an uncompressed image
+- PNG, JPG or HEIC, and optional standard (non-Retina) resolution
+- Edits always start from a full quality original
+
 ### After the capture
-- **History**, every capture is kept (last 30) and browsable from the menu bar panel: click to re-edit, drag out to export, right-click for Finder
+- **History**, the last 30 captures and recordings in the menu bar panel: click to re-edit, drag out to share the edited version, right-click for Finder
 - **Auto-save**, optionally write every capture to your save folder as it happens
 - Copy-to-clipboard on capture (on by default)
 
@@ -51,8 +66,6 @@ A full-bleed canvas under floating Liquid Glass palettes:
 - **QR aware**: captures containing a QR code get an Open button (<kbd>Q</kbd>) that launches links or copies the payload
 - **Blur all faces** (<kbd>F</kbd>): one keystroke drops a blur over every detected face; press again to remove. On-device face detection
 - **Translate in place** (<kbd>⌘T</kbd>): OCR lines are grouped into paragraphs, translated on-device, and painted over the original text in the sampled background color with auto-fitted type, Lens-style. Toggle to restore; full text also lands on the clipboard
-- **Pin to screen**: float any capture as an always-on-top window across Spaces
-- **Drag-out chip**: drag the thumbnail straight into Finder, Slack, or Mail as a PNG
 - Full undo/redo across annotations, edits, and crops; toast feedback; haptic ticks on tool changes
 
 ### App
@@ -74,6 +87,7 @@ A full-bleed canvas under floating Liquid Glass palettes:
 | <kbd>⌥⇧⌘R</kbd> | Repeat last area |
 | <kbd>⌥⇧⌘O</kbd> | Capture text (OCR) |
 | <kbd>⌥⇧⌘C</kbd> | Color picker |
+| <kbd>⌥⇧⌘5</kbd> | Record the screen, press again to stop |
 
 All rebindable in Preferences.
 
@@ -84,7 +98,6 @@ All rebindable in Preferences.
 | <kbd>A</kbd> <kbd>L</kbd> <kbd>R</kbd> <kbd>O</kbd> <kbd>T</kbd> <kbd>B</kbd> <kbd>H</kbd> <kbd>N</kbd> | Arrow · Line · Rectangle · Ellipse · Text · Blur · Highlight · Number |
 | <kbd>⇧</kbd> while drawing | 45° lock for arrows/lines, squares/circles for shapes, axis-locked moves |
 | <kbd>C</kbd> | Crop (<kbd>⏎</kbd> applies) |
-| <kbd>P</kbd> | Pin to screen |
 | <kbd>U</kbd> | Remove background |
 | <kbd>Q</kbd> | Open detected QR code |
 | <kbd>F</kbd> | Blur all faces (toggle) |
@@ -110,7 +123,7 @@ xcodebuild -scheme Captura -configuration Release build
 
 Or open `Captura.xcodeproj` and hit Run. Without Xcode, `scripts/build.sh` builds a full `Captura.app` using just the Command Line Tools (signs with the "Captura Dev Signing" identity when present so TCC permissions survive rebuilds).
 
-Dev hooks: launch with `--preview-editor`, `--preview-selection`, `--preview-scroll`, `--preview-prefs`, `--preview-onboarding`, or `--preview-hud` to open a UI surface directly; add `--snapshot-dir <path>` to render every window to PNG and quit (no Screen Recording permission needed). `--test-stitch` runs the scroll-stitcher's synthetic image tests. `--reset-onboarding` replays the onboarding flow; `--verbose` (or `CAPTURA_DEBUG=1`) writes diagnostics to `/tmp/captura-debug.log`.
+Dev hooks: launch with `--preview-editor`, `--preview-selection`, `--preview-scroll`, `--preview-prefs`, `--preview-onboarding`, or `--preview-hud` to open a UI surface directly; add `--snapshot-dir <path>` to render every window to PNG and quit (no Screen Recording permission needed). `scripts/test.sh` builds and runs every self-test side by side; the recording ones need the Screen Recording permission. `--reset-onboarding` replays the onboarding flow; `--verbose` (or `CAPTURA_DEBUG=1`) writes diagnostics to `/tmp/captura-debug.log`.
 
 > Captura needs the **Screen Recording** permission (System Settings → Privacy & Security), the onboarding flow walks you through it.
 
@@ -118,9 +131,10 @@ Dev hooks: launch with `--preview-editor`, `--preview-selection`, `--preview-scr
 
 - Captures via **ScreenCaptureKit** (`SCScreenshotManager`), window capture uses desktop-independent filters
 - Scrolling capture stitches frames by matching per-row grayscale signatures (exact-offset search with anti-aliasing-safe candidate confirmation), detects fixed chrome, and reconstructs pixel-exactly
+- Recording via `SCStream` and `AVAssetWriter`: a fragmented QuickTime file while recording, copied into an MP4 without re-encoding afterwards
 - OCR via **Vision** (`VNRecognizeTextRequest`)
 - Editor canvas is AppKit (`NSScrollView` + custom centering clip view) hosted under SwiftUI chrome; state flows through a shared `ObservableObject`
-- Keyboard shortcuts are dispatched by a local `NSEvent` monitor, the app has no main menu
+- Editor shortcuts are dispatched by a local `NSEvent` monitor
 
 ## License
 

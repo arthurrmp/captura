@@ -25,6 +25,16 @@ enum CaptureBackground: Equatable, Identifiable {
         }
     }
 
+    /// How it looks in a small swatch; nil for no background.
+    var swatch: AnyShapeStyle? {
+        switch self {
+        case .none: nil
+        case .solid(_, let color): AnyShapeStyle(Color(nsColor: color))
+        case .gradient(_, let colors, _):
+            AnyShapeStyle(LinearGradient(colors: colors.map { Color(nsColor: $0) }, startPoint: .topLeading, endPoint: .bottomTrailing))
+        }
+    }
+
     static let presets: [CaptureBackground] = [
         .none,
         .gradient(name: "Twilight", colors: [
@@ -66,7 +76,7 @@ enum CaptureBackground: Equatable, Identifiable {
         guard let ctx = CGContext(
             data: nil, width: width, height: height,
             bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: ImageEncoder.sRGB,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return image }
 
@@ -79,7 +89,7 @@ enum CaptureBackground: Equatable, Identifiable {
             ctx.fill(full)
         case .gradient(_, let colors, let angle):
             let cgColors = colors.map(\.cgColor) as CFArray
-            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: cgColors, locations: nil) {
+            if let gradient = CGGradient(colorsSpace: ImageEncoder.sRGB, colors: cgColors, locations: nil) {
                 let radians = angle * .pi / 180
                 let dx = cos(radians), dy = sin(radians)
                 let half = hypot(full.width, full.height) / 2
@@ -134,6 +144,8 @@ final class EditorState: ObservableObject {
     @Published var canUndo = false
     @Published var canRedo = false
     @Published var backdropImage: NSImage?
+    /// The same picture, only a few pixels large: the glow behind the canvas.
+    @Published var glow: NSImage?
     /// Payload of a QR code detected in the capture, if any.
     @Published var qrPayload: String?
     /// True while the capture currently shows a lifted subject (toggle state).
@@ -209,6 +221,7 @@ struct EditorRootView: View {
     @ObservedObject var state: EditorState
     let canvasView: EditorCanvasView
     let actions: EditorActions
+    @State private var shareAnchor: NSView?
 
     var body: some View {
         ZStack {
@@ -217,14 +230,14 @@ struct EditorRootView: View {
             CanvasHost(canvasView: canvasView)
                 .ignoresSafeArea()
 
-            VStack(spacing: 0) {
-                HStack {
-                    Spacer()
-                    ActionBar(state: state, actions: actions)
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 4)
+            // Shade for the toolbar when a zoomed picture runs under it.
+            LinearGradient(colors: [Design.graphite.opacity(0.95), Design.graphite.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(height: 76)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
 
+            VStack(spacing: 0) {
                 Spacer()
 
                 ToolPalette(state: state)
@@ -241,6 +254,9 @@ struct EditorRootView: View {
             }
             .padding(.top, 8)
         }
+        .tint(Design.ink)
+        .frame(minWidth: 640, minHeight: 440) // below this the tools do not fit
+        .toolbar { EditorToolbar(state: state, actions: actions, shareAnchor: $shareAnchor) }
         .translationTask(state.translationConfig) { session in
             let texts = state.translationTexts
             guard !texts.isEmpty else { return }
@@ -266,14 +282,15 @@ struct EditorRootView: View {
         // The blurred echo of the capture lives in an overlay so its
         // scaledToFill size can never inflate the layout (which would push
         // the floating bars outside the window at wide aspect ratios).
-        Color(white: 0.11)
+        Design.graphite
             .overlay {
-                Image(nsImage: state.backdropImage ?? canvasView.image)
+                Image(nsImage: state.glow ?? NSImage())
                     .resizable()
+                    .interpolation(.high)
                     .scaledToFill()
-                    .blur(radius: 70, opaque: true)
+                    .blur(radius: 60, opaque: true)
                     .saturation(1.4)
-                    .opacity(0.22)
+                    .opacity(0.09)
             }
             .clipped()
             .ignoresSafeArea()
@@ -314,10 +331,10 @@ private struct ToolPalette: View {
                     }
                 }
                 .padding(6)
-                .glassEffect(.regular, in: .capsule)
+                .floatingBar()
 
-                HStack(spacing: 6) {
-                    PaletteAccessoryButton(help: "Annotation color") {
+                HStack(spacing: 2) {
+                    PaletteAccessoryButton(help: "Color of arrows and text") {
                         colorPopoverShown.toggle()
                     } label: {
                         Circle()
@@ -329,19 +346,22 @@ private struct ToolPalette: View {
                         ColorSwatchPopover(selection: $state.color)
                     }
 
-                    PaletteAccessoryButton(help: "Export background") {
+                    PaletteAccessoryButton(help: "Background behind the picture") {
                         backgroundPopoverShown.toggle()
                     } label: {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(state.background == .none ? AnyShapeStyle(.primary) : AnyShapeStyle(Color.accentColor))
+                        // The picture on its backdrop, in the chosen color.
+                        RoundedRectangle.small
+                            .fill(state.background.swatch ?? AnyShapeStyle(.white.opacity(0.25)))
+                            .strokeBorder(.white.opacity(0.35), lineWidth: 1)
+                            .frame(width: 22, height: 20)
+                            .overlay { RoundedRectangle(cornerRadius: 2).fill(.white).frame(width: 11, height: 8) }
                     }
                     .popover(isPresented: $backgroundPopoverShown, arrowEdge: .top) {
                         BackgroundPopover(state: state)
                     }
                 }
                 .padding(6)
-                .glassEffect(.regular, in: .capsule)
+                .floatingBar()
             }
         }
     }
@@ -355,7 +375,7 @@ private struct ToolPalette: View {
 
 // MARK: - Color swatches
 
-private struct ColorSwatchPopover: View {
+struct ColorSwatchPopover: View {
     @Binding var selection: Color
     @Environment(\.dismiss) private var dismiss
 
@@ -383,12 +403,12 @@ private struct ColorSwatchPopover: View {
                         Circle()
                             .fill(color)
                             .frame(width: 24, height: 24)
-                            .overlay(Circle().strokeBorder(.white.opacity(0.25), lineWidth: 1))
+                            .overlay(Circle().strokeBorder(Design.ink.opacity(0.22), lineWidth: 1))
                             .overlay {
                                 if selection == color {
                                     Circle()
-                                        .strokeBorder(Color.accentColor, lineWidth: 2)
-                                        .padding(-3)
+                                        .strokeBorder(Design.ink, lineWidth: 2)
+                                        .padding(-4)
                                 }
                             }
                             .contentShape(Circle())
@@ -408,7 +428,7 @@ private struct ColorSwatchPopover: View {
 
 // MARK: - Export background
 
-private struct BackgroundPopover: View {
+struct BackgroundPopover: View {
     @ObservedObject var state: EditorState
 
     private var previewImage: NSImage? {
@@ -429,22 +449,22 @@ private struct BackgroundPopover: View {
                 Image(nsImage: preview)
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 240, height: 160)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .frame(width: 248, height: 165)
+                    .clipShape(.item)
             }
 
-            LazyVGrid(columns: Array(repeating: GridItem(.fixed(30), spacing: 10), count: 4), spacing: 10) {
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(24), spacing: 8), count: 8), spacing: 8) {
                 ForEach(CaptureBackground.presets) { preset in
                     Button {
                         state.background = preset
                     } label: {
                         backgroundSwatch(for: preset)
-                            .frame(width: 28, height: 28)
+                            .frame(width: 24, height: 24)
                             .overlay {
                                 if state.background == preset {
                                     Circle()
-                                        .strokeBorder(Color.accentColor, lineWidth: 2)
-                                        .padding(-3)
+                                        .strokeBorder(Design.ink, lineWidth: 2)
+                                        .padding(-3.5)
                                 }
                             }
                             .contentShape(Circle())
@@ -455,13 +475,15 @@ private struct BackgroundPopover: View {
             }
 
             HStack {
-                Text("Padding")
-                    .font(.caption)
+                Text("Border")
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
-                Slider(value: $state.backgroundPadding, in: 16...128, step: 4)
+                Slider(value: $state.backgroundPadding, in: 16...128)
+                    .tint(Design.quiet)
+                    .background(Capsule().fill(Design.fillHover).frame(height: 4))
                     .disabled(state.background == .none)
                 Text("\(Int(state.backgroundPadding))")
-                    .font(.caption.monospacedDigit())
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
                     .foregroundStyle(.secondary)
                     .frame(width: 28, alignment: .trailing)
             }
@@ -484,7 +506,7 @@ private struct BackgroundPopover: View {
         case .solid(_, let color):
             Circle()
                 .fill(Color(nsColor: color))
-                .overlay(Circle().strokeBorder(.white.opacity(0.25), lineWidth: 1))
+                .overlay(Circle().strokeBorder(Design.ink.opacity(0.22), lineWidth: 1))
         case .gradient(_, let colors, _):
             Circle()
                 .fill(LinearGradient(
@@ -492,7 +514,7 @@ private struct BackgroundPopover: View {
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 ))
-                .overlay(Circle().strokeBorder(.white.opacity(0.25), lineWidth: 1))
+                .overlay(Circle().strokeBorder(Design.ink.opacity(0.22), lineWidth: 1))
         }
     }
 }
@@ -548,6 +570,7 @@ private struct TranslateLanguagePopover: View {
                 Text("Translate")
                     .frame(maxWidth: .infinity)
             }
+            .buttonStyle(.ink)
             .keyboardShortcut(.defaultAction)
             .disabled(target == nil || samePair)
         }
@@ -586,112 +609,67 @@ private struct TranslateLanguagePopover: View {
     }
 }
 
-// MARK: - Action bar
+// MARK: - Toolbar
 
-private struct ActionBar: View {
+/// The window's own toolbar: macOS draws the glass, the groups and the
+/// spacing, on the same line as the window buttons.
+private struct EditorToolbar: ToolbarContent {
     @ObservedObject var state: EditorState
     let actions: EditorActions
+    @Binding var shareAnchor: NSView?
 
-    @State private var shareAnchor: NSView?
-
-    var body: some View {
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
-                HStack(spacing: 2) {
-                    PaletteButton(
-                        icon: "arrow.uturn.backward",
-                        label: "Undo",
-                        shortcut: "⌘Z",
-                        isDisabled: !state.canUndo,
-                        tooltipEdge: .bottom,
-                        action: actions.undo
-                    )
-                    PaletteButton(
-                        icon: "arrow.uturn.forward",
-                        label: "Redo",
-                        shortcut: "⇧⌘Z",
-                        isDisabled: !state.canRedo,
-                        tooltipEdge: .bottom,
-                        action: actions.redo
-                    )
+    var body: some ToolbarContent {
+        ToolbarItemGroup(placement: .navigation) {
+            button("Undo", "arrow.uturn.backward", "\u{2318}Z", actions.undo).disabled(!state.canUndo)
+            button("Redo", "arrow.uturn.forward", "\u{21E7}\u{2318}Z", actions.redo).disabled(!state.canRedo)
+        }
+        ToolbarSpacer(.flexible, placement: .primaryAction)
+        ToolbarItemGroup(placement: .primaryAction) {
+            button("Copy text", "text.viewfinder", "\u{2318}R", actions.ocr)
+            Toggle(isOn: Binding(get: { state.isSubjectLifted }, set: { _ in actions.liftSubject() })) {
+                Label("Remove background", systemImage: "person.and.background.dotted")
+            }
+            .help(state.isSubjectLifted ? "Restore background (U)" : "Remove background (U)")
+            button("Blur faces", "face.dashed", "F", actions.blurFaces)
+            button("Translate", "translate", "\u{2318}T", actions.translate)
+                .popover(isPresented: $state.translationPickerShown, arrowEdge: .bottom) {
+                    TranslateLanguagePopover(state: state, onTranslate: actions.performTranslate)
                 }
-                .padding(4)
-                .glassEffect(.regular, in: .capsule)
-
-                HStack(spacing: 2) {
-                    PaletteButton(
-                        icon: "text.viewfinder",
-                        label: "Select Text",
-                        shortcut: "⌘R",
-                        tooltipEdge: .bottom,
-                        action: actions.ocr
-                    )
-                    PaletteButton(
-                        icon: "person.and.background.dotted",
-                        label: state.isSubjectLifted ? "Restore Background" : "Remove Background",
-                        shortcut: "U",
-                        isSelected: state.isSubjectLifted,
-                        tooltipEdge: .bottom,
-                        action: actions.liftSubject
-                    )
-                    PaletteButton(
-                        icon: "face.dashed",
-                        label: "Blur Faces",
-                        shortcut: "F",
-                        tooltipEdge: .bottom,
-                        action: actions.blurFaces
-                    )
-                    PaletteButton(
-                        icon: "translate",
-                        label: "Translate Text",
-                        shortcut: "\u{2318}T",
-                        tooltipEdge: .bottom,
-                        action: actions.translate
-                    )
-                    .popover(isPresented: $state.translationPickerShown, arrowEdge: .bottom) {
-                        TranslateLanguagePopover(state: state, onTranslate: actions.performTranslate)
-                    }
-                    if state.qrPayload != nil {
-                        PaletteButton(
-                            icon: "qrcode",
-                            label: "Open QR Code",
-                            shortcut: "Q",
-                            tooltipEdge: .bottom,
-                        action: actions.openQR
-                        )
-                    }
-                }
-                .padding(4)
-                .glassEffect(.regular, in: .capsule)
-
-                HStack(spacing: 2) {
-                    PaletteButton(
-                        icon: "doc.on.doc",
-                        label: "Copy",
-                        shortcut: "⌘C",
-                        tooltipEdge: .bottom,
-                        action: actions.copy
-                    )
-                    PaletteButton(
-                        icon: "square.and.arrow.down",
-                        label: "Save",
-                        shortcut: "⌘S",
-                        tooltipEdge: .bottom,
-                        action: actions.save
-                    )
-                    PaletteButton(
-                        icon: "square.and.arrow.up",
-                        label: "Share",
-                        shortcut: nil,
-                        tooltipEdge: .bottom,
-                        action: { actions.share(shareAnchor) }
-                    )
-                    .background(AnchorProvider(view: $shareAnchor))
-                }
-                .padding(4)
-                .glassEffect(.regular, in: .capsule)
+            if state.qrPayload != nil {
+                button("Open QR code", "qrcode", "Q", actions.openQR)
             }
         }
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+        ToolbarItemGroup(placement: .primaryAction) {
+            button("Save", "square.and.arrow.down", "\u{2318}S", actions.save)
+            Button { actions.share(shareAnchor) } label: { Label("Share", systemImage: "square.and.arrow.up") }
+                .help("Share")
+                .background(AnchorProvider(view: $shareAnchor))
+        }
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+        // What nearly everyone does next gets its name.
+        ToolbarItem(placement: .primaryAction) {
+            CopyButton(help: "Copy the picture (\u{2318}C)", action: actions.copy)
+        }
+    }
+
+    private func button(_ title: String, _ icon: String, _ keys: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Label(title, systemImage: icon) }.help("\(title) (\(keys))")
+    }
+}
+
+/// The one filled button of a toolbar.
+struct CopyButton: View {
+    let help: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text("Copy").fontWeight(.semibold).foregroundStyle(Design.paper).padding(.horizontal, 6)
+        }
+        .buttonStyle(.glassProminent)
+        .tint(Design.ink)
+        .help(help)
     }
 }
 
@@ -713,15 +691,15 @@ private struct PaletteButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-                .frame(width: 28, height: 28)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(isSelected ? Design.graphite : .white)
+                .frame(width: 32, height: 32)
                 .background {
                     if isSelected {
                         selectionIndicator
                             .transition(.opacity)
                     } else if isHovered && !isDisabled {
-                        Circle().fill(.primary.opacity(0.28))
+                        Circle().fill(.white.opacity(0.16))
                     }
                 }
                 .contentShape(Circle())
@@ -744,7 +722,7 @@ private struct PaletteButton: View {
         .overlay(alignment: tooltipEdge == .top ? .top : .bottom) {
             if showTooltip {
                 TooltipChip(label: label, shortcut: shortcut)
-                    .offset(y: tooltipEdge == .top ? -34 : 34)
+                    .offset(y: tooltipEdge == .top ? -40 : 40)
                     .transition(.opacity.combined(with: .scale(scale: 0.94)))
                     .allowsHitTesting(false)
             }
@@ -753,7 +731,7 @@ private struct PaletteButton: View {
     }
 
     private var selectionIndicator: some View {
-        Circle().fill(Color.accentColor.gradient)
+        Circle().fill(.white)
     }
 }
 
@@ -769,10 +747,10 @@ private struct PaletteAccessoryButton<Label: View>: View {
     var body: some View {
         Button(action: action) {
             label
-                .frame(width: 30, height: 30)
+                .frame(width: 32, height: 32)
                 .background {
                     if isHovered {
-                        Circle().fill(.primary.opacity(0.28))
+                        Circle().fill(.white.opacity(0.16))
                     }
                 }
                 .contentShape(Circle())
@@ -796,17 +774,17 @@ private struct TooltipChip: View {
                 .foregroundStyle(.white)
             if let shortcut {
                 Text(shortcut)
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.65))
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.75))
                     .padding(.horizontal, 4)
                     .padding(.vertical, 1)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(.white.opacity(0.14)))
+                    .background(RoundedRectangle.small.fill(.white.opacity(0.14)))
             }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 7).fill(.black.opacity(0.88)))
-        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.white.opacity(0.12), lineWidth: 1))
+        .background(Capsule().fill(Design.graphite))
+        .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 1))
         .fixedSize()
         .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
         .zIndex(10)
@@ -815,7 +793,7 @@ private struct TooltipChip: View {
 
 /// Invisible NSView placed behind a SwiftUI button so AppKit popovers/pickers
 /// can be anchored to the button's actual frame.
-private struct AnchorProvider: NSViewRepresentable {
+struct AnchorProvider: NSViewRepresentable {
     @Binding var view: NSView?
 
     func makeNSView(context: Context) -> NSView {
@@ -835,9 +813,10 @@ private struct ToastView: View {
     var body: some View {
         Label(toast.message, systemImage: toast.icon)
             .font(.system(size: 13, weight: .medium))
-            .padding(.horizontal, 16)
-            .padding(.vertical, 9)
-            .glassEffect(.regular, in: .capsule)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 17)
+            .frame(height: 40)
+            .floatingBar()
     }
 }
 
@@ -856,6 +835,7 @@ struct CanvasHost: NSViewRepresentable {
         // system to auto-set contentInsets (which it does in screen-space and
         // conflicts with magnification scaling).
         scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.additionalSafeAreaInsets.bottom = 72 // the tools
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
         scrollView.scrollerStyle = .overlay
@@ -899,16 +879,18 @@ struct CanvasHost: NSViewRepresentable {
 /// Fits and centers the capture during the FIRST layout pass, before any
 /// frame is drawn: no async correction, no visible jump.
 final class FittingScrollView: NSScrollView {
-    private var didInitialFit = false
+    /// The size and zoom of the last automatic fit.
+    private var fitted: (size: NSSize, zoom: CGFloat)?
 
     override func layout() {
         super.layout()
-        guard !didInitialFit,
+        // Again when the window changes size, unless the zoom was changed by
+        // hand since.
+        guard fitted.map({ $0.size != contentView.frame.size && abs($0.zoom - magnification) < 0.0001 }) ?? true,
               contentView.frame.width > 1,
               let canvas = documentView as? EditorCanvasView,
               canvas.image.size.width > 0
         else { return }
-        didInitialFit = true
         fitContent()
     }
 
@@ -924,13 +906,16 @@ final class FittingScrollView: NSScrollView {
         let target = canvas.previewFitRect
         guard target.width > 0, target.height > 0 else { return }
 
-        let viewportPad: CGFloat = 48
+        // Between the toolbar and the tools, never under them.
+        let safe = safeAreaInsets
+        let viewportPad: CGFloat = 40
         let fit = min(
             (clipSize.width - viewportPad) / target.width,
-            (clipSize.height - viewportPad) / target.height
+            (clipSize.height - safe.top - safe.bottom - viewportPad) / target.height
         )
         // Never enlarge past 100%; only shrink to fit.
         magnification = max(min(fit, 1), minMagnification)
+        fitted = (clipSize, magnification)
 
         // contentView.bounds may not reflect the new magnification yet;
         // derive the visible size in document coordinates directly.
@@ -938,7 +923,7 @@ final class FittingScrollView: NSScrollView {
         let margin = EditorCanvasView.contentMargin
         contentView.setBoundsOrigin(NSPoint(
             x: margin + target.midX - (clipSize.width / m) / 2,
-            y: margin + target.midY - (clipSize.height / m) / 2
+            y: margin + target.midY - ((clipSize.height + (canvas.isFlipped ? safe.top - safe.bottom : safe.bottom - safe.top)) / m) / 2
         ))
         reflectScrolledClipView(contentView)
     }

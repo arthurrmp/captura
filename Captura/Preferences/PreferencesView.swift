@@ -1,233 +1,461 @@
-import SwiftUI
 import Carbon
+import SwiftUI
+
+enum SettingsPage: Int, CaseIterable, Identifiable {
+    case general, screenshots, recording, shortcuts
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .general: "General"
+        case .screenshots: "Screenshots"
+        case .recording: "Recording"
+        case .shortcuts: "Shortcuts"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .general: "gearshape"
+        case .screenshots: "camera.viewfinder"
+        case .recording: "record.circle"
+        case .shortcuts: "keyboard"
+        }
+    }
+}
 
 struct PreferencesView: View {
     @EnvironmentObject var appState: AppState
-    @State private var selectedTab =
-        ProcessInfo.processInfo.arguments.contains("--preview-hotkeys") ? 1 : 0
+    @State var page = SettingsPage.general
 
-    var body: some View {
-        TabView(selection: $selectedTab) {
-            GeneralTab()
-                .environmentObject(appState)
-                .tabItem { Label("General", systemImage: "gearshape") }
-                .tag(0)
-            HotkeysTab()
-                .environmentObject(appState)
-                .tabItem { Label("Shortcuts", systemImage: "keyboard") }
-                .tag(1)
-        }
-        .frame(width: 480, height: 460)
+    /// The window all settings live in; the picture reaches under its title bar.
+    @MainActor
+    static func window(_ state: AppState, page: SettingsPage = .general) -> NSWindow {
+        .captura(
+            "Captura Settings", size: NSSize(width: 770, height: 720), style: .miniaturizable, hasToolbar: true,
+            content: PreferencesView(page: page).environmentObject(state)
+        )
     }
-}
-
-private struct GeneralTab: View {
-    @EnvironmentObject var appState: AppState
 
     var body: some View {
-        Form {
-            Section("Capture") {
-                Picker("Image format", selection: $appState.preferences.imageFormat) {
-                    ForEach(Preferences.ImageFormat.allCases, id: \.self) { format in
-                        Text(format.rawValue.uppercased()).tag(format)
-                    }
-                }
-                Toggle("Window capture shadow", isOn: $appState.preferences.includeWindowShadow)
-                Toggle("Rounded area capture corners", isOn: $appState.preferences.roundedAreaCorners)
-                Toggle("Copy to clipboard after capture", isOn: $appState.preferences.copyToClipboardAfterCapture)
-                Toggle("Auto-save captures to folder", isOn: $appState.preferences.autoSaveToFolder)
-                Picker("Translate to", selection: $appState.preferences.translationTarget) {
-                    Text("System language").tag("auto")
-                    Divider()
-                    Text("English").tag("en")
-                    Text("Portugu\u{00EA}s (Brasil)").tag("pt-BR")
-                    Text("Espa\u{00F1}ol").tag("es")
-                    Text("Fran\u{00E7}ais").tag("fr")
-                    Text("Deutsch").tag("de")
-                    Text("Italiano").tag("it")
-                    Text("\u{65E5}\u{672C}\u{8A9E}").tag("ja")
-                    Text("\u{D55C}\u{AD6D}\u{C5B4}").tag("ko")
-                    Text("\u{4E2D}\u{6587}").tag("zh-Hans")
-                }
-                Toggle(isOn: $appState.preferences.censorSensitiveCaptures) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Blur sensitive captures in Recents")
-                        Text("Detected fully on-device by Apple's Sensitive Content Analysis. Nothing ever leaves your Mac.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+        HStack(spacing: 0) {
+            sidebar.zIndex(1)
+            Group {
+                switch page {
+                case .general: GeneralPage(preferences: appState.preferences)
+                case .screenshots: ScreenshotsPage(preferences: appState.preferences)
+                case .recording: RecordingPage(preferences: appState.preferences)
+                case .shortcuts: ShortcutsPage(preferences: appState.preferences)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .environment(\.stageBleed, Self.sidebarWidth)
+        }
+        .background(Design.ground)
+        .foregroundStyle(Design.ink)
+        .tint(Design.ink)
+    }
 
-            Section("Save Location") {
-                HStack {
-                    Text(appState.preferences.saveDirectory.path)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer()
-                    Button("Choose...") {
-                        let panel = NSOpenPanel()
-                        panel.canChooseDirectories = true
-                        panel.canChooseFiles = false
-                        panel.allowsMultipleSelection = false
-                        if panel.runModal() == .OK, let url = panel.url {
-                            appState.preferences.saveDirectory = url
+    private static let sidebarWidth: CGFloat = 196
+
+    /// Floats on the page like the sidebars of macOS, with the picture
+    /// running on behind it.
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Captura")
+                .font(.system(size: 17, weight: .semibold))
+                .padding(.leading, 11)
+                .padding(.bottom, 14)
+            ForEach(SettingsPage.allCases) { item in
+                Button { page = item } label: {
+                    Hover { hovered in
+                        HStack(spacing: 10) {
+                            Image(systemName: item.icon)
+                                .font(.system(size: 14, weight: .medium))
+                                .frame(width: 18)
+                            Text(item.title).font(.system(size: 13, weight: item == page ? .semibold : .medium))
+                            Spacer(minLength: 0)
                         }
+                        .padding(.horizontal, 11)
+                        .frame(height: 34)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(item == page ? Design.fillHover : hovered ? Design.fill : .clear)
+                        )
+                        .contentShape(Rectangle())
                     }
                 }
+                .buttonStyle(.plain)
+                .keyboardShortcut(KeyEquivalent(Character("\(item.rawValue + 1)")), modifiers: .command)
+                .accessibilityAddTraits(item == page ? .isSelected : [])
             }
-
-            Section("System") {
-                Toggle(isOn: $appState.preferences.launchAtLogin) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Launch at login")
-                        Text("Captura starts in the background, ready on its hotkeys.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Toggle(isOn: $appState.preferences.showMenuBarIcon) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Always show in menu bar")
-                        Text("When hidden, hotkeys keep working. Open Captura again to bring the icon back.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
+            Spacer()
+            Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
+                .font(.system(size: 11))
+                .foregroundStyle(Design.quiet)
+                .padding(.leading, 11)
         }
-        .formStyle(.grouped)
-        .padding()
+        .padding(.horizontal, 8)
+        .padding(.top, 54)
+        .padding(.bottom, 14)
+        .frame(maxHeight: .infinity)
+        .background(sidebarShape.fill(Design.sidebar.opacity(0.7)))
+        .glassEffect(.regular, in: sidebarShape)
+        .padding(8)
+        .frame(width: Self.sidebarWidth)
     }
 }
 
-/// Visible only while a Captura hotkey collides with a still-enabled macOS
-/// screenshot shortcut (both would fire on one keypress), plus a "Fixed"
-/// confirmation after turning the built-in off. Lives at the top of the
-/// Shortcuts tab: right where a collision gets created.
-private struct ShortcutConflictBanner: View {
-    @EnvironmentObject var appState: AppState
-    @State private var fixedConflicts: [SystemShortcuts.Conflict] = []
+// MARK: - Building blocks
+
+/// 8 points inside the window, whose own corner is about 18 on macOS 27.
+private let sidebarShape = RoundedRectangle(cornerRadius: Design.Radius.item, style: .continuous)
+
+
+/// Picture on top, settings under it.
+private struct SettingsScroll<Stage: View, Content: View>: View {
+    @ViewBuilder let stage: Stage
+    @ViewBuilder let content: Content
+    @State private var hasMore = false
 
     var body: some View {
-        // Computed inline on every body pass (recording a hotkey below
-        // republishes preferences and re-renders this tab): a hidden banner
-        // resolves to EmptyView, where onAppear/onReceive may never fire.
-        let conflicts = SystemShortcuts.conflicts(with: appState.preferences.allHotkeys)
-        if !conflicts.isEmpty || !fixedConflicts.isEmpty {
-                let shown = conflicts.isEmpty ? fixedConflicts : conflicts
-                let combos = shown.map(\.combo.displayString).joined(separator: " and ")
-                HStack(spacing: 11) {
-                    Image(systemName: "keyboard")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 27, height: 27)
-                        .background(RoundedRectangle(cornerRadius: 7).fill(Color.orange.gradient))
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(conflicts.isEmpty ? "Conflict fixed" : "Shortcut conflict")
-                            .font(.system(size: 13, weight: .medium))
-                        Text(conflicts.isEmpty
-                            ? "Only Captura fires on \(combos) now. Re-enable the built-in in System Settings > Keyboard."
-                            : conflicts.count == 1
-                                ? "\(combos) is also macOS's built-in screenshot shortcut; pressing it fires both."
-                                : "\(combos) are also macOS's built-in screenshot shortcuts; pressing them fires both.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    Spacer(minLength: 12)
-
-                    if conflicts.isEmpty {
-                        Label("Fixed", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                            .font(.callout)
-                    } else {
-                        Button("Turn Off") {
-                            fixedConflicts = conflicts
-                            SystemShortcuts.turnOff(conflicts)
-                        }
-                    }
-                }
-                .padding(12)
-                .background(RoundedRectangle(cornerRadius: 12).fill(.quinary))
-                .padding(.bottom, 6)
+        VStack(spacing: 0) {
+            stage
+            ScrollView {
+                VStack(alignment: .leading, spacing: 26) { content }
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 24)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.maxY < $0.contentSize.height - 4 } action: { hasMore = $1 }
+            .overlay(alignment: .bottom) {
+                // There is more below.
+                LinearGradient(colors: [Design.ground.opacity(0), Design.ground], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 36)
+                    .opacity(hasMore ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
         }
     }
 }
 
-private struct HotkeysTab: View {
-    @EnvironmentObject var appState: AppState
+private struct SettingsGroup<Content: View>: View {
+    let title: String
+    var detail: String?
+    @ViewBuilder let content: Content
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                ShortcutConflictBanner()
-
-                sectionHeader("Capture")
-                card {
-                    ShortcutRow(icon: "rectangle.dashed", tint: .blue, title: "Area Capture",
-                                combo: $appState.preferences.areaHotkey, others: others(excluding: \.areaHotkey))
-                    divider
-                    ShortcutRow(icon: "macwindow", tint: .cyan, title: "Window Capture",
-                                combo: $appState.preferences.windowHotkey, others: others(excluding: \.windowHotkey))
-                    divider
-                    ShortcutRow(icon: "desktopcomputer", tint: .teal, title: "Fullscreen",
-                                combo: $appState.preferences.fullscreenHotkey, others: others(excluding: \.fullscreenHotkey))
-                    divider
-                    ShortcutRow(icon: "arrow.up.and.down.text.horizontal", tint: .orange, title: "Scrolling Capture",
-                                combo: $appState.preferences.scrollCaptureHotkey, others: others(excluding: \.scrollCaptureHotkey))
-                    divider
-                    ShortcutRow(icon: "arrow.counterclockwise", tint: .pink, title: "Repeat Last Area",
-                                combo: $appState.preferences.repeatLastHotkey, others: others(excluding: \.repeatLastHotkey))
-                }
-
-                sectionHeader("Tools")
-                    .padding(.top, 10)
-                card {
-                    ShortcutRow(icon: "text.viewfinder", tint: .purple, title: "Capture Text (OCR)",
-                                combo: $appState.preferences.ocrCaptureHotkey, others: others(excluding: \.ocrCaptureHotkey))
-                    divider
-                    ShortcutRow(icon: "eyedropper", tint: .green, title: "Color Picker",
-                                combo: $appState.preferences.colorPickerHotkey, others: others(excluding: \.colorPickerHotkey))
-                }
-
-                Text("Click a shortcut to change it. Duplicates shake and are refused.")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 10)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                if let detail { Text(detail).font(.system(size: 12)).foregroundStyle(Design.quiet) }
             }
-            .padding(18)
+            VStack(spacing: 0) {
+                Group(subviews: content) { rows in
+                    ForEach(subviews: rows) { row in
+                        if row.id != rows.first?.id { Rectangle().fill(Design.line).frame(height: 1) }
+                        row
+                    }
+                }
+            }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+private struct RowText: View {
+    let title: String
+    var detail: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.system(size: 13))
+            if let detail {
+                Text(detail)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Design.quiet)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+private struct SettingsRow<Control: View>: View {
+    let title: String
+    var detail: String?
+    @ViewBuilder let control: Control
+
+    var body: some View {
+        HStack(spacing: 16) {
+            RowText(title: title, detail: detail)
+            Spacer(minLength: 0)
+            control
+        }
+        .padding(.vertical, 9)
+        .frame(minHeight: 42)
+    }
+}
+
+private struct SwitchRow: View {
+    let title: String
+    var detail: String?
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Toggle(isOn: $isOn) { RowText(title: title, detail: detail) }
+            .toggleStyle(InkSwitch())
+            .padding(.vertical, 9)
+            .frame(minHeight: 42)
+    }
+}
+
+// MARK: - General
+
+private struct GeneralPage: View {
+    @ObservedObject var preferences: Preferences
+
+    private static let languages = [
+        ("auto", "The language of this Mac"), ("en", "English"), ("pt-BR", "Portugu\u{00EA}s (Brasil)"),
+        ("es", "Espa\u{00F1}ol"), ("fr", "Fran\u{00E7}ais"), ("de", "Deutsch"), ("it", "Italiano"),
+        ("ja", "\u{65E5}\u{672C}\u{8A9E}"), ("ko", "\u{D55C}\u{AD6D}\u{C5B4}"), ("zh-Hans", "\u{4E2D}\u{6587}"),
+    ].map { (value: $0.0, title: $0.1) }
+
+    var body: some View {
+        SettingsScroll {
+            GeneralStage(preferences: preferences)
+        } content: {
+            SettingsGroup(title: "Captura on this Mac") {
+                SwitchRow(title: "Open when you log in", detail: "Runs quietly, so the shortcuts always work.", isOn: $preferences.launchAtLogin)
+                SwitchRow(
+                    title: "Show in the menu bar",
+                    detail: "Shortcuts work without it. To bring it back, open Captura again.",
+                    isOn: $preferences.showMenuBarIcon
+                )
+                SwitchRow(
+                    title: "Hide sensitive pictures in Recents",
+                    detail: "Blurs nudity. Your Mac checks this itself, nothing is sent anywhere.",
+                    isOn: $preferences.censorSensitiveCaptures
+                )
+            }
+            SettingsGroup(title: "Files") {
+                SettingsRow(title: "Save to", detail: folder) {
+                    Button("Change\u{2026}", action: chooseFolder).buttonStyle(.quiet)
+                }
+            }
+            SettingsGroup(title: "Translation") {
+                SettingsRow(title: "Translate pictures to") {
+                    InkMenu(label: "Translate pictures to", options: Self.languages, selection: $preferences.translationTarget)
+                }
+            }
+        }
     }
 
-    private var divider: some View {
-        Divider().padding(.leading, 50)
+    private var folder: String {
+        (preferences.saveDirectory.path as NSString).abbreviatingWithTildeInPath
     }
 
-    private func sectionHeader(_ title: String) -> some View {
-        Text(title)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .padding(.leading, 4)
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = preferences.saveDirectory
+        panel.prompt = "Save here"
+        if panel.runModal() == .OK, let url = panel.url {
+            preferences.saveDirectory = url
+        }
+    }
+}
+
+// MARK: - Screenshots
+
+private struct ScreenshotsPage: View {
+    @ObservedObject var preferences: Preferences
+
+    var body: some View {
+        SettingsScroll {
+            ScreenshotsStage(preferences: preferences)
+        } content: {
+            SettingsGroup(title: "File size") {
+                SettingsRow(title: "Format", detail: "PNG opens everywhere. HEIC is smallest for photos.") {
+                    Choice(
+                        label: "Format", options: Preferences.ImageFormat.allCases.map { ($0, $0.rawValue.uppercased()) },
+                        selection: $preferences.imageFormat
+                    )
+                }
+                SwitchRow(
+                    title: "Make files smaller", detail: "Looks the same. Turn it off if you need exact colors.",
+                    isOn: $preferences.compactFiles
+                )
+                SwitchRow(
+                    title: "Save at half size", detail: "The smallest files, with softer text.",
+                    isOn: $preferences.standardResolution
+                )
+            }
+            SettingsGroup(title: "Look") {
+                SwitchRow(title: "Shadow around windows", isOn: $preferences.includeWindowShadow)
+                SwitchRow(title: "Round corners on areas", isOn: $preferences.roundedAreaCorners)
+            }
+            SettingsGroup(title: "After each screenshot") {
+                SwitchRow(title: "Copy it", detail: "Ready to paste right away.", isOn: $preferences.copyToClipboardAfterCapture)
+                SwitchRow(
+                    title: "Save it to \(preferences.saveDirectory.lastPathComponent)",
+                    detail: "Without this, screenshots only stay in Recents.", isOn: $preferences.autoSaveToFolder
+                )
+            }
+        }
+    }
+}
+
+// MARK: - Recording
+
+private struct RecordingPage: View {
+    @ObservedObject var preferences: Preferences
+
+    var body: some View {
+        SettingsScroll {
+            RecordingStage(preferences: preferences)
+        } content: {
+            SettingsGroup(title: "Video") {
+                SettingsRow(title: "Quality", detail: quality) {
+                    Choice(
+                        label: "Quality", options: [(.small, "Small"), (.balanced, "Balanced"), (.high, "Best")],
+                        selection: $preferences.recordQuality
+                    )
+                }
+                SettingsRow(title: "Frames per second", detail: "60 looks smoother and makes bigger files.") {
+                    Choice(label: "Frames per second", options: [(30, "30"), (60, "60")], selection: $preferences.recordFPS)
+                }
+                SwitchRow(title: "Count down before it starts", isOn: $preferences.recordCountdown)
+            }
+            SettingsGroup(title: "Pointer") {
+                SwitchRow(title: "Show the pointer", isOn: $preferences.recordCursor)
+                SwitchRow(title: "Highlight clicks", isOn: $preferences.recordClicks)
+                    .disabled(!preferences.recordCursor)
+            }
+            SettingsGroup(title: "Sound") {
+                SwitchRow(title: "Microphone", detail: "Your voice.", isOn: $preferences.recordMicrophone)
+                SwitchRow(title: "Mac sound", detail: "Music, videos and calls.", isOn: $preferences.recordSystemAudio)
+            }
+            Text("Recordings are saved to \(preferences.saveDirectory.lastPathComponent). Captura never deletes them by itself.")
+                .font(.system(size: 12))
+                .foregroundStyle(Design.quiet)
+        }
     }
 
-    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        VStack(spacing: 0, content: content)
-            .padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 12).fill(.quinary))
+    private var quality: String {
+        switch preferences.recordQuality {
+        case .small: "Easiest to send."
+        case .balanced: "Sharp text, good for almost everything."
+        case .high: "Every pixel, bigger files."
+        }
+    }
+}
+
+// MARK: - Shortcuts
+
+/// The actions that can have a shortcut, in the order the app lists them.
+struct ShortcutAction: Identifiable {
+    let title: String
+    let icon: String
+    let path: ReferenceWritableKeyPath<Preferences, HotkeyCombo?>
+    var id: String { title }
+
+    static let screenshots = [
+        ShortcutAction(title: "Area", icon: "rectangle.dashed", path: \.areaHotkey),
+        ShortcutAction(title: "Window", icon: "macwindow", path: \.windowHotkey),
+        ShortcutAction(title: "Whole screen", icon: "desktopcomputer", path: \.fullscreenHotkey),
+        ShortcutAction(title: "Scrolling page", icon: "arrow.up.and.down.text.horizontal", path: \.scrollCaptureHotkey),
+        ShortcutAction(title: "The same area again", icon: "arrow.counterclockwise", path: \.repeatLastHotkey),
+    ]
+    static let record = ShortcutAction(title: "Record the screen", icon: "record.circle", path: \.recordHotkey)
+    static let tools = [
+        record,
+        ShortcutAction(title: "Copy text from the screen", icon: "text.viewfinder", path: \.ocrCaptureHotkey),
+        ShortcutAction(title: "Pick a color", icon: "eyedropper", path: \.colorPickerHotkey),
+    ]
+}
+
+extension Preferences {
+    /// Every combo except the one of `path`, to refuse duplicates.
+    func hotkeys(except path: KeyPath<Preferences, HotkeyCombo?>) -> [HotkeyCombo] {
+        (ShortcutAction.screenshots + ShortcutAction.tools).filter { $0.path != path }.compactMap { self[keyPath: $0.path] }
+    }
+}
+
+private struct ShortcutsPage: View {
+    @ObservedObject var preferences: Preferences
+    @State private var lit: String?
+
+    var body: some View {
+        SettingsScroll {
+            KeyboardStage(used: preferences.allHotkeys, lit: combo)
+        } content: {
+            ShortcutConflictNote(preferences: preferences)
+            SettingsGroup(title: "Take a screenshot", detail: "Click a shortcut to change it.") {
+                ForEach(ShortcutAction.screenshots) { row($0) }
+            }
+            SettingsGroup(title: "Record and tools") {
+                ForEach(ShortcutAction.tools) { row($0) }
+            }
+        }
     }
 
-    /// Every combo except the row's own, for duplicate rejection.
-    private func others(excluding keyPath: KeyPath<Preferences, HotkeyCombo?>) -> [HotkeyCombo] {
-        let preferences = appState.preferences
-        let all: [KeyPath<Preferences, HotkeyCombo?>] = [
-            \.areaHotkey, \.windowHotkey, \.fullscreenHotkey, \.scrollCaptureHotkey,
-            \.repeatLastHotkey, \.ocrCaptureHotkey, \.colorPickerHotkey,
-        ]
-        return all.filter { $0 != keyPath }.compactMap { preferences[keyPath: $0] }
+    /// The row under the pointer, or the most used shortcut.
+    private var combo: HotkeyCombo? {
+        let all = ShortcutAction.screenshots + ShortcutAction.tools
+        guard let action = all.first(where: { $0.id == lit }) ?? all.first else { return nil }
+        return preferences[keyPath: action.path]
+    }
+
+    private func row(_ action: ShortcutAction) -> some View {
+        ShortcutRow(action: action, preferences: preferences)
+            .onHover { inside in
+                if inside { lit = action.id } else if lit == action.id { lit = nil }
+            }
+    }
+}
+
+/// Shown while a Captura shortcut is also a macOS screenshot shortcut (both
+/// would fire), and to confirm after the macOS one was turned off.
+struct ShortcutConflictNote: View {
+    @ObservedObject var preferences: Preferences
+    var onShown: () -> Void = {}
+    @State private var fixed: [SystemShortcuts.Conflict] = []
+
+    var body: some View {
+        // Computed on every pass: changing a shortcut below can create or
+        // solve a conflict, and a hidden note would never get onAppear.
+        let conflicts = SystemShortcuts.conflicts(with: preferences.allHotkeys)
+        if !conflicts.isEmpty || !fixed.isEmpty {
+            let shown = conflicts.isEmpty ? fixed : conflicts
+            let keys = shown.map(\.combo.displayString).joined(separator: " and ")
+            HStack(spacing: 14) {
+                Image(systemName: conflicts.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .font(.system(size: 17))
+                    .foregroundStyle(conflicts.isEmpty ? Design.ink : .orange)
+                RowText(
+                    title: conflicts.isEmpty ? "Only Captura answers to \(keys) now" : "macOS also uses \(keys)",
+                    detail: conflicts.isEmpty
+                        ? "You can turn the macOS shortcut on again in System Settings, under Keyboard."
+                        : "Pressing it starts both apps. Turn off the macOS one?"
+                )
+                Spacer(minLength: 0)
+                if !conflicts.isEmpty {
+                    Button("Turn off") {
+                        fixed = conflicts
+                        SystemShortcuts.turnOff(conflicts)
+                    }
+                    .buttonStyle(.ink)
+                }
+            }
+            .padding(14)
+            .background(RoundedRectangle.panel.fill(Design.fill))
+            .onAppear(perform: onShown)
+        }
     }
 }

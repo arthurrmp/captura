@@ -9,6 +9,7 @@ final class HotkeyService {
     var onOCRCapture: (() -> Void)?
     var onRepeatLast: (() -> Void)?
     var onScrollCapture: (() -> Void)?
+    var onRecord: (() -> Void)?
 
     private var hotkeyRefs: [EventHotKeyRef?] = []
     private static var shared: HotkeyService?
@@ -31,6 +32,7 @@ final class HotkeyService {
             (preferences.ocrCaptureHotkey, 6),
             (preferences.repeatLastHotkey, 7),
             (preferences.scrollCaptureHotkey, 8),
+            (preferences.recordHotkey, 9),
         ]
 
         installHandler()
@@ -101,6 +103,7 @@ final class HotkeyService {
                 case 6: service.onOCRCapture?()
                 case 7: service.onRepeatLast?()
                 case 8: service.onScrollCapture?()
+                case 9: service.onRecord?()
                 default: break
                 }
             }

@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import ServiceManagement
+import UniformTypeIdentifiers
 
 struct HotkeyCombo: Equatable {
     var keyCode: UInt32
@@ -32,6 +33,9 @@ struct HotkeyCombo: Equatable {
     static let colorPickerDefault = HotkeyCombo(keyCode: UInt32(kVK_ANSI_C), modifiers: UInt32(cmdKey | shiftKey | optionKey))
     static let ocrCaptureDefault = HotkeyCombo(keyCode: UInt32(kVK_ANSI_O), modifiers: UInt32(cmdKey | shiftKey | optionKey))
     static let repeatLastDefault = HotkeyCombo(keyCode: UInt32(kVK_ANSI_R), modifiers: UInt32(cmdKey | shiftKey | optionKey))
+    /// Next to Apple's own shift-command-5. Not V: with these modifiers that
+    /// is Paste and Match Style in most apps.
+    static let recordDefault = HotkeyCombo(keyCode: UInt32(kVK_ANSI_5), modifiers: UInt32(cmdKey | shiftKey | optionKey))
     static let scrollCaptureDefault = HotkeyCombo(keyCode: UInt32(kVK_ANSI_S), modifiers: UInt32(cmdKey | shiftKey | optionKey))
 }
 
@@ -94,10 +98,14 @@ final class Preferences: ObservableObject {
         didSet { save() }
     }
 
+    @Published var recordHotkey: HotkeyCombo? {
+        didSet { save() }
+    }
+
     /// Every assigned hotkey, for conflict checks against the system's own.
     var allHotkeys: [HotkeyCombo] {
         [areaHotkey, windowHotkey, fullscreenHotkey, scrollCaptureHotkey,
-         repeatLastHotkey, ocrCaptureHotkey, colorPickerHotkey].compactMap { $0 }
+         repeatLastHotkey, ocrCaptureHotkey, colorPickerHotkey, recordHotkey].compactMap { $0 }
     }
 
     @Published var saveDirectory: URL {
@@ -106,6 +114,45 @@ final class Preferences: ObservableObject {
     @Published var imageFormat: ImageFormat {
         didSet { save() }
     }
+    /// Smaller files that look the same (see `ImageEncoder`).
+    @Published var compactFiles: Bool {
+        didSet { save() }
+    }
+    /// One pixel per point instead of Retina density.
+    @Published var standardResolution: Bool {
+        didSet { save() }
+    }
+    @Published var recordQuality: RecordingQuality {
+        didSet { save() }
+    }
+    @Published var recordFPS: Int {
+        didSet { save() }
+    }
+    @Published var recordMicrophone: Bool {
+        didSet { save() }
+    }
+    @Published var recordSystemAudio: Bool {
+        didSet { save() }
+    }
+    @Published var recordCursor: Bool {
+        didSet { save() }
+    }
+    @Published var recordClicks: Bool {
+        didSet { save() }
+    }
+    @Published var recordCountdown: Bool {
+        didSet { save() }
+    }
+
+    /// How files leave the app. The clipboard always gets a PNG: it is the
+    /// one format every app can paste.
+    var fileOptions: ImageEncoder.Options {
+        .init(format: imageFormat, compact: compactFiles, standardResolution: standardResolution)
+    }
+    var clipboardOptions: ImageEncoder.Options {
+        .init(format: .png, compact: compactFiles, standardResolution: standardResolution)
+    }
+
     @Published var includeWindowShadow: Bool {
         didSet { save() }
     }
@@ -144,11 +191,13 @@ final class Preferences: ObservableObject {
     }
 
     enum ImageFormat: String, CaseIterable {
-        case png, jpg
-        var utType: String {
+        case png, jpg, heic
+
+        var contentType: UTType {
             switch self {
-            case .png: return "public.png"
-            case .jpg: return "public.jpeg"
+            case .png: return .png
+            case .jpg: return .jpeg
+            case .heic: return .heic
             }
         }
     }
@@ -185,6 +234,18 @@ final class Preferences: ObservableObject {
             self.repeatLastHotkey = .repeatLastDefault
             self.scrollCaptureHotkey = .scrollCaptureDefault
         }
+
+        self.recordHotkey = defaults.bool(forKey: "hasRecordHotkey")
+            ? Self.loadHotkey(defaults, key: "recordHotkey") : .recordDefault
+        self.compactFiles = defaults.object(forKey: "compactFiles") as? Bool ?? true
+        self.standardResolution = defaults.bool(forKey: "standardResolution")
+        self.recordQuality = RecordingQuality(rawValue: defaults.string(forKey: "recordQuality") ?? "") ?? .balanced
+        self.recordFPS = defaults.integer(forKey: "recordFPS") == 60 ? 60 : 30
+        self.recordMicrophone = defaults.bool(forKey: "recordMicrophone")
+        self.recordSystemAudio = defaults.bool(forKey: "recordSystemAudio")
+        self.recordCursor = defaults.object(forKey: "recordCursor") as? Bool ?? true
+        self.recordClicks = defaults.object(forKey: "recordClicks") as? Bool ?? true
+        self.recordCountdown = defaults.object(forKey: "recordCountdown") as? Bool ?? true
 
         if let path = defaults.string(forKey: "saveDirectory"),
            let url = URL(string: path) {
@@ -234,6 +295,17 @@ final class Preferences: ObservableObject {
         Self.saveHotkey(defaults, key: "ocrCaptureHotkey", combo: ocrCaptureHotkey)
         Self.saveHotkey(defaults, key: "repeatLastHotkey", combo: repeatLastHotkey)
         Self.saveHotkey(defaults, key: "scrollCaptureHotkey", combo: scrollCaptureHotkey)
+        Self.saveHotkey(defaults, key: "recordHotkey", combo: recordHotkey)
+        defaults.set(true, forKey: "hasRecordHotkey")
+        defaults.set(compactFiles, forKey: "compactFiles")
+        defaults.set(standardResolution, forKey: "standardResolution")
+        defaults.set(recordQuality.rawValue, forKey: "recordQuality")
+        defaults.set(recordFPS, forKey: "recordFPS")
+        defaults.set(recordMicrophone, forKey: "recordMicrophone")
+        defaults.set(recordSystemAudio, forKey: "recordSystemAudio")
+        defaults.set(recordCursor, forKey: "recordCursor")
+        defaults.set(recordClicks, forKey: "recordClicks")
+        defaults.set(recordCountdown, forKey: "recordCountdown")
         defaults.set(true, forKey: "hasCoreHotkeys")
         defaults.set(true, forKey: "hasNewToolHotkeys")
         defaults.set(saveDirectory.absoluteString, forKey: "saveDirectory")

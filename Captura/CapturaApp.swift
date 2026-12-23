@@ -5,6 +5,7 @@ import SensitiveContentAnalysis
 
 @main
 struct CapturaApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var appState = AppState()
 
     // Backed by the same defaults key Preferences persists, so the Settings
@@ -84,6 +85,7 @@ final class AppState: ObservableObject {
         hotkeyService.onOCRCapture = { [weak self] in self?.hotkeyCapture(.text) }
         hotkeyService.onRepeatLast = { [weak self] in self?.repeatLastCapture() }
         hotkeyService.onScrollCapture = { [weak self] in self?.hotkeyCapture(.scroll) }
+        hotkeyService.onRecord = { [weak self] in self?.recordHotkey() }
 
         // Dev/preview instances must NOT register global hotkeys: they would
         // steal them from the installed app while tests run.
@@ -132,15 +134,15 @@ final class AppState: ObservableObject {
         }
         ReopenObserver.shared.install()
 
-        // Forensics for "the app closed itself" reports: clean exits leave no
-        // crash log, but they do leave this line.
-        NotificationCenter.default.addObserver(
-            forName: NSApplication.willTerminateNotification,
-            object: nil,
-            queue: .main
-        ) { _ in
-            AppState.debugLog("app terminating (clean exit)")
-        }
+        historyService.exportOptions = preferences.fileOptions
+        preferences.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] in
+                guard let self else { return }
+                historyService.exportOptions = preferences.fileOptions
+            }
+            .store(in: &cancellables)
+        if !isPreview { recoverRecordings() }
 
         // The app has no visible menu bar (LSUIElement), but an installed main
         // menu still routes key equivalents, without it, ⌘C/⌘V/⌘A wouldn't
@@ -261,26 +263,14 @@ final class AppState: ObservableObject {
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 640),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "Welcome to Captura"
-        window.center()
-        window.isReleasedWhenClosed = false
         // Resume where a previous run left off: granting Screen Recording
         // forces a relaunch mid-onboarding, and starting over at the welcome
         // step reads as lost progress.
         let savedStep = min(max(UserDefaults.standard.integer(forKey: OnboardingModel.stepKey), 0), 2)
         let model = OnboardingModel(step: startAtPermission ? 1 : savedStep)
-        window.contentView = NSHostingView(rootView: OnboardingWindow(
-            model: model,
-            preferences: preferences
-        ) {
-            window.close()
-        })
+        let window = OnboardingWindow.window(model: model, preferences: preferences) { [weak self] in
+            self?.onboardingWindow?.close()
+        }
         // Closing the window at the final step counts as done: everything
         // after the permission grant is optional, and re-running onboarding
         // on every launch reads as a bug.
@@ -316,18 +306,8 @@ final class AppState: ObservableObject {
             return
         }
 
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 460),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "Captura Settings"
-        window.center()
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView:
-            PreferencesView()
-                .environmentObject(self)
+        let window = PreferencesView.window(
+            self, page: ProcessInfo.processInfo.arguments.contains("--preview-hotkeys") ? .shortcuts : .general
         )
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -365,6 +345,7 @@ final class AppState: ObservableObject {
             || ColorPickerOverlay.isActive
             || ScrollCaptureController.active != nil
             || CountdownHUD.isRunning
+            || RecordingController.isPreparing
     }
 
     /// A capture failed AFTER a region/window was chosen, a real error, not
@@ -397,7 +378,8 @@ final class AppState: ObservableObject {
     private func autoSave(_ image: NSImage) {
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
         let pointSize = image.size
-        let format = preferences.imageFormat
+        let options = preferences.fileOptions
+        let format = options.format
         let directory = preferences.saveDirectory
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd-HHmmss-SSS"
@@ -413,14 +395,7 @@ final class AppState: ObservableObject {
 
         // Encoding a full-resolution capture is slow, keep it off the main thread.
         Task.detached(priority: .utility) {
-            let rep = NSBitmapImageRep(cgImage: cgImage)
-            // Carry the point size so the file opens at its on-screen size
-            // (144 DPI on retina) instead of pixel-doubled.
-            rep.size = pointSize
-            let data: Data? = switch format {
-            case .png: rep.representation(using: .png, properties: [:])
-            case .jpg: rep.representation(using: .jpeg, properties: [.compressionFactor: 0.9])
-            }
+            let data = ImageEncoder.data(for: cgImage, pointSize: pointSize, options: options)
             do {
                 guard let data else { throw CocoaError(.fileWriteUnknown) }
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -448,6 +423,7 @@ final class AppState: ObservableObject {
         case .window: startWindowCapture()
         case .scroll: startScrollCapture()
         case .text: startOCRCapture()
+        case .record: startRecording()
         case .screen:
             // Direct hotkey keeps the instant fullscreen shot; as a mode
             // switch it arms click-to-capture like the bar's Screen segment.
@@ -468,6 +444,7 @@ final class AppState: ObservableObject {
             case .window: startWindowCapture()
             case .scroll: startScrollCapture()
             case .text: startOCRCapture()
+            case .record: startRecording()
             case .screen: startScreenPick()
             }
         }, onDrag: { [weak self] phase, point, modifiers in
@@ -658,6 +635,56 @@ final class AppState: ObservableObject {
         }
     }
 
+    // MARK: - Recording
+
+    /// Pick an area, window or screen, then the recording bar takes over.
+    /// Screenshots keep working while a recording runs.
+    func startRecording() {
+        guard !captureUIBusy, RecordingController.active == nil else { return }
+        requireScreenAccess { [weak self] in
+            guard let self else { return }
+            captureService.selectRecordingTarget { [weak self] target in
+                CaptureModePicker.hide()
+                guard let self, let target else { return }
+                RecordingController.begin(
+                    target: target, preferences: preferences,
+                    onChangeTarget: { [weak self] in self?.startRecording() }
+                ) { [weak self] url in
+                    guard let self else { return }
+                    openRecording(url)
+                    await historyService.addRecording(url)
+                }
+            }
+            showModePicker(current: .record)
+        }
+    }
+
+    func toggleRecording() {
+        RecordingController.active == nil ? startRecording() : RecordingController.shortcutPressed()
+    }
+
+    private func recordHotkey() {
+        RecordingController.active == nil ? hotkeyCapture(.record) : RecordingController.shortcutPressed()
+    }
+
+    func openRecording(_ url: URL) {
+        RecordingWindowController.show(url) { [weak self] changed in
+            Task { await self?.historyService.refreshRecording(changed) }
+        }
+    }
+
+    /// A recording that was running when the app or the Mac went down.
+    private func recoverRecordings() {
+        let folder = preferences.saveDirectory
+        Task {
+            for raw in RecordingFiles.leftovers() {
+                guard let saved = await RecordingFiles.recoverLeftover(raw, in: folder) else { continue }
+                await historyService.addRecording(saved)
+                HUD.show(icon: "arrow.counterclockwise", "Recovered an unfinished recording", duration: 4)
+            }
+        }
+    }
+
     func startColorPicker() {
         guard !captureUIBusy else { return }
         requireScreenAccess { [weak self] in
@@ -666,20 +693,33 @@ final class AppState: ObservableObject {
     }
 
     @discardableResult
-    func openEditor(with image: NSImage, documentURL: URL? = nil) -> EditorWindowController {
+    func openEditor(with image: NSImage, documentURL: URL? = nil, isNewCapture: Bool = true) -> EditorWindowController {
         let controller = EditorWindowController(
-            image: image, ocrService: ocrService, preferences: preferences, documentURL: documentURL
+            image: image, ocrService: ocrService, preferences: preferences,
+            documentURL: documentURL, copiesOnOpen: isNewCapture
         )
         controller.showWindow(nil)
         return controller
     }
 
     func openFromHistory(_ item: HistoryItem) {
+        if item.isRecording {
+            guard FileManager.default.fileExists(atPath: item.url.path) else {
+                HUD.show(icon: "exclamationmark.triangle", "The video was moved or deleted")
+                Task { await historyService.refreshRecording(item.url) }
+                return
+            }
+            openRecording(item.url)
+            return
+        }
+        let document = historyService.documentURL(for: item)
+        // One editor per capture: two would overwrite each other's edits.
+        if EditorWindowController.focus(documentURL: document) { return }
         guard let image = historyService.image(for: item) else {
             HUD.show(icon: "exclamationmark.triangle", "Capture file is missing")
             return
         }
-        let controller = openEditor(with: image, documentURL: historyService.documentURL(for: item))
+        let controller = openEditor(with: image, documentURL: document, isNewCapture: false)
         controller.onExportPreview = { [weak self] rendered in
             self?.historyService.updateThumbnail(forCaptureAt: item.url, from: rendered)
         }
@@ -688,6 +728,26 @@ final class AppState: ObservableObject {
     // MARK: - Preview hooks (UI verification without real captures)
 
     private func runPreviewHooks(arguments: [String]) {
+        #if DEBUG
+        if arguments.contains("--test-regressions") {
+            Task { exit(await RegressionTests.run(preferences: preferences) ? 0 : 1) }
+            return
+        }
+        if let index = arguments.firstIndex(of: "--test-recording"), index + 1 < arguments.count {
+            Task { exit(await RegressionTests.runRecording(arguments[index + 1]) ? 0 : 1) }
+            return
+        }
+        if let index = arguments.firstIndex(of: "--preview-gallery"), index + 1 < arguments.count {
+            let folder = URL(fileURLWithPath: arguments[index + 1])
+            Task { await Gallery.run(self, folder: folder); exit(0) }
+            return
+        }
+        if let index = arguments.firstIndex(of: "--test-flow"), index + 1 < arguments.count {
+            let folder = URL(fileURLWithPath: arguments[index + 1])
+            Task { exit(await RegressionTests.runFlow(self, folder: folder) ? 0 : 1) }
+            return
+        }
+        #endif
         if arguments.contains("--test-stitch") {
             let ok = ScrollStitcherTests.run()
             exit(ok ? 0 : 1)

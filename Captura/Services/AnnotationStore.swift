@@ -11,8 +11,17 @@ struct AnnotationDocument: Codable {
     var backgroundID: String
     var backgroundPadding: Double
     var annotations: [CodableAnnotation]
+    /// x, y, w, h of the crop inside the original capture (points, origin at
+    /// the bottom left). The file on disk is never cropped, and the
+    /// annotations are relative to the crop, so both are needed to reopen.
+    var crop: [Double]?
 
-    var isEmpty: Bool { annotations.isEmpty && backgroundID == CaptureBackground.none.id }
+    var isEmpty: Bool { annotations.isEmpty && crop == nil && backgroundID == CaptureBackground.none.id }
+
+    var cropRect: CGRect? {
+        guard let crop, crop.count == 4 else { return nil }
+        return CGRect(x: crop[0], y: crop[1], width: crop[2], height: crop[3])
+    }
 }
 
 /// A single annotation flattened to a codable form. Fields are optional and
@@ -41,17 +50,32 @@ struct CodableAnnotation: Codable {
 
 enum AnnotationStore {
 
+    /// The capture with its saved edits, without opening an editor. Nil when
+    /// the document cannot be read.
+    @MainActor
+    static func render(_ original: NSImage, documentURL: URL) -> NSImage? {
+        guard let data = try? Data(contentsOf: documentURL),
+              let document = try? JSONDecoder().decode(AnnotationDocument.self, from: data) else { return nil }
+        let canvas = EditorCanvasView(image: original)
+        canvas.loadAnnotations(document.annotations.compactMap(decode))
+        if let crop = document.cropRect { canvas.restoreCrop(crop) }
+        return background(for: document.backgroundID)
+            .render(around: canvas.renderFinalImage(), padding: CGFloat(document.backgroundPadding))
+    }
+
     // MARK: - Encode
 
     static func makeDocument(
         annotations: [Annotation],
         background: CaptureBackground,
-        padding: Double
+        padding: Double,
+        crop: CGRect? = nil
     ) -> AnnotationDocument {
         AnnotationDocument(
             backgroundID: background.id,
             backgroundPadding: padding,
-            annotations: annotations.compactMap(encode)
+            annotations: annotations.compactMap(encode),
+            crop: crop.map(rect)
         )
     }
 

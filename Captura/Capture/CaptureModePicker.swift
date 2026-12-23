@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The capture modes the floating mode picker can switch between.
 enum CaptureMode: CaseIterable, Identifiable {
-    case area, window, screen, scroll, text
+    case area, window, screen, scroll, text, record
 
     var id: Self { self }
 
@@ -14,6 +14,7 @@ enum CaptureMode: CaseIterable, Identifiable {
         case .screen: "Screen"
         case .scroll: "Scroll"
         case .text: "Text"
+        case .record: "Record"
         }
     }
 
@@ -24,6 +25,7 @@ enum CaptureMode: CaseIterable, Identifiable {
         case .screen: "desktopcomputer"
         case .scroll: "arrow.up.and.down.text.horizontal"
         case .text: "text.viewfinder"
+        case .record: "record.circle"
         }
     }
 }
@@ -40,9 +42,7 @@ enum CaptureMode: CaseIterable, Identifiable {
 final class CaptureModePicker {
     private static var current: CaptureModePicker?
 
-    /// The bar idles well below full opacity: it's an affordance, not the
-    /// subject, and the dimmed screen behind it should stay readable.
-    private static let restingAlpha: CGFloat = 0.65
+    private static let restingAlpha: CGFloat = 0.94
 
     private var panel: NSPanel?
     private let model: ModePickerModel
@@ -105,6 +105,7 @@ final class CaptureModePicker {
         panel.ignoresMouseEvents = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isReleasedWhenClosed = false
+        panel.allowsToolTipsWhenApplicationIsInactive = true
         panel.contentView = hosting
 
         // Bottom-right corner: selection drags essentially never start there,
@@ -138,7 +139,7 @@ final class CaptureModePicker {
             return event
         }
 
-        // Keyboard switching: 1-5 jump straight to a mode, Tab cycles. The
+        // Keyboard switching: 1-6 jump straight to a mode, Tab cycles. The
         // key overlay window owns keyDown (Esc), so intercept before dispatch
         // and swallow only what the picker handles.
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [model] event in
@@ -243,9 +244,8 @@ private struct ModePickerView: View {
                 }
             }
         }
-        .padding(5)
-        .glassEffect(.regular, in: .capsule)
-        .overlay(Capsule().strokeBorder(.white.opacity(0.08), lineWidth: 1))
+        .padding(Bar.padding)
+        .floatingBar()
         .animation(.spring(response: 0.28, dampingFraction: 0.85), value: model.selected)
         .fixedSize()
         .onHover { CaptureModePicker.setBarHovered($0) }
@@ -264,22 +264,29 @@ private struct SegmentButton: View {
     @State private var pressStart: NSPoint?
 
     var body: some View {
-        Image(systemName: mode.icon)
-            .font(.system(size: 13, weight: .semibold))
-            .frame(width: 20, height: 16)
-            .foregroundStyle(isSelected ? .white : .white.opacity(0.7))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 7)
+        VStack(spacing: 2) {
+            Image(systemName: mode.icon)
+                .font(.system(size: 14, weight: .medium))
+                .frame(height: 17)
+            Text(mode.title)
+                .font(.system(size: 10, weight: .semibold))
+        }
+            .foregroundStyle(isSelected ? Design.graphite : .white)
+            .frame(width: 62, height: Bar.control)
             .background {
+                let shape = Capsule()
                 if isSelected {
-                    Capsule()
-                        .fill(.white.opacity(0.24))
-                        .matchedGeometryEffect(id: "thumb", in: namespace)
+                    shape.fill(.white).matchedGeometryEffect(id: "thumb", in: namespace)
                 } else if hovering || pressed {
-                    Capsule().fill(.white.opacity(pressed ? 0.14 : 0.08))
+                    shape.fill(.white.opacity(pressed ? 0.24 : 0.14))
                 }
             }
-            .contentShape(Capsule())
+            .contentShape(Rectangle())
+            .help(mode.title)
+            .accessibilityElement()
+            .accessibilityLabel(mode.title)
+            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { action() }
             .scaleEffect(pressed && !draggingOut ? 0.92 : 1)
             .animation(.spring(response: 0.2, dampingFraction: 0.7), value: pressed)
         // Not a Button: control tracking would swallow the drag events this

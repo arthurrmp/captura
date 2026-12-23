@@ -24,20 +24,11 @@ struct OnboardingWindow: View {
     @ObservedObject private var model: OnboardingModel
     @State private var permissionState: PermissionState = .notGranted
     @State private var accessibilityTrusted = false
-    /// Conflicts the user just fixed, so the row can stay and say "Fixed"
-    /// instead of vanishing under the cursor.
-    @State private var fixedConflicts: [SystemShortcuts.Conflict] = []
+    @State private var litShortcut: String?
     @ObservedObject var preferences: Preferences
     var onComplete: () -> Void
 
-    private var step: Int { model.step }
-
-    private var stepTransition: AnyTransition {
-        .asymmetric(
-            insertion: .move(edge: .trailing).combined(with: .opacity),
-            removal: .move(edge: .leading).combined(with: .opacity)
-        )
-    }
+    static let size = NSSize(width: 580, height: 684)
 
     enum PermissionState {
         case notGranted
@@ -51,23 +42,31 @@ struct OnboardingWindow: View {
         self.onComplete = onComplete
     }
 
+    @MainActor
+    static func window(model: OnboardingModel, preferences: Preferences, onComplete: @escaping () -> Void) -> NSWindow {
+        .captura(
+            "Welcome to Captura", size: size,
+            content: OnboardingWindow(model: model, preferences: preferences, onComplete: onComplete)
+        )
+    }
+
     var body: some View {
-        ZStack {
-            switch step {
-            case 0:
-                welcomeStep
-                    .transition(stepTransition)
-            case 1:
-                permissionsStep
-                    .transition(stepTransition)
-            default:
-                readyStep
-                    .transition(stepTransition)
+        VStack(spacing: 0) {
+            Group {
+                switch model.step {
+                case 0: welcome
+                case 1: permissions
+                default: shortcuts
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .transition(.opacity)
+            footer
         }
-        .animation(.spring(response: 0.5, dampingFraction: 0.86), value: step)
-        .frame(width: 520, height: 640)
-        .background(.ultraThickMaterial)
+        .animation(.easeInOut(duration: 0.25), value: model.step)
+        .background(Design.ground)
+        .foregroundStyle(Design.ink)
+        .tint(Design.ink)
         .task { await refreshPermissionState() }
         // Event-driven refresh: coming back from System Settings re-activates
         // the app. If the checkbox was flipped while Captura ran, macOS
@@ -77,265 +76,200 @@ struct OnboardingWindow: View {
         }
     }
 
-    // MARK: - Welcome
-
-    private var welcomeStep: some View {
-        VStack(spacing: 0) {
-            Spacer()
-
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .frame(width: 96, height: 96)
-                .shadow(color: .black.opacity(0.25), radius: 12, y: 6)
-                .entrance(0.05, scale: true)
-
-            Text("Captura")
-                .font(.system(size: 34, weight: .bold, design: .rounded))
-                .padding(.top, 14)
-                .entrance(0.18)
-
-            Text("Screenshots, but faster.")
-                .font(.title3)
-                .foregroundStyle(.secondary)
-                .padding(.top, 2)
-                .entrance(0.26)
-
-            VStack(alignment: .leading, spacing: 18) {
-                FeatureRow(
-                    icon: "rectangle.dashed",
-                    tint: .blue,
-                    title: "Capture anything",
-                    detail: "Areas, windows, full screens, and entire scrolling pages."
-                )
-                .entrance(0.4)
-                FeatureRow(
-                    icon: "pencil.and.outline",
-                    tint: .orange,
-                    title: "Annotate beautifully",
-                    detail: "Arrows, balloons, blur, highlights. The canvas grows with you."
-                )
-                .entrance(0.5)
-                FeatureRow(
-                    icon: "text.viewfinder",
-                    tint: .purple,
-                    title: "Copy text from pixels",
-                    detail: "On-device OCR turns any region of the screen into text."
-                )
-                .entrance(0.6)
+    private var footer: some View {
+        HStack {
+            if model.step > 0 {
+                Button("Back") { model.step -= 1 }.buttonStyle(.ink(.plain, height: 36))
             }
-            .padding(.top, 34)
-            .padding(.horizontal, 76)
-
             Spacer()
-
-            Button("Get Started") {
-                model.step = 1
+            switch model.step {
+            case 0:
+                Button("Get started") { model.step = 1 }
+                    .buttonStyle(.ink(.filled, height: 36))
+                    .keyboardShortcut(.defaultAction)
+            case 1:
+                Button("Continue") { model.step = 2 }
+                    .buttonStyle(.ink(.filled, height: 36))
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(permissionState != .granted)
+            default:
+                Button("Start using Captura") {
+                    UserDefaults.standard.set(true, forKey: "onboardingCompleted")
+                    UserDefaults.standard.removeObject(forKey: OnboardingModel.stepKey)
+                    onComplete()
+                }
+                .buttonStyle(.ink(.filled, height: 36))
+                .keyboardShortcut(.defaultAction)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .padding(.bottom, 36)
-            .entrance(0.75)
+        }
+        .padding(.horizontal, 36)
+        .padding(.bottom, 28)
+        .padding(.top, 12)
+    }
+
+    // MARK: - Steps
+
+    private var welcome: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack {
+                Lake(time: .evening)
+                FramedWindow()
+            }
+            .frame(height: 344)
+            .clipped()
+
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Captura").font(.system(size: 32, weight: .semibold))
+                Text("Pictures and videos of your screen, light enough to send anywhere.")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Design.quiet)
+                    .padding(.top, 5)
+                VStack(alignment: .leading, spacing: 13) {
+                    feature("rectangle.dashed", "An area, a window, the whole screen, a long page or a video.")
+                    feature("pencil.and.outline", "Point with arrows, and blur what should stay private.")
+                    feature("text.viewfinder", "Copy the text out of any picture.")
+                }
+                .padding(.top, 26)
+            }
+            .padding(.horizontal, 36)
+            .padding(.top, 28)
         }
     }
 
-    // MARK: - Permissions
+    private func feature(_ icon: String, _ text: String) -> some View {
+        HStack(spacing: 13) {
+            Image(systemName: icon).font(.system(size: 16, weight: .medium)).frame(width: 24)
+            Text(text).font(.system(size: 14))
+        }
+    }
 
-    private var permissionsStep: some View {
-        VStack(spacing: 0) {
-            Text("Permissions")
-                .font(.system(size: 26, weight: .bold, design: .rounded))
-                .padding(.top, 44)
-                .entrance(0.05)
+    private var permissions: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack {
+                Lake(time: .noon)
+                SystemSettingsSample(isOn: permissionState != .notGranted).offset(y: 10)
+            }
+            .frame(height: 232)
+            .clipped()
+            VStack(alignment: .leading, spacing: 0) {
+                Text("What Captura needs").font(.system(size: 24, weight: .semibold))
+                Text("Everything stays on this Mac. Nothing is captured until you ask for it.")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Design.quiet)
+                    .padding(.top, 5)
+                    .padding(.bottom, 18)
 
-            Text("Captura runs entirely on your Mac.\nThis is everything it needs, and why.")
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .padding(.top, 4)
-                .entrance(0.12)
-
-            VStack(spacing: 14) {
-                PermissionRow(
-                    icon: "rectangle.dashed.badge.record",
-                    tint: .red,
-                    title: "Screen Recording",
-                    badge: "Required",
-                    detail: "Lets Captura read the pixels on your displays. Nothing is captured until you press a shortcut, and nothing ever leaves this Mac."
+                permission(
+                    "rectangle.dashed.badge.record", "Screen Recording",
+                    "Turn on Captura in the list. It cannot see the screen without this."
                 ) {
                     switch permissionState {
-                    case .granted:
-                        Label("Granted", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                            .font(.callout.weight(.medium))
+                    case .granted: done
                     case .needsRelaunch:
-                        Button("Relaunch") {
-                            ScreenPermissions.relaunch()
-                        }
-                        .buttonStyle(.borderedProminent)
+                        Button("Reopen Captura") { ScreenPermissions.relaunch() }.buttonStyle(.ink)
                     case .notGranted:
-                        Button("Grant\u{2026}") {
+                        Button("Allow\u{2026}") {
                             ScreenPermissions.request()
                             ScreenPermissions.openSystemSettings()
                         }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.ink)
                     }
                 }
-                .entrance(0.24)
-
-                PermissionRow(
-                    icon: "accessibility",
-                    tint: .blue,
-                    title: "Accessibility",
-                    badge: "Optional",
-                    detail: "Lets Captura scroll the page for you during scrolling captures. Skip it if you'd rather scroll yourself."
+                rule
+                permission(
+                    "accessibility", "Accessibility (optional)",
+                    "Lets Captura scroll long pages for you. Without it, you scroll yourself."
                 ) {
                     if accessibilityTrusted {
-                        Label("Granted", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                            .font(.callout.weight(.medium))
+                        done
                     } else {
-                        Button("Grant\u{2026}") {
+                        Button("Allow\u{2026}") {
                             ScreenPermissions.requestAccessibility()
                             ScreenPermissions.openAccessibilitySettings()
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.quiet)
                     }
                 }
-                .entrance(0.34)
-
-                PermissionRow(
-                    icon: "power",
-                    tint: .green,
-                    title: "Launch at Login",
-                    badge: "Optional",
-                    detail: "Starts Captura quietly in the background so the hotkeys are always ready."
-                ) {
-                    Toggle("", isOn: $preferences.launchAtLogin)
-                        .toggleStyle(.switch)
-                        .labelsHidden()
+                rule
+                Toggle(isOn: $preferences.launchAtLogin) {
+                    permissionText("power", "Open when you log in", "Runs quietly, so the shortcuts always work.")
                 }
-                .entrance(0.44)
-            }
-            .padding(.top, 26)
-            .padding(.horizontal, 36)
-
-            Spacer()
-
-            HStack {
-                Button("Back") { model.step = 0 }
-                    .buttonStyle(.bordered)
-                Spacer()
-                Button("Continue") { model.step = 2 }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(permissionState != .granted)
+                .toggleStyle(InkSwitch())
+                .padding(.vertical, 15)
             }
             .padding(.horizontal, 36)
-            .padding(.bottom, 32)
-            .entrance(0.55)
+            .padding(.top, 28)
         }
     }
 
-    // MARK: - Ready
+    private var done: some View {
+        Label("Allowed", systemImage: "checkmark")
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(Design.quiet)
+    }
 
-    private var readyStep: some View {
-        // Recomputed on every body pass: editing a ShortcutRow below can
-        // create or clear a collision live.
-        let conflicts = SystemShortcuts.conflicts(with: preferences.allHotkeys)
-        return VStack(spacing: 20) {
-            Spacer()
+    private var rule: some View { Rectangle().fill(Design.line).frame(height: 1) }
 
-            Image(systemName: "checkmark.seal.fill")
-                .font(.system(size: 40, weight: .thin))
-                .foregroundStyle(.green)
-                .entrance(0.1, scale: true)
+    private func permission(
+        _ icon: String, _ title: String, _ detail: String, @ViewBuilder _ control: () -> some View
+    ) -> some View {
+        HStack(spacing: 16) {
+            permissionText(icon, title, detail)
+            Spacer(minLength: 0)
+            control()
+        }
+        .padding(.vertical, 15)
+    }
 
-            Text("You're All Set")
-                .font(.system(size: 26, weight: .bold, design: .rounded))
-                .entrance(0.22)
-
-            VStack(spacing: 0) {
-                ShortcutRow(icon: "rectangle.dashed", tint: .blue, title: "Area Capture",
-                            combo: $preferences.areaHotkey, others: others(excluding: \.areaHotkey))
-                ShortcutRow(icon: "macwindow", tint: .cyan, title: "Window Capture",
-                            combo: $preferences.windowHotkey, others: others(excluding: \.windowHotkey))
-                ShortcutRow(icon: "desktopcomputer", tint: .teal, title: "Fullscreen",
-                            combo: $preferences.fullscreenHotkey, others: others(excluding: \.fullscreenHotkey))
-                ShortcutRow(icon: "arrow.up.and.down.text.horizontal", tint: .orange, title: "Scrolling Capture",
-                            combo: $preferences.scrollCaptureHotkey, others: others(excluding: \.scrollCaptureHotkey))
-                ShortcutRow(icon: "text.viewfinder", tint: .purple, title: "Capture Text (OCR)",
-                            combo: $preferences.ocrCaptureHotkey, others: others(excluding: \.ocrCaptureHotkey))
-                ShortcutRow(icon: "eyedropper", tint: .green, title: "Color Picker",
-                            combo: $preferences.colorPickerHotkey, others: others(excluding: \.colorPickerHotkey))
+    private func permissionText(_ icon: String, _ title: String, _ detail: String) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon).font(.system(size: 18, weight: .medium)).frame(width: 26)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 14, weight: .medium))
+                Text(detail)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Design.quiet)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 12).fill(.quinary))
-            .padding(.horizontal, 52)
-            .entrance(0.34)
-
-            Text("Click any shortcut to change it.")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
-                .entrance(0.44)
-
-            // A Captura hotkey macOS also owns (the default fullscreen
-            // \u{21E7}\u{2318}3, say) fires both apps at once. Surface the
-            // collision right next to the shortcuts it involves and offer to
-            // turn off just the colliding built-in.
-            if !conflicts.isEmpty || !fixedConflicts.isEmpty {
-                let shown = conflicts.isEmpty ? fixedConflicts : conflicts
-                let combos = shown.map(\.combo.displayString).joined(separator: " and ")
-                PermissionRow(
-                    icon: "keyboard",
-                    tint: .orange,
-                    title: "Shortcut Conflict",
-                    badge: combos,
-                    detail: conflicts.isEmpty
-                        ? "The built-in macOS shortcut is off; only Captura answers now. Re-enable it anytime in System Settings > Keyboard."
-                        : conflicts.count == 1
-                            ? "\(combos) is also macOS's built-in screenshot shortcut, so pressing it would trigger both apps. Turn the built-in one off? You can re-enable it anytime in System Settings."
-                            : "\(combos) are also macOS's built-in screenshot shortcuts, so pressing them would trigger both apps. Turn the built-in ones off? You can re-enable them anytime in System Settings."
-                ) {
-                    if conflicts.isEmpty {
-                        Label("Fixed", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                            .font(.callout.weight(.medium))
-                    } else {
-                        Button("Turn Off") {
-                            fixedConflicts = conflicts
-                            SystemShortcuts.turnOff(conflicts)
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                }
-                .padding(.horizontal, 52)
-                .entrance(0.5)
-                .onAppear {
-                    // Seeing the row counts as the one-time offer: don't
-                    // re-raise it as an alert on later launches.
-                    UserDefaults.standard.set(true, forKey: SystemShortcuts.offeredKey)
-                }
-            }
-
-            Spacer()
-
-            Button("Start Using Captura") {
-                UserDefaults.standard.set(true, forKey: "onboardingCompleted")
-                UserDefaults.standard.removeObject(forKey: OnboardingModel.stepKey)
-                onComplete()
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .padding(.bottom, 32)
-            .entrance(0.56)
         }
     }
 
-    /// Every combo except the row's own, for duplicate rejection.
-    private func others(excluding keyPath: KeyPath<Preferences, HotkeyCombo?>) -> [HotkeyCombo] {
-        let all: [KeyPath<Preferences, HotkeyCombo?>] = [
-            \.areaHotkey, \.windowHotkey, \.fullscreenHotkey, \.scrollCaptureHotkey,
-            \.repeatLastHotkey, \.ocrCaptureHotkey, \.colorPickerHotkey,
-        ]
-        return all.filter { $0 != keyPath }.compactMap { preferences[keyPath: $0] }
+    private var shortcuts: some View {
+        let actions = Array(ShortcutAction.screenshots.prefix(3)) + [ShortcutAction.record]
+        let lit = actions.first { $0.id == litShortcut } ?? actions[0]
+        return VStack(alignment: .leading, spacing: 0) {
+            KeyboardStage(used: actions.compactMap { preferences[keyPath: $0.path] }, lit: preferences[keyPath: lit.path], height: 232, drop: 12)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Your shortcuts").font(.system(size: 24, weight: .semibold))
+                    Text("To take a screenshot of an area, a window or the whole screen.")
+                        .font(.system(size: 14))
+                        .foregroundStyle(Design.quiet)
+                        .padding(.top, 5)
+                        .padding(.bottom, 12)
+                    ShortcutConflictNote(preferences: preferences) {
+                        // Seeing the note counts as the one-time offer: don't
+                        // re-raise it as an alert on later launches.
+                        UserDefaults.standard.set(true, forKey: SystemShortcuts.offeredKey)
+                    }
+                    ForEach(actions) { action in
+                        if action.id != actions[0].id { rule }
+                        ShortcutRow(action: action, preferences: preferences)
+                            .onHover { inside in
+                                if inside { litShortcut = action.id } else if litShortcut == action.id { litShortcut = nil }
+                            }
+                    }
+                    Text("Click a shortcut to change it. The others are in Settings, and everything is in the menu bar at the top of the screen.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Design.quiet)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 14)
+                }
+                .padding(.horizontal, 36)
+                .padding(.top, 28)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
     }
 
     // MARK: - State
@@ -352,98 +286,58 @@ struct OnboardingWindow: View {
     }
 }
 
-// MARK: - Entrance choreography
+// MARK: - Pictures
 
-/// Fades and floats content in with a spring, optionally scaling up, on a
-/// staggered delay: the keynote feel without a single timeline to manage.
-private struct Entrance: ViewModifier {
-    let delay: Double
-    let scale: Bool
-    @State private var shown = false
+/// What to look for in System Settings: Captura in the list, with a switch.
+private struct SystemSettingsSample: View {
+    let isOn: Bool
 
-    func body(content: Content) -> some View {
-        content
-            .opacity(shown ? 1 : 0)
-            .offset(y: shown ? 0 : 16)
-            .scaleEffect(scale && !shown ? 0.7 : 1)
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Screen & System Audio Recording")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.8))
+            HStack(spacing: 11) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 36, height: 36)
+                Text("Captura").font(.system(size: 15, weight: .medium))
+                Spacer()
+                // The one switch that is not ours keeps the system's look.
+                Capsule(style: .circular)
+                    .fill(isOn ? Color(nsColor: .systemGreen) : .white.opacity(0.25))
+                    .frame(width: 42, height: 24)
+                    .overlay(alignment: isOn ? .trailing : .leading) { Circle().fill(.white).padding(2.5) }
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .frame(height: 56)
+            .background(RoundedRectangle.item.fill(.white.opacity(0.1)))
+        }
+        .padding(16)
+        .frame(width: 330)
+        .background(RoundedRectangle.panel.fill(Design.graphite.opacity(0.9)))
+        .animation(.snappy, value: isOn)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The viewfinder closes in on a window, once: what Captura does, without
+/// words.
+private struct FramedWindow: View {
+    @State private var framed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        SampleWindow(width: 300, shadow: true)
+            .padding(12)
+            .overlay {
+                AreaFrame(length: 30, weight: 4.5, hasEdge: false)
+                    .padding(-3)
+                    .padding(framed || reduceMotion ? 0 : -46)
+                    .opacity(framed || reduceMotion ? 1 : 0)
+            }
+            .offset(y: 8)
             .onAppear {
-                withAnimation(.spring(response: 0.6, dampingFraction: 0.8).delay(delay)) {
-                    shown = true
-                }
+                withAnimation(.spring(response: 0.7, dampingFraction: 0.72).delay(0.35)) { framed = true }
             }
-    }
-}
-
-private extension View {
-    func entrance(_ delay: Double, scale: Bool = false) -> some View {
-        modifier(Entrance(delay: delay, scale: scale))
-    }
-}
-
-// MARK: - Rows
-
-private struct FeatureRow: View {
-    let icon: String
-    let tint: Color
-    let title: String
-    let detail: String
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            Image(systemName: icon)
-                .font(.system(size: 19, weight: .medium))
-                .foregroundStyle(tint)
-                .frame(width: 30)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.headline)
-                Text(detail)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-}
-
-private struct PermissionRow<Trailing: View>: View {
-    let icon: String
-    let tint: Color
-    let title: String
-    let badge: String
-    let detail: String
-    @ViewBuilder let trailing: () -> Trailing
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 14) {
-            Image(systemName: icon)
-                .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(.white)
-                .frame(width: 40, height: 40)
-                .background(RoundedRectangle(cornerRadius: 9).fill(tint.gradient))
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(title)
-                        .font(.headline)
-                    Text(badge)
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(.quaternary))
-                        .foregroundStyle(.secondary)
-                }
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 8)
-
-            trailing()
-        }
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: 12).fill(.quinary))
     }
 }
