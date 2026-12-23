@@ -75,6 +75,9 @@ final class AppState: ObservableObject {
 
         let isPreview = TestRun.isActive
 
+        captureService.hidesDesktopFiles = { [weak self] in self?.preferences.hidesDesktopFiles ?? false }
+        captureService.onScreensChanged = { [weak self] in self?.chooseAgain(displaysChanged: $0) }
+
         AppPresence.staysOutOfDock = isPreview
 
         hotkeyService.onAreaCapture = { [weak self] in self?.photoHotkey(\.areaHotkey) }
@@ -362,16 +365,27 @@ final class AppState: ObservableObject {
     }
 
     /// A capture failed AFTER a region/window was chosen, a real error, not
-    /// a cancel. If Screen Recording access is missing, route to the
-    /// permission step (grant, or relaunch when a fresh grant hasn't applied
-    /// yet); otherwise it was a transient failure and the permission screen
-    /// would only mislead.
-    private func captureFailed() {
-        if ScreenPermissions.hasAccess {
-            HUD.show(icon: "exclamationmark.triangle", "Capture failed, please try again")
-        } else {
-            showOnboarding(startAtPermission: true)
+    /// a cancel. If the permission is the reason, route to the permission step
+    /// (grant, or relaunch when a fresh grant hasn't applied yet); otherwise
+    /// it was a transient failure and that page would only mislead.
+    private func captureFailed(_ error: Error?) {
+        Task {
+            if await ScreenPermissions.isReason(for: error) {
+                showOnboarding(startAtPermission: true)
+            } else {
+                HUD.show(icon: "exclamationmark.triangle", "Capture failed, please try again")
+            }
         }
+    }
+
+    /// The desktop or the displays changed while choosing. The same question
+    /// again, on what is there now.
+    private func chooseAgain(displaysChanged: Bool) {
+        guard captureService.isSelectionActive, let mode = CaptureModePicker.selectedMode else { return }
+        captureService.dismissSelectionUI(keepsStill: false)
+        // The bar may have to move to another display.
+        if displaysChanged { CaptureModePicker.hide() }
+        start(mode)
     }
 
     /// The newest picture, in the editor, with its marks still editable.
@@ -461,6 +475,8 @@ final class AppState: ObservableObject {
     /// Always the whole screen at once, also when a selection is up.
     private func fullscreenHotkey() {
         if captureService.isSelectionActive {
+            // The screen may stand still: the picture is the one people see.
+            guard CaptureModePicker.selectedMode != .photo else { return captureService.pickWholeScreen() }
             captureService.dismissSelectionUI()
             CaptureModePicker.hide()
         }
@@ -492,76 +508,53 @@ final class AppState: ObservableObject {
         })
     }
 
-    /// Shared tail of every area-style selection (crosshair mode, or a drag
-    /// inside the window/screen pickers): remember it for "repeat last",
-    /// honor the timer, capture, and hand off. A nil image here is a real
-    /// failure, the selection already happened.
-    private func captureSelectedRegion(_ region: SelectedRegion) {
-        captureService.lastRegion = region
+    /// The shared end of every photo: remember the area for "repeat last",
+    /// wait for the timer, capture, and hand off. No picture is a real failure
+    /// here, the selection already happened.
+    private func take(_ choice: CaptureChoice) {
+        if case .region(let region) = choice.target { captureService.lastRegion = region }
         withDelay { [weak self] in
-            guard let self else { return }
-            Task {
-                if let image = await self.captureService.captureRegion(region, roundedCorners: self.preferences.roundedAreaCorners) {
-                    self.handleCapture(Capture(image: image))
-                } else {
-                    self.captureFailed()
-                }
-            }
+            Task { await self?.takeNow(choice) }
         }
     }
 
-    /// Select first, then run any timer, then capture. A nil target is a
+    private func takeNow(_ choice: CaptureChoice) async {
+        if let capture = await captureService.capture(
+            choice, roundedCorners: preferences.roundedAreaCorners, shadow: preferences.includeWindowShadow
+        ) {
+            handleCapture(capture)
+        } else {
+            captureFailed(captureService.lastError)
+        }
+    }
+
+    /// Select first, then run any timer, then capture. A nil choice is a
     /// cancel.
     func startPhoto() {
         let keys = preferences[keyPath: photoShortcut] ?? preferences.areaHotkey ?? preferences.windowHotkey
         guard !captureUIBusy else { return }
         requireScreenAccess { [weak self] in
             guard let self else { return }
-            captureService.selectTarget(afterFlash: true, repeatKeys: keys?.displayString) { [weak self] target in
+            // Who sets a delay wants a later moment, not this one.
+            captureService.selectPicture(freezes: captureDelay == 0, repeatKeys: keys?.displayString) { [weak self] choice in
                 CaptureModePicker.hide()
-                guard let self, let target else { return }
-                switch target {
-                case .region(let region): captureSelectedRegion(region)
-                case .window(let id): captureSelectedWindow(id)
-                case .screen(let id): captureSelectedScreen(id)
-                }
+                guard let self, let choice else { return }
+                take(choice)
             }
             showModePicker(current: .photo)
         }
     }
 
-    private func captureSelectedWindow(_ id: CGWindowID) {
-        withDelay { [weak self] in
-            guard let self else { return }
-            Task {
-                if let image = await self.captureService.captureWindowImage(windowID: id, shadow: self.preferences.includeWindowShadow) {
-                    self.handleCapture(Capture(image: image))
-                } else {
-                    self.captureFailed()
-                }
-            }
-        }
-    }
-
-    /// Nil: the screen under the pointer.
-    private func captureSelectedScreen(_ id: CGDirectDisplayID?) {
-        withDelay { [weak self] in
-            guard let self else { return }
-            let screen = NSScreen.screens.first { $0.displayID == id }
-            captureService.captureFullscreen(screen: screen) { [weak self] image in
-                guard let self else { return }
-                if let image {
-                    handleCapture(Capture(image: image))
-                } else {
-                    captureFailed()
-                }
-            }
-        }
-    }
-
     func startFullscreenCapture() {
         guard !captureUIBusy else { return }
-        requireScreenAccess { [weak self] in self?.captureSelectedScreen(nil) }
+        requireScreenAccess { [weak self] in
+            self?.withDelay {
+                // The screen under the pointer, now.
+                let mouse = NSEvent.mouseLocation
+                guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main else { return }
+                Task { await self?.takeNow(CaptureChoice(target: .screen(screen.displayID))) }
+            }
+        }
     }
 
     /// Instantly re-captures the last selected area, no selection UI.
@@ -569,20 +562,19 @@ final class AppState: ObservableObject {
         guard !captureUIBusy else { return }
         requireScreenAccess { [weak self] in
             guard let self else { return }
-            guard captureService.lastRegion != nil else {
+            guard let last = captureService.lastRegion else {
                 HUD.show(icon: "rectangle.dashed", "No previous area capture")
                 return
             }
-            withDelay { [weak self] in
-                guard let self else { return }
-                captureService.repeatLastCapture(roundedCorners: preferences.roundedAreaCorners) { [weak self] image in
-                    guard let self else { return }
-                    if let image {
-                        handleCapture(Capture(image: image))
-                    } else {
-                        captureFailed()
-                    }
-                }
+            switch SelectedRegion.today(last, on: NSScreen.screens.map { ($0.displayID, $0.frame, $0.backingScaleFactor) }) {
+            case .region(let region):
+                take(CaptureChoice(target: .region(region), source: ScreenWindow.app(over: region)))
+            case .noDisplay:
+                startPhoto()
+                HUD.show(icon: "display", "That display is not connected", duration: 3)
+            case .tooLarge:
+                startPhoto()
+                HUD.show(icon: "rectangle.dashed", "That area no longer fits", duration: 3)
             }
         }
     }
@@ -592,12 +584,12 @@ final class AppState: ObservableObject {
         guard !captureUIBusy else { return }
         requireScreenAccess { [weak self] in
             guard let self else { return }
-            captureService.selectRegion(cursor: .textCapture) { [weak self] region in
+            captureService.selectPicture(areaOnly: true, freezes: captureDelay == 0, cursor: .textCapture) { [weak self] choice in
                 CaptureModePicker.hide()
-                guard let self, let region else { return }
+                guard let self, let choice else { return }
                 Task {
-                    guard let image = await self.captureService.captureRegion(region, roundedCorners: false) else {
-                        self.captureFailed()
+                    guard let image = await self.captureService.capture(choice)?.image else {
+                        self.captureFailed(self.captureService.lastError)
                         return
                     }
                     let text = await self.ocrService.recognizeAllText(in: image)
@@ -680,7 +672,7 @@ final class AppState: ObservableObject {
     func startColorPicker() {
         guard !captureUIBusy else { return }
         requireScreenAccess { [weak self] in
-            ColorPickerOverlay.start(onFailure: { self?.captureFailed() })
+            ColorPickerOverlay.start(hidesDesktopFiles: self?.preferences.hidesDesktopFiles ?? false) { self?.captureFailed($0) }
         }
     }
 

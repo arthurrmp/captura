@@ -153,7 +153,8 @@ final class CaptureModePicker {
                 if let next { model.choose(next) }
                 return nil
             }
-            if let digit = event.charactersIgnoringModifiers.flatMap(Int.init),
+            // A French keyboard has other signs on the number keys.
+            if let digit = Int(KeyNames.latin(event)),
                (1...modes.count).contains(digit) {
                 model.choose(modes[digit - 1])
                 return nil
@@ -255,7 +256,7 @@ private struct ModePickerView: View {
         }
         .padding(Bar.padding)
         .floatingBar()
-        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: model.selected)
+        .animation(Design.reducesMotion ? nil : .spring(response: 0.28, dampingFraction: 0.85), value: model.selected)
         .fixedSize()
         .onHover { CaptureModePicker.setBarHovered($0) }
     }
@@ -298,8 +299,8 @@ private struct SegmentButton: View {
             .accessibilityLabel(mode.title)
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction { action() }
-            .scaleEffect(pressed && !draggingOut ? 0.92 : 1)
-            .animation(.spring(response: 0.2, dampingFraction: 0.7), value: pressed)
+            .scaleEffect(pressed && !draggingOut && !Design.reducesMotion ? 0.92 : 1)
+            .animation(Design.reducesMotion ? nil : .spring(response: 0.2, dampingFraction: 0.7), value: pressed)
         // Not a Button: control tracking would swallow the drag events this
         // gesture needs. Release without real movement = click (switch mode);
         // any real movement = draw an area selection immediately, anchored at

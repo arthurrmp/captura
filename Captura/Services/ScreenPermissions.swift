@@ -20,14 +20,44 @@ enum ScreenPermissions {
     /// True when ScreenCaptureKit actually works. A fresh grant only applies
     /// after the app relaunches, so this can be false while `hasAccess` is
     /// true, that's the "relaunch needed" state.
+    @MainActor
     static func verifyWorks() async -> Bool {
         guard hasAccess else { return false }
-        do {
-            _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            return true
-        } catch {
-            return false
+        return await works(within: 3) { _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) }
+    }
+
+    /// Without the right permission macOS sometimes never answers. No answer
+    /// in time is a no.
+    @MainActor
+    static func works(within seconds: Double, _ check: @escaping () async throws -> Void) async -> Bool {
+        await withCheckedContinuation { continuation in
+            var isAnswered = false
+            func answer(_ works: Bool) {
+                guard !isAnswered else { return }
+                isAnswered = true
+                continuation.resume(returning: works)
+            }
+            Task { @MainActor in
+                do { try await check(); answer(true) } catch { answer(false) }
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(seconds))
+                answer(false)
+            }
         }
+    }
+
+    /// Is the permission why a picture failed? macOS says so in its error, or
+    /// the real check does. No error at all means that the window or the
+    /// display was gone.
+    @MainActor
+    static func isReason(
+        for error: Error?, hasAccess: Bool = hasAccess, works: () async -> Bool = verifyWorks
+    ) async -> Bool {
+        guard hasAccess else { return true }
+        guard let error else { return false }
+        if (error as? SCStreamError)?.code == .userDeclined { return true }
+        return !(await works())
     }
 
     /// Accessibility lets Captura post scroll events for auto-scrolling

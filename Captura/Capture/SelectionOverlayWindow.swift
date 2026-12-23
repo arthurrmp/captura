@@ -15,70 +15,64 @@ final class KeyableOverlayWindow: NSPanel {
     }
 }
 
+@MainActor
 final class SelectionOverlayWindow {
-    private var windows: [NSWindow] = []
-    private var overlayViews: [SelectionOverlayView] = []
-    private let completion: (CaptureTarget?) -> Void
+    /// What covers one screen: the still, when there is one, and the overlay.
+    private struct Pane {
+        let displayID: CGDirectDisplayID
+        let window: NSWindow
+        let view: SelectionOverlayView
+        var still: StillWindow?
+    }
+
+    private var panes: [Pane] = []
+    private let completion: (CaptureChoice?) -> Void
     private let cursor: NSCursor
     /// False when only an area makes sense: a scrolling page, or text.
     private let areaOnly: Bool
     private let repeatKeys: String?
+    private var frozen: FrozenScreens?
+    private let hidesDesktopFiles: Bool
+
+    /// The desktop or the displays (true) are not the ones this was opened on.
+    var onScreensChanged: ((Bool) -> Void)?
+    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
 
     init(
         cursor: NSCursor = .capture,
         areaOnly: Bool,
         repeatKeys: String? = nil,
-        completion: @escaping (CaptureTarget?) -> Void
+        frozen: FrozenScreens? = nil,
+        hidesDesktopFiles: Bool = false,
+        completion: @escaping (CaptureChoice?) -> Void
     ) {
         self.cursor = cursor
         self.areaOnly = areaOnly
         self.repeatKeys = repeatKeys
+        self.frozen = frozen
+        self.hidesDesktopFiles = hidesDesktopFiles
         self.completion = completion
     }
 
-    /// Normal windows of other apps, front to back, in global coordinates
-    /// with a top-left origin.
-    private static func visibleWindows() -> [(id: CGWindowID, frame: CGRect)] {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        let own = ProcessInfo.processInfo.processIdentifier
-        return list.compactMap { info in
-            guard let id = info[kCGWindowNumber as String] as? CGWindowID,
-                  info[kCGWindowLayer as String] as? Int == 0,
-                  info[kCGWindowAlpha as String] as? Double ?? 1 > 0,
-                  info[kCGWindowOwnerPID as String] as? pid_t != own,
-                  let bounds = info[kCGWindowBounds as String],
-                  let frame = CGRect(dictionaryRepresentation: bounds as! CFDictionary),
-                  frame.width > 50, frame.height > 50 else { return nil }
-            return (id, frame)
-        }
-    }
-
-    func beginSelection() {
-        let candidates = areaOnly ? [] : Self.visibleWindows()
+    /// `previous` is the overlay of the mode before this one. Its windows stay
+    /// and only get new content, so the screen does not flash.
+    func beginSelection(replacing previous: SelectionOverlayWindow? = nil) {
+        // Read now, also for the name of the picture: after a delay another
+        // app can be in front.
+        let candidates = areaOnly ? [] : ScreenWindow.visible()
         let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
         for screen in NSScreen.screens {
-            let window = KeyableOverlayWindow(
-                contentRect: screen.frame,
-                styleMask: .borderless,
-                backing: .buffered,
-                defer: false,
-                screen: screen
-            )
-            window.level = .screenSaver
-            window.isOpaque = false
-            window.backgroundColor = .clear
-            window.ignoresMouseEvents = false
-            window.acceptsMouseMovedEvents = true
-            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            let id = screen.displayID
+            let old = previous?.takePane(id, screen.frame)
+            let window = old?.window ?? Self.makeWindow(screen)
 
-            let overlayView = SelectionOverlayView(frame: screen.frame)
+            let overlayView = SelectionOverlayView(frame: NSRect(origin: .zero, size: screen.frame.size))
             overlayView.cursor = cursor
             overlayView.onSelection = { [weak self] rect in
-                self?.completion(.region(SelectedRegion(localRect: rect, on: screen)))
+                let region = SelectedRegion(localRect: rect, on: screen)
+                self?.choose(.region(region), on: id, source: ScreenWindow.app(over: region, in: candidates))
             }
-            overlayView.onCancel = { [weak self] in
-                self?.completion(nil)
-            }
+            overlayView.onCancel = { [weak self] in self?.end(nil) }
 
             if !areaOnly {
                 overlayView.clickableWindows = candidates.map { window in
@@ -88,24 +82,136 @@ final class SelectionOverlayWindow {
                         width: window.frame.width, height: window.frame.height
                     ))
                 }
-                overlayView.onWindow = { [weak self] in self?.completion(.window($0)) }
-                overlayView.onWholeScreen = { [weak self] in self?.completion(.screen(screen.displayID)) }
+                overlayView.onWindow = { [weak self] picked, flipsShadow in
+                    // Always live and by itself: in the still, other windows
+                    // can cover it.
+                    self?.end(CaptureChoice(target: .window(picked), source: candidates.first { $0.id == picked }?.app, flipsShadow: flipsShadow))
+                }
+                overlayView.onWholeScreen = { [weak self] in self?.choose(.screen(id), on: id) }
             }
+            overlayView.keyView = { [weak self] in self?.viewForKeys }
+            overlayView.magnify = { [weak self] point, count, done in self?.magnify(point, on: screen, count: count, done) }
             overlayView.showMessage(repeatKeys: repeatKeys)
 
             window.contentView = overlayView
             window.makeKeyAndOrderFront(nil)
-            windows.append(window)
-            overlayViews.append(overlayView)
+            var pane = Pane(displayID: id, window: window, view: overlayView, still: old?.still)
+            if frozen == nil {
+                pane.still?.remove()
+                pane.still = nil
+            }
+            panes.append(pane)
         }
-
+        previous?.close()
         cursor.push()
+
+        for (id, still) in frozen?.stills ?? [:] { freeze(id, still) }
+        frozen?.onStill = { [weak self] in self?.freeze($0, $1) }
+        observeScreens()
     }
 
-    func pickWholeScreen() {
+    private static func makeWindow(_ screen: NSScreen) -> NSWindow {
+        let window = KeyableOverlayWindow(
+            contentRect: screen.frame,
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false,
+            screen: screen
+        )
+        window.level = .screenSaver
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.ignoresMouseEvents = false
+        window.acceptsMouseMovedEvents = true
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        return window
+    }
+
+    // MARK: - The frozen screen
+
+    private func freeze(_ id: CGDirectDisplayID, _ still: CGImage) {
+        guard let index = panes.firstIndex(where: { $0.displayID == id }), panes[index].still == nil,
+              let screen = NSScreen.screens.first(where: { $0.displayID == id }) else { return }
+        let window = StillWindow(screen: screen)
+        window.show(still)
+        panes[index].still = window
+    }
+
+    /// Back to the live screen.
+    func unfreeze() {
+        frozen?.release()
+        frozen = nil
+        for index in panes.indices {
+            panes[index].still?.remove()
+            panes[index].still = nil
+        }
+    }
+
+    /// For the next mode, when it needs a still too: the same moment.
+    func handOverStills() -> FrozenScreens? {
+        defer { frozen = nil }
+        return frozen
+    }
+
+    private func takePane(_ id: CGDirectDisplayID, _ frame: NSRect) -> Pane? {
+        panes.firstIndex { $0.displayID == id && $0.window.frame == frame }.map { panes.remove(at: $0) }
+    }
+
+    private func choose(_ target: CaptureTarget, on id: CGDirectDisplayID, source: String? = nil) {
+        end(CaptureChoice(target: target, still: frozen?.stills[id], source: source))
+    }
+
+    private func end(_ choice: CaptureChoice?) { completion(choice) }
+
+    // MARK: - A changed screen
+
+    private func observeScreens() {
+        let screens = Self.screens()
+        let workspace = NSWorkspace.shared.notificationCenter
+        observers.append((workspace, workspace.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.onScreensChanged?(false) }
+        }))
+        observers.append((.default, NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            // Also comes when only the Dock moves.
+            MainActor.assumeIsolated { if Self.screens() != screens { self?.onScreensChanged?(true) } }
+        }))
+    }
+
+    private static func screens() -> [String] {
+        NSScreen.screens.map { "\($0.displayID) \($0.frame) \($0.backingScaleFactor)" }
+    }
+
+    // MARK: - Mouse and keys
+
+    private var viewUnderPointer: SelectionOverlayView? {
         let mouse = NSEvent.mouseLocation
-        let view = overlayViews.first { $0.window.map { NSMouseInRect(mouse, $0.frame, false) } ?? false }
-        (view ?? overlayViews.first)?.pickWholeScreen()
+        return panes.first { NSMouseInRect(mouse, $0.window.frame, false) }?.view
+    }
+
+    /// Only one screen has the keyboard, and it is not always the one with
+    /// the pointer.
+    private var viewForKeys: SelectionOverlayView? { panes.first { $0.view.isDragging }?.view ?? viewUnderPointer }
+
+    func pickWholeScreen() { (viewUnderPointer ?? panes.first?.view)?.pickWholeScreen() }
+
+    /// `count` pixels on each side around `point`, for the magnifier: from the
+    /// still, or from the live screen while there is none.
+    private func magnify(_ point: NSPoint, on screen: NSScreen, count: Int, _ done: @escaping (CGImage?) -> Void) {
+        let scale = screen.backingScaleFactor, side = CGFloat(count) / scale
+        let area = CGRect(x: point.x - side / 2, y: screen.frame.height - point.y - side / 2, width: side, height: side)
+        if let still = frozen?.stills[screen.displayID] {
+            return done(FrozenScreens.pixels(of: still, area.applying(.init(scaleX: scale, y: scale))))
+        }
+        let hides = hidesDesktopFiles
+        Task {
+            done(try? await CaptureService.live(
+                screen.displayID, area: area, pixels: CGSize(width: count, height: count), hidesDesktopFiles: hides
+            ))
+        }
     }
 
     /// The overlay view hosting a bar-initiated drag; the drag stays bound to
@@ -116,10 +222,7 @@ final class SelectionOverlayWindow {
     /// `CaptureService.driveSelectionDrag`).
     func driveDrag(_ phase: SelectionDragPhase, at globalPoint: NSPoint, modifiers: NSEvent.ModifierFlags) {
         if phase == .began {
-            externalDragView = overlayViews.first { view in
-                guard let frame = view.window?.frame else { return false }
-                return NSMouseInRect(globalPoint, frame, false)
-            }
+            externalDragView = panes.first { NSMouseInRect(globalPoint, $0.window.frame, false) }?.view
         }
         guard let view = externalDragView, let window = view.window else { return }
         let local = NSPoint(
@@ -136,17 +239,27 @@ final class SelectionOverlayWindow {
     /// capture flash can play (the capture itself excludes Captura's windows).
     func close(afterFlash: Bool = false) {
         NSCursor.pop()
-        let closing = windows
-        windows.removeAll()
-        overlayViews.removeAll()
+        for (center, observer) in observers { center.removeObserver(observer) }
+        observers.removeAll()
+        frozen?.release()
+        frozen = nil
+        let closing = panes
+        panes.removeAll()
 
-        for window in closing {
-            window.ignoresMouseEvents = true
+        for pane in closing {
+            pane.window.ignoresMouseEvents = true
+            guard afterFlash, let still = pane.still else { continue }
+            // Back to the live screen together with the light.
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = SelectionOverlayView.flashDuration
+                still.animator().alphaValue = 0
+            }
         }
-        let delay: TimeInterval = afterFlash ? 0.38 : 0
+        let delay: TimeInterval = afterFlash ? SelectionOverlayView.flashDuration + 0.06 : 0
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            for window in closing {
-                window.orderOut(nil)
+            for pane in closing {
+                pane.window.orderOut(nil)
+                pane.still?.remove()
             }
         }
     }

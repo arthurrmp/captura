@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import QuartzCore
 import SwiftUI
 
@@ -16,8 +17,15 @@ final class SelectionOverlayView: NSView {
     }
     /// Front to back.
     var clickableWindows: [ClickableWindow] = []
-    var onWindow: ((CGWindowID) -> Void)?
+    /// The second value: Option was held.
+    var onWindow: ((CGWindowID, Bool) -> Void)?
     var onWholeScreen: (() -> Void)?
+
+    /// Where keys go: the view with the pointer, on any screen.
+    var keyView: (() -> SelectionOverlayView?)?
+    /// Asks for the pixels around a point: how many on each side, and where
+    /// they go when they are there.
+    var magnify: ((NSPoint, Int, @escaping (CGImage?) -> Void) -> Void)?
 
     private var message: NSView?
     private var pointsAtWholeScreen = false { didSet { needsDisplay = true } }
@@ -40,6 +48,31 @@ final class SelectionOverlayView: NSView {
     private var mouseLocation: NSPoint?
     private var optionAnchor: NSPoint?
 
+    var isDragging: Bool { startPoint != nil }
+
+    /// Space is held: the area moves with the pointer and keeps its size.
+    private struct Grip {
+        let rect: NSRect
+        let pointer: NSPoint
+        /// The corner that follows the pointer, and the one across.
+        let end: NSPoint
+        let start: NSPoint
+    }
+    private var grip: Grip?
+    /// From the pointer to the corner it moves. Not zero after the area was
+    /// pushed against the edge of the screen.
+    private var reach = CGSize.zero
+
+    /// Where the arrow keys put the pointer. It stays there until the mouse
+    /// really moves: pressing the button must not shake it off.
+    private var aim: NSPoint?
+    private var loupe: LoupeView?
+    private var isMagnifying = false
+    /// Pixels on each side of the magnifier. Even: the pointer is between two.
+    private static let magnified = 14
+
+    private var rules: AreaRules { AreaRules(bounds: bounds, scale: window?.backingScaleFactor ?? 2) }
+
     private var displayLink: CADisplayLink?
     private var animationStartRect: NSRect?
     private var animationStartTime: CFTimeInterval?
@@ -50,7 +83,10 @@ final class SelectionOverlayView: NSView {
     private var flashRect: NSRect?
     private var flashStart: CFTimeInterval?
     private var flashTimer: Timer?
-    private let flashDuration: CFTimeInterval = 0.32
+    static var flashDuration: CFTimeInterval { Design.reducesMotion ? 0.15 : 0.32 }
+    /// For the tests.
+    var reducesMotion = Design.reducesMotion
+    private lazy var flashDuration: CFTimeInterval = Self.flashDuration
     private var selectionLocked = false
 
     override var acceptsFirstResponder: Bool { true }
@@ -99,7 +135,8 @@ final class SelectionOverlayView: NSView {
                 OverlayLabel.frame(around: bounds.insetBy(dx: 14, dy: 14), radius: 20)
             } else if !isOverMessage {
                 if let window = hoveredWindow { drawWindowHighlight(window) }
-                drawCrosshair()
+                // The magnifier takes the place of the lines.
+                if aim == nil { drawCrosshair() }
             }
             return
         }
@@ -107,7 +144,7 @@ final class SelectionOverlayView: NSView {
         NSColor.clear.setFill()
         rect.fill(using: .copy)
 
-        drawGuides(for: rect)
+        if aim == nil { drawGuides(for: rect) }
         if rect.width > 12, rect.height > 12 {
             OverlayLabel.frame(around: rect)
         } else {
@@ -130,6 +167,9 @@ final class SelectionOverlayView: NSView {
         bounds.fill()
         NSColor.clear.setFill()
         rect.fill(using: .copy)
+
+        // Somebody who asked for less motion gets only the fade.
+        guard !reducesMotion else { return }
 
         // Brief bright pop inside the capture, gone within the first 40%.
         let pop = max(0, 1 - t / 0.4)
@@ -164,6 +204,13 @@ final class SelectionOverlayView: NSView {
 
     /// Says what the mouse does here, with a button for the whole screen.
     func showMessage(repeatKeys: String? = nil) {
+        // Everything here is painted: this is what VoiceOver reads.
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(onWholeScreen == nil ? "Choose an area" : "Choose what to capture")
+        setAccessibilityHelp(onWholeScreen == nil
+            ? "Drag over an area of the screen. Press Escape to cancel."
+            : "Drag over an area, or click a window. Press the shortcut again to take the whole screen. Press Escape to cancel.")
         let wholeScreen: (() -> Void)? = onWholeScreen == nil ? nil : { [weak self] in self?.pickWholeScreen() }
         let view = MessageHost(rootView: OverlayMessage(
             onWholeScreen: wholeScreen, repeatKeys: repeatKeys,
@@ -242,14 +289,15 @@ final class SelectionOverlayView: NSView {
 
     private func drawDimensions(for rect: NSRect) {
         OverlayLabel.draw(
-            [.text("\(Int(rect.width)) \u{00D7} \(Int(rect.height))")],
+            // Where a short animation is going, not where it is.
+            [.text(AreaRules.label((animationTargetRect ?? rect).size))],
             center: NSPoint(x: rect.midX, y: rect.minY - 28), within: bounds
         )
     }
 
     override func mouseMoved(with event: NSEvent) {
         guard !selectionLocked else { return }
-        mouseLocation = convert(event.locationInWindow, from: nil)
+        mouseLocation = settled(convert(event.locationInWindow, from: nil))
         // The overlay panel is non-activating, so Captura stays inactive and
         // cursor rects aren't honored; re-assert the reticle on every move.
         (isOverMessage ? NSCursor.arrow : cursor).set()
@@ -278,6 +326,7 @@ final class SelectionOverlayView: NSView {
     }
 
     private func beginDrag(at point: NSPoint, modifiers: NSEvent.ModifierFlags) {
+        let point = settled(point)
         startPoint = point
         lastDragPoint = point
         mouseLocation = point
@@ -288,24 +337,137 @@ final class SelectionOverlayView: NSView {
         updateOptionAnchor(modifiers: modifiers)
     }
 
-    private func continueDrag(to current: NSPoint, modifiers: NSEvent.ModifierFlags) {
-        guard let start = startPoint else { return }
+    private func continueDrag(to point: NSPoint, modifiers: NSEvent.ModifierFlags) {
+        guard startPoint != nil else { return }
+        let pointer = settled(point)
         message?.isHidden = true
+        mouseLocation = pointer
+        needsDisplay = true
+        if let grip {
+            let way = rules.move(grip.rect, by: CGSize(width: pointer.x - grip.pointer.x, height: pointer.y - grip.pointer.y))
+            stopAnimation()
+            animationTargetRect = grip.rect.offsetBy(dx: way.width, dy: way.height)
+            currentRect = animationTargetRect
+            let end = NSPoint(x: grip.end.x + way.width, y: grip.end.y + way.height)
+            startPoint = NSPoint(x: grip.start.x + way.width, y: grip.start.y + way.height)
+            if optionAnchor != nil { optionAnchor = currentRect.map { NSPoint(x: $0.midX, y: $0.midY) } }
+            lastDragPoint = end
+            reach = CGSize(width: end.x - pointer.x, height: end.y - pointer.y)
+            return
+        }
+        let current = NSPoint(x: pointer.x + reach.width, y: pointer.y + reach.height)
         lastDragPoint = current
         updateOptionAnchor(modifiers: modifiers)
+        guard let start = startPoint else { return }
         let target = selectionRect(from: start, to: current, modifiers: modifiers)
         animationTargetRect = target
         if animationStartTime == nil {
             currentRect = target
         }
-        mouseLocation = current
+    }
+
+    /// Space goes down or up during a drag, like in the Mac's own screenshot.
+    private func holdArea(_ isHeld: Bool, modifiers: NSEvent.ModifierFlags) {
+        guard isHeld else {
+            guard grip != nil else { return }
+            grip = nil
+            updateOptionAnchor(modifiers: modifiers)
+            return
+        }
+        // The key repeats while it is held.
+        guard grip == nil, let start = startPoint, let current = lastDragPoint, let pointer = mouseLocation,
+              let rect = animationTargetRect ?? currentRect else { return }
+        let from = optionAnchor ?? start
+        let isLeft = current.x < from.x, isLow = current.y < from.y
+        grip = Grip(
+            rect: rect, pointer: pointer,
+            end: NSPoint(x: isLeft ? rect.minX : rect.maxX, y: isLow ? rect.minY : rect.maxY),
+            start: NSPoint(x: isLeft ? rect.maxX : rect.minX, y: isLow ? rect.maxY : rect.minY)
+        )
+    }
+
+    // MARK: - One pixel at a time
+
+    /// The pointer, or where the arrow keys put it while the hand only shakes.
+    private func settled(_ point: NSPoint) -> NSPoint {
+        guard let aim else { return point }
+        if hypot(point.x - aim.x, point.y - aim.y) < 4 { return aim }
+        stopAiming()
+        return point
+    }
+
+    private func stopAiming() {
+        aim = nil
+        loupe?.removeFromSuperview()
+        loupe = nil
+    }
+
+    private func nudge(_ dx: CGFloat, _ dy: CGFloat, modifiers: NSEvent.ModifierFlags) {
+        guard let from = mouseLocation else { return }
+        let step = rules.pixel * (modifiers.contains(.shift) ? 10 : 1), corner = rules.snapped(from)
+        let point = rules.snapped(NSPoint(x: corner.x + dx * step, y: corner.y + dy * step))
+        aim = point
+        mouseLocation = point
+        movePointer(to: point)
+        if isDragging { continueDrag(to: point, modifiers: modifiers) }
+        showLoupe()
         needsDisplay = true
     }
 
+    /// The real pointer comes along. This sends no event, so nothing waits
+    /// for one, and the mouse works on at once.
+    private func movePointer(to point: NSPoint) {
+        // Never in a test: somebody is using that mouse.
+        guard let window, !TestRun.isActive, let top = NSScreen.screens.first?.frame.maxY else { return }
+        // One pixel inside: past the edge begins the next screen.
+        let inside = NSPoint(x: min(point.x, bounds.maxX - rules.pixel), y: max(point.y, bounds.minY + rules.pixel))
+        let global = window.convertPoint(toScreen: convert(inside, to: nil))
+        CGWarpMouseCursorPosition(CGPoint(x: global.x, y: top - global.y))
+        CGAssociateMouseAndMouseCursorPosition(1)
+    }
+
+    /// Beside the pointer, on the outside of the area, and never over the
+    /// size under it.
+    private func showLoupe() {
+        guard let aim, magnify != nil else { return }
+        let side = LoupeView.side, gap: CGFloat = 24
+        let isLeft = startPoint.map { aim.x < $0.x } ?? false
+        var x = isLeft ? aim.x - gap - side : aim.x + gap
+        if x < bounds.minX + 8 { x = aim.x + gap }
+        if x + side > bounds.maxX - 8 { x = aim.x - gap - side }
+        let y = min(max(aim.y - 8, bounds.minY + 8), bounds.maxY - side - 8)
+        let view = loupe ?? LoupeView(frame: NSRect(x: 0, y: 0, width: side, height: side))
+        view.isForAreas = true
+        view.setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
+        loupe = view
+        fillLoupe()
+    }
+
+    /// One picture at a time, and always the newest place in the end: a held
+    /// key is faster than the screen can be read.
+    private func fillLoupe() {
+        guard !isMagnifying, let aim else { return }
+        isMagnifying = true
+        magnify?(aim, Self.magnified) { [weak self] pixels in
+            guard let self else { return }
+            isMagnifying = false
+            guard let pixels, let loupe, let now = self.aim else { return }
+            loupe.capturedImage = NSImage(cgImage: pixels, size: NSSize(width: pixels.width, height: pixels.height))
+            loupe.needsDisplay = true
+            if loupe.superview == nil { addSubview(loupe) }
+            if now != aim { fillLoupe() }
+        }
+    }
+
     override func flagsChanged(with event: NSEvent) {
-        guard let current = lastDragPoint else { return }
+        if let view = keyView?(), view !== self { return view.changeFlags(event.modifierFlags) }
+        changeFlags(event.modifierFlags)
+    }
+
+    private func changeFlags(_ modifiers: NSEvent.ModifierFlags) {
+        guard grip == nil, let current = lastDragPoint else { return }
         let wasOptionHeld = optionAnchor != nil
-        updateOptionAnchor(modifiers: event.modifierFlags)
+        updateOptionAnchor(modifiers: modifiers)
         let isOptionHeld = optionAnchor != nil
 
         if wasOptionHeld && !isOptionHeld {
@@ -316,7 +478,7 @@ final class SelectionOverlayView: NSView {
         }
 
         guard let start = startPoint else { return }
-        let target = selectionRect(from: start, to: current, modifiers: event.modifierFlags)
+        let target = selectionRect(from: start, to: current, modifiers: modifiers)
         beginAnimation(to: target)
     }
 
@@ -374,8 +536,10 @@ final class SelectionOverlayView: NSView {
             return
         }
 
-        if let anchor = optionAnchor, let current = lastDragPoint {
-            startPoint = NSPoint(x: 2 * anchor.x - current.x, y: 2 * anchor.y - current.y)
+        // From the corner across: at an edge the area is smaller than the
+        // pointer is far away.
+        if let anchor = optionAnchor, let current = lastDragPoint, let rect = animationTargetRect ?? currentRect {
+            startPoint = NSPoint(x: current.x < anchor.x ? rect.maxX : rect.minX, y: current.y < anchor.y ? rect.maxY : rect.minY)
         }
         optionAnchor = nil
     }
@@ -385,48 +549,22 @@ final class SelectionOverlayView: NSView {
         to current: NSPoint,
         modifiers: NSEvent.ModifierFlags
     ) -> NSRect {
+        let isSquare = modifiers.contains(.shift)
         if modifiers.contains(.option), let anchor = optionAnchor {
-            var dx = current.x - anchor.x
-            var dy = current.y - anchor.y
-
-            if modifiers.contains(.shift) {
-                let side = max(abs(dx), abs(dy))
-                dx = dx < 0 ? -side : side
-                dy = dy < 0 ? -side : side
-            }
-
-            return NSRect(
-                x: anchor.x - abs(dx),
-                y: anchor.y - abs(dy),
-                width: abs(dx) * 2,
-                height: abs(dy) * 2
-            )
+            return rules.area(from: anchor, to: current, isSquare: isSquare, fromMiddle: true)
         }
-
-        var dx = current.x - start.x
-        var dy = current.y - start.y
-
-        if modifiers.contains(.shift) {
-            let side = max(abs(dx), abs(dy))
-            dx = dx < 0 ? -side : side
-            dy = dy < 0 ? -side : side
-        }
-
-        return NSRect(
-            x: min(start.x, start.x + dx),
-            y: min(start.y, start.y + dy),
-            width: abs(dx),
-            height: abs(dy)
-        )
+        return rules.area(from: start, to: current, isSquare: isSquare)
     }
 
     override func mouseUp(with event: NSEvent) {
         guard !selectionLocked else { return }
-        finishDrag()
+        finishDrag(modifiers: event.modifierFlags)
     }
 
-    private func finishDrag(canClick: Bool = true) {
+    private func finishDrag(canClick: Bool = true, modifiers: NSEvent.ModifierFlags = []) {
         defer {
+            grip = nil
+            reach = .zero
             startPoint = nil
             lastDragPoint = nil
             optionAnchor = nil
@@ -441,10 +579,11 @@ final class SelectionOverlayView: NSView {
             // A click, not a very thin drag: that picks the window.
             if canClick, let from = pressStart, let to = lastDragPoint, hypot(to.x - from.x, to.y - from.y) < 4,
                let window = hoveredWindow {
-                pick { onWindow?(window.id) }
+                pick { onWindow?(window.id, modifiers.contains(.option)) }
             }
             return
         }
+        stopAiming()
         beginFlash(for: rect)
         onSelection?(rect)
     }
@@ -458,6 +597,7 @@ final class SelectionOverlayView: NSView {
     private func pick(_ action: () -> Void) {
         guard !selectionLocked else { return }
         selectionLocked = true
+        stopAiming()
         message?.isHidden = true
         needsDisplay = true
         Haptics.tap()
@@ -465,10 +605,28 @@ final class SelectionOverlayView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if let view = keyView?(), view !== self { return view.press(event) }
+        press(event)
+    }
+
+    override func keyUp(with event: NSEvent) {
+        guard event.keyCode == UInt16(kVK_Space) else { return }
+        (keyView?() ?? self).holdArea(false, modifiers: event.modifierFlags)
+    }
+
+    private func press(_ event: NSEvent) {
         // Once the selection is locked the completion has fired; Esc during
         // the flash would deliver a second, cancelling callback.
         guard !selectionLocked else { return }
-        if event.keyCode == 53 { onCancel?() } // Escape
+        switch Int(event.keyCode) {
+        case kVK_Escape: onCancel?()
+        case kVK_Space: holdArea(true, modifiers: event.modifierFlags)
+        case kVK_LeftArrow: nudge(-1, 0, modifiers: event.modifierFlags)
+        case kVK_RightArrow: nudge(1, 0, modifiers: event.modifierFlags)
+        case kVK_UpArrow: nudge(0, 1, modifiers: event.modifierFlags)
+        case kVK_DownArrow: nudge(0, -1, modifiers: event.modifierFlags)
+        default: break
+        }
     }
 }
 

@@ -15,19 +15,42 @@ extension SelectedRegion {
     /// (bottom-left origin): SCK wants display-local top-left coordinates,
     /// overlay placement wants global Cocoa.
     init(localRect: NSRect, on screen: NSScreen) {
+        self.init(localRect: localRect, displayID: screen.displayID, frame: screen.frame, scale: screen.backingScaleFactor)
+    }
+
+    /// Always whole pixels and always on the screen, whoever asks.
+    init(localRect: NSRect, displayID: CGDirectDisplayID, frame: NSRect, scale: CGFloat) {
+        let area = AreaRules(bounds: CGRect(origin: .zero, size: frame.size), scale: scale).valid(localRect)
         self.init(
-            rect: CGRect(
-                x: localRect.origin.x,
-                y: screen.frame.height - localRect.maxY,
-                width: localRect.width,
-                height: localRect.height
-            ),
-            displayID: screen.displayID,
-            cocoaRect: localRect.offsetBy(dx: screen.frame.origin.x, dy: screen.frame.origin.y)
+            rect: CGRect(x: area.minX, y: frame.height - area.maxY, width: area.width, height: area.height),
+            displayID: displayID,
+            cocoaRect: area.offsetBy(dx: frame.minX, dy: frame.minY)
         )
+    }
+
+    enum Today: Equatable { case region(SelectedRegion), noDisplay, tooLarge }
+
+    /// The same place on the screens of today: an area can be from the desk at
+    /// work, or from before the resolution changed.
+    static func today(_ old: SelectedRegion, on screens: [(id: CGDirectDisplayID, frame: NSRect, scale: CGFloat)]) -> Today {
+        guard let screen = screens.first(where: { $0.id == old.displayID }) else { return .noDisplay }
+        // Areas from older versions can end a part of a point outside.
+        guard CGRect(origin: .zero, size: screen.frame.size).insetBy(dx: -1, dy: -1).contains(old.rect) else { return .tooLarge }
+        let local = NSRect(x: old.rect.minX, y: screen.frame.height - old.rect.maxY, width: old.rect.width, height: old.rect.height)
+        return .region(SelectedRegion(localRect: local, displayID: screen.id, frame: screen.frame, scale: screen.scale))
     }
 }
 
+/// What was chosen, with everything that is only true at that moment.
+struct CaptureChoice {
+    var target: CaptureTarget
+    /// The frozen screen the choice was made on. Nil: take it live.
+    var still: CGImage?
+    /// The app it shows most of. Nil when that is not clear.
+    var source: String?
+    /// Option was held: the opposite of the shadow setting, for this one.
+    var flipsShadow = false
+}
 
 /// A new screenshot, with what is known about where it came from.
 struct Capture {
@@ -45,6 +68,15 @@ struct Capture {
 @MainActor
 final class CaptureService {
     private var selectionOverlay: SelectionOverlayWindow?
+    /// Closed in favor of another mode, which takes over its windows.
+    private var outgoing: SelectionOverlayWindow?
+
+    var hidesDesktopFiles: () -> Bool = { false }
+    /// The desktop or the displays changed while choosing: what is on the
+    /// overlay is not true anymore. True when it was the displays.
+    var onScreensChanged: ((Bool) -> Void)?
+    /// Why the last picture failed.
+    private(set) var lastError: Error?
 
     /// True while a selection UI is on screen. Entry points must not start a
     /// second one: replacing the stored overlay drops the only reference to
@@ -68,8 +100,8 @@ final class CaptureService {
 
     /// Asks for an area, nothing else. Nothing is captured yet.
     func selectRegion(afterFlash: Bool = true, cursor: NSCursor = .capture, completion: @escaping (SelectedRegion?) -> Void) {
-        select(areaOnly: true, afterFlash: afterFlash, cursor: cursor) { target in
-            if case .region(let region) = target { completion(region) } else { completion(nil) }
+        select(areaOnly: true, afterFlash: afterFlash, cursor: cursor) { choice in
+            if case .region(let region) = choice?.target { completion(region) } else { completion(nil) }
         }
     }
 
@@ -80,33 +112,64 @@ final class CaptureService {
     /// `repeatKeys` is the shortcut that takes the whole screen when it is
     /// pressed again.
     func selectTarget(afterFlash: Bool, repeatKeys: String? = nil, completion: @escaping (CaptureTarget?) -> Void) {
-        select(areaOnly: false, repeatKeys: repeatKeys, afterFlash: afterFlash, cursor: .capture, completion: completion)
+        select(areaOnly: false, repeatKeys: repeatKeys, afterFlash: afterFlash, cursor: .capture) { completion($0?.target) }
+    }
+
+    /// The same, for a picture: `freezes` holds the screens still from this
+    /// moment on. Give the choice to `capture`.
+    func selectPicture(
+        areaOnly: Bool = false, freezes: Bool, repeatKeys: String? = nil, cursor: NSCursor = .capture,
+        completion: @escaping (CaptureChoice?) -> Void
+    ) {
+        select(areaOnly: areaOnly, freezes: freezes, repeatKeys: repeatKeys, afterFlash: true, cursor: cursor, completion: completion)
     }
 
     /// The same as the button in the message, for the screen with the pointer.
     func pickWholeScreen() { selectionOverlay?.pickWholeScreen() }
 
-    private func select(areaOnly: Bool, repeatKeys: String? = nil, afterFlash: Bool, cursor: NSCursor, completion: @escaping (CaptureTarget?) -> Void) {
+    private func select(
+        areaOnly: Bool, freezes: Bool = false, repeatKeys: String? = nil, afterFlash: Bool, cursor: NSCursor,
+        completion: @escaping (CaptureChoice?) -> Void
+    ) {
         guard !isSelectionActive else {
             completion(nil)
             return
         }
-        selectionOverlay = SelectionOverlayWindow(cursor: cursor, areaOnly: areaOnly, repeatKeys: repeatKeys) { [weak self] target in
+        let started = CACurrentMediaTime(), previous = outgoing
+        outgoing = nil
+        // First of all: every moment counts for what is on the screen now.
+        let frozen = freezes ? previous?.handOverStills() ?? FrozenScreens(hidesDesktopFiles: hidesDesktopFiles()) : nil
+        let overlay = SelectionOverlayWindow(
+            cursor: cursor, areaOnly: areaOnly, repeatKeys: repeatKeys, frozen: frozen, hidesDesktopFiles: hidesDesktopFiles()
+        ) { [weak self] choice in
             var isRegion = false
-            if case .region = target { isRegion = true }
+            if case .region = choice?.target { isRegion = true }
             self?.selectionOverlay?.close(afterFlash: afterFlash && isRegion)
             self?.selectionOverlay = nil
-            completion(target)
+            completion(choice)
         }
-        selectionOverlay?.beginSelection()
+        overlay.onScreensChanged = { [weak self] in self?.onScreensChanged?($0) }
+        selectionOverlay = overlay
+        overlay.beginSelection(replacing: previous)
+        AppState.debugLog("overlay after \(Int((CACurrentMediaTime() - started) * 1000)) ms")
     }
 
     /// Tears down any live selection UI without firing its completion.
     /// Used by the capture mode picker: swapping one selection mode for
     /// another is not a cancel, and must not resolve the original request.
-    func dismissSelectionUI() {
-        selectionOverlay?.close()
+    ///
+    /// Another selection that starts right away takes over the windows, and
+    /// the still when it needs one: nothing flashes.
+    func dismissSelectionUI(keepsStill: Bool = true) {
+        guard let overlay = selectionOverlay else { return }
         selectionOverlay = nil
+        if !keepsStill { overlay.unfreeze() }
+        outgoing = overlay
+        DispatchQueue.main.async { [weak self] in
+            guard let self, outgoing === overlay else { return }
+            outgoing = nil
+            overlay.close()
+        }
     }
 
     /// Forwards a drag that started on the mode picker bar into the live
@@ -117,115 +180,75 @@ final class CaptureService {
         selectionOverlay?.driveDrag(phase, at: globalPoint, modifiers: modifiers)
     }
 
-    /// Re-captures the last selected area instantly (no selection UI).
-    func repeatLastCapture(roundedCorners: Bool, completion: @escaping (NSImage?) -> Void) {
-        guard let region = lastRegion else {
-            completion(nil)
-            return
-        }
-        Task {
-            let image = await captureRegion(region, roundedCorners: roundedCorners)
-            await MainActor.run { completion(image) }
-        }
-    }
+    // MARK: - Taking the picture
 
-    /// Captures a full display: the given screen, or the one under the cursor.
-    func captureFullscreen(screen: NSScreen? = nil, completion: @escaping (NSImage?) -> Void) {
-        Task {
-            let image = await captureFullscreenImage(preferred: screen)
-            await MainActor.run { completion(image) }
-        }
-    }
-
-    func captureRegion(_ region: SelectedRegion, roundedCorners: Bool) async -> NSImage? {
+    /// Nil when it failed; `lastError` says why, and is nil too when the
+    /// window or the display is simply gone.
+    func capture(_ choice: CaptureChoice, roundedCorners: Bool = false, shadow: Bool = false) async -> Capture? {
+        lastError = nil
         do {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            // No fallback to another display: region.rect is display-local, so
+            var capture: Capture?
+            switch choice.target {
+            case .region(let region):
+                capture = try await screen(region.displayID, area: region.rect, still: choice.still, roundedCorners: roundedCorners)
+            case .screen(let id):
+                capture = try await screen(id, still: choice.still)
+            case .window(let id):
+                capture = try await window(id, shadow: shadow != choice.flipsShadow)
+            }
+            capture?.source = choice.source
+            return capture
+        } catch {
+            AppState.debugLog("Capture failed: \(error)")
+            lastError = error
+            return nil
+        }
+    }
+
+    /// A display or an area of it, cut from the still when there is one.
+    private func screen(_ id: CGDirectDisplayID, area: CGRect? = nil, still: CGImage?, roundedCorners: Bool = false) async throws -> Capture? {
+        let image: CGImage, points: CGSize
+        if let still, let screen = NSScreen.screens.first(where: { $0.displayID == id }) {
+            points = area?.size ?? screen.frame.size
+            guard let cut = await Self.cut(still, area: area, of: screen.frame.size) else { return nil }
+            image = cut
+        } else {
+            let content = try await Self.shareableContent()
+            // No fallback to another display: the area is display-local, so
             // substituting a different screen captures the wrong content.
-            guard let display = content.displays.first(where: { $0.displayID == region.displayID }) else {
-                return nil
-            }
-
-            let filter = SCContentFilter(
-                display: display,
-                excludingApplications: Self.ownApplications(in: content),
-                exceptingWindows: []
-            )
-            let rect = region.rect
-            let scale = CGFloat(filter.pointPixelScale)
-            let config = Self.screenshotConfiguration()
-            config.sourceRect = rect
-            config.width = Int(rect.width * scale)
-            config.height = Int(rect.height * scale)
-
-            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-            let square = ImageEncoder.normalized(image)
-            let final = roundedCorners ? Self.applyRoundedCorners(to: square, pointRadius: 10, pixelScale: scale) ?? square : square
-            return NSImage(cgImage: final, size: NSSize(width: rect.width, height: rect.height))
-        } catch {
-            AppState.debugLog("Area capture failed: \(error)")
-            return nil
+            guard let display = content.displays.first(where: { $0.displayID == id }) else { return nil }
+            let filter = Self.filter(display, in: content, video: false, hidesDesktopFiles: hidesDesktopFiles())
+            points = area?.size ?? CGSize(width: display.width, height: display.height)
+            image = try await Self.still(filter, area: area, pixels: Self.pixels(points, filter))
         }
+        let scale = CGFloat(image.width) / points.width
+        let final = roundedCorners ? Self.applyRoundedCorners(to: image, pointRadius: 10, pixelScale: scale) ?? image : image
+        return Capture(image: NSImage(cgImage: final, size: points))
     }
 
-    func captureWindowImage(windowID: CGWindowID, shadow: Bool) async -> NSImage? {
-        do {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            guard let window = content.windows.first(where: { $0.windowID == windowID }) else {
-                return nil
-            }
+    private func window(_ id: CGWindowID, shadow: Bool) async throws -> Capture? {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard let window = content.windows.first(where: { $0.windowID == id }) else { return nil }
 
-            // Desktop-independent filter captures just this window, regardless
-            // of which display it's on or what overlaps it.
-            let filter = SCContentFilter(desktopIndependentWindow: window)
-            let scale = CGFloat(filter.pointPixelScale)
-            let frame = window.frame
-            let config = Self.screenshotConfiguration()
-            config.width = Int(frame.width * scale)
-            config.height = Int(frame.height * scale)
+        // Desktop-independent filter captures just this window, regardless
+        // of which display it's on or what overlaps it.
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let scale = CGFloat(filter.pointPixelScale)
+        let frame = window.frame
+        let config = Self.screenshotConfiguration()
+        config.width = Int(frame.width * scale)
+        config.height = Int(frame.height * scale)
 
-            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-            if shadow, let padded = Self.applyShadowBackdrop(to: image, pointPadding: 40, pixelScale: scale) {
-                let size = NSSize(width: frame.width + 80, height: frame.height + 80)
-                return NSImage(cgImage: padded, size: size)
-            }
-            return NSImage(cgImage: ImageEncoder.normalized(image), size: NSSize(width: frame.width, height: frame.height))
-        } catch {
-            AppState.debugLog("Window capture failed: \(error)")
-            return nil
+        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        let margin = Self.shadowMargin
+        if shadow, let padded = Self.applyShadowBackdrop(to: image, pointPadding: margin, pixelScale: scale) {
+            let size = NSSize(width: frame.width + 2 * margin, height: frame.height + 2 * margin)
+            return Capture(image: NSImage(cgImage: padded, size: size), shadowMargin: margin)
         }
+        return Capture(image: NSImage(cgImage: ImageEncoder.normalized(image), size: frame.size))
     }
 
-    private func captureFullscreenImage(preferred: NSScreen? = nil) async -> NSImage? {
-        do {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-
-            // Capture the requested display, else the one the cursor is on.
-            let mouse = NSEvent.mouseLocation
-            let screen = preferred
-                ?? NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) }
-                ?? NSScreen.main
-            guard let display = content.displays.first(where: { $0.displayID == screen?.displayID }) else {
-                return nil
-            }
-
-            let filter = SCContentFilter(
-                display: display,
-                excludingApplications: Self.ownApplications(in: content),
-                exceptingWindows: []
-            )
-            let scale = CGFloat(filter.pointPixelScale)
-            let config = Self.screenshotConfiguration()
-            config.width = Int(CGFloat(display.width) * scale)
-            config.height = Int(CGFloat(display.height) * scale)
-
-            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-            return NSImage(cgImage: ImageEncoder.normalized(image), size: NSSize(width: display.width, height: display.height))
-        } catch {
-            AppState.debugLog("Fullscreen capture failed: \(error)")
-            return nil
-        }
-    }
+    private static let shadowMargin: CGFloat = 40
 
     // MARK: - Helpers
 
@@ -253,7 +276,18 @@ final class CaptureService {
     /// is not listed while it shows nothing.
     @MainActor
     static func filter(_ display: SCDisplay, in content: SCShareableContent, video: Bool, hidesDesktopFiles: Bool) -> SCContentFilter {
-        let documents = Set(NSApp.windows.filter { $0.isVisible && $0.styleMask.contains(.titled) }.map { CGWindowID($0.windowNumber) })
+        filter(display, in: content, video: video, hidesDesktopFiles: hidesDesktopFiles, documents: documentWindows())
+    }
+
+    /// Captura's normal windows, which people can capture like any other.
+    @MainActor
+    static func documentWindows() -> Set<CGWindowID> {
+        Set(NSApp.windows.filter { $0.isVisible && $0.styleMask.contains(.titled) }.map { CGWindowID($0.windowNumber) })
+    }
+
+    nonisolated private static func filter(
+        _ display: SCDisplay, in content: SCShareableContent, video: Bool, hidesDesktopFiles: Bool, documents: Set<CGWindowID>
+    ) -> SCContentFilter {
         var left = ownApplications(in: content)
         // Shown when their app is left out, left out when it is not.
         var exceptions = content.windows.filter { documents.contains($0.windowID) }
@@ -277,6 +311,12 @@ final class CaptureService {
     /// Not `captureImage`: that one leaves out the shadows between windows, so
     /// a white window on a white page loses its edge.
     nonisolated static func still(_ filter: SCContentFilter, area: CGRect? = nil, pixels: CGSize) async throws -> CGImage {
+        // It comes in the color profile of the display.
+        ImageEncoder.normalized(try await rawStill(filter, area: area, pixels: pixels))
+    }
+
+    /// In the colors of the display, to put back on that display.
+    nonisolated private static func rawStill(_ filter: SCContentFilter, area: CGRect? = nil, pixels: CGSize) async throws -> CGImage {
         let config = SCScreenshotConfiguration()
         config.showsCursor = false
         config.ignoreShadows = false
@@ -286,8 +326,52 @@ final class CaptureService {
         if let area { config.sourceRect = area }
         let output = try await SCScreenshotManager.captureScreenshot(contentFilter: filter, configuration: config)
         guard let image = output.sdrImage else { throw CocoaError(.featureUnsupported) }
-        // It comes in the color profile of the display.
-        return ImageEncoder.normalized(image)
+        return image
+    }
+
+    nonisolated static func pixels(_ points: CGSize, _ filter: SCContentFilter) -> CGSize {
+        let scale = CGFloat(filter.pointPixelScale)
+        return CGSize(width: (points.width * scale).rounded(), height: (points.height * scale).rounded())
+    }
+
+    /// Every display at the same time, each one handed over the moment it is
+    /// there, in the colors of its display.
+    nonisolated static func stills(
+        hidesDesktopFiles: Bool, documents: Set<CGWindowID>, each: @escaping @Sendable (CGDirectDisplayID, Result<CGImage, Error>) async -> Void
+    ) async throws {
+        let content = try await shareableContent()
+        await withTaskGroup(of: Void.self) { group in
+            for display in content.displays {
+                let filter = filter(display, in: content, video: false, hidesDesktopFiles: hidesDesktopFiles, documents: documents)
+                let size = pixels(CGSize(width: display.width, height: display.height), filter), id = display.displayID
+                group.addTask {
+                    do {
+                        await each(id, .success(try await rawStill(filter, pixels: size)))
+                    } catch {
+                        await each(id, .failure(error))
+                    }
+                }
+            }
+        }
+    }
+
+    /// A few pixels of the live screen, for the magnifier.
+    static func live(_ id: CGDirectDisplayID, area: CGRect, pixels: CGSize, hidesDesktopFiles: Bool) async throws -> CGImage? {
+        let content = try await shareableContent()
+        guard let display = content.displays.first(where: { $0.displayID == id }) else { return nil }
+        return try await still(filter(display, in: content, video: false, hidesDesktopFiles: hidesDesktopFiles), area: area, pixels: pixels)
+    }
+
+    /// A piece of a still, as a picture of its own: a crop would keep the
+    /// whole screen in memory. `area` is in points from the top left.
+    nonisolated static func cut(_ still: CGImage, area: CGRect?, of points: CGSize) async -> CGImage? {
+        guard let area else { return ImageEncoder.scaled(still, width: still.width, height: still.height) }
+        let scale = CGFloat(still.width) / points.width
+        let pixels = CGRect(
+            x: (area.minX * scale).rounded(), y: (area.minY * scale).rounded(),
+            width: (area.width * scale).rounded(), height: (area.height * scale).rounded()
+        )
+        return still.cropping(to: pixels).map { ImageEncoder.scaled($0, width: $0.width, height: $0.height) }
     }
 
     /// Captura's own windows (selection overlays, HUDs, the menu bar panel)

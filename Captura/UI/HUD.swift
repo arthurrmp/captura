@@ -29,7 +29,8 @@ enum HUD {
             backing: .buffered,
             defer: false
         )
-        newPanel.level = .statusBar
+        // Above the selection, which can show a still of the screen.
+        newPanel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 2)
         newPanel.isOpaque = false
         newPanel.backgroundColor = .clear
         newPanel.hasShadow = true

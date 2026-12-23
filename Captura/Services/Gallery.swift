@@ -28,6 +28,8 @@ enum Gallery {
         }
         keepWindowsBehindTheDesktop()
         showBackdrop()
+        // The overlay must not bring the real screen into the pictures.
+        if let screen = NSScreen.main { FrozenScreens.testStill = wallpaper(screen.frame.size).cgImage(forProposedRect: nil, context: nil, hints: nil) }
         if only.contains("updates") {
             Updates.shared.gallery()
             only = ["settings-general", "menu"]
@@ -75,9 +77,11 @@ enum Gallery {
         if wants("hud") { await hud() }
         if wants("choose") { await choose(state) }
         if wants("modes") { await modes(state) }
+        if wants("aim") { await aim() }
+        if only.contains("freeze") { await freeze(state) }
         // Two halves that can run side by side.
         if wants("stage") {
-            for (name, hint) in [("rest", nil), ("file", .file), ("window", .window), ("area", .area), ("copy", .copy), ("save", .save), ("editor", .editor)] as [(String, ScreenshotsHint?)] {
+            for (name, hint) in [("rest", nil), ("file", .file), ("window", .window), ("area", .area), ("desktop", .desktop), ("copy", .copy), ("save", .save), ("editor", .editor)] as [(String, ScreenshotsHint?)] {
                 let view = NSHostingView(rootView: ScreenshotsStage(preferences: state.preferences, lit: hint).environment(\.stageBleed, 0).frame(width: 574))
                 let stage = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 574, height: 212), styleMask: .borderless, backing: .buffered, defer: false)
                 stage.contentView = view
@@ -236,7 +240,7 @@ enum Gallery {
         overlay.isReleasedWhenClosed = false
         overlay.level = .screenSaver
         let view = SelectionOverlayView(frame: screen.frame)
-        view.onWindow = { _ in }
+        view.onWindow = { _, _ in }
         view.onWholeScreen = {}
         view.showMessage(repeatKeys: state.preferences.areaHotkey?.displayString)
         overlay.contentView = view
@@ -260,6 +264,213 @@ enum Gallery {
         CaptureModePicker.hide()
         overlay.orderOut(nil)
         await wait(0.3)
+    }
+
+    /// The arrow keys and their magnifier, before and during a drag.
+    private static func aim() async {
+        let screen = NSScreen.main!
+        var choice: CaptureChoice?
+        let service = CaptureService()
+        service.selectPicture(freezes: true) { choice = $0 }
+        await wait(0.6)
+        guard let view = NSApp.windows.compactMap({ $0.contentView as? SelectionOverlayView }).first, let window = view.window else { return }
+        func mouse(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) {
+            NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ).map(window.sendEvent)
+        }
+        // Straight to the view: which screen gets a key depends on the real mouse.
+        view.keyView = nil
+        func key(_ code: Int) {
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(code)
+            ).map(view.keyDown)
+        }
+        let top = screen.frame.height - 200
+        view.clickableWindows = []
+        mouse(.mouseMoved, 362, top - 107)
+        key(124)
+        await wait(0.3)
+        await picture("aim-start", around: NSRect(x: 200, y: top - 300, width: 700, height: 400))
+        mouse(.leftMouseDown, 330, top - 30)
+        mouse(.leftMouseDragged, 700, top - 82)
+        mouse(.leftMouseDragged, 640, top - 300)
+        key(125)
+        await wait(0.3)
+        await picture("aim-drag", around: NSRect(x: 200, y: top - 460, width: 900, height: 520))
+        key(126)
+        mouse(.leftMouseUp, 640, top - 300)
+        await wait(0.6)
+        let size = CGSize(width: 310, height: 270)
+        if case .region(let region) = choice?.target {
+            print("\(region.rect.size == size ? "PASS" : "FAIL") aim: the area ends where the keys put it \(region.rect.size)")
+        } else { print("FAIL aim: an area") }
+    }
+
+    /// The frozen screen, on the real one. Nothing of it is saved. Run it
+    /// alone: a busy Mac makes the stills late, and then the screen stays live.
+    private static func freeze(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") freeze: \(name) \(detail)") }
+        let service = state.captureService, screen = NSScreen.main!
+        let sample = FrozenScreens.testStill
+        FrozenScreens.testStill = nil
+        var stills: [StillWindow] { NSApp.windows.compactMap { $0 as? StillWindow }.filter(\.isVisible) }
+        var overlays: [NSWindow] { NSApp.windows.filter { $0.isVisible && $0.contentView is SelectionOverlayView } }
+        func content(_ window: NSWindow?) -> CGImage? { window?.contentView?.layer?.contents.map { $0 as! CGImage } }
+
+        // White on white: only the shadow shows where one window ends.
+        func white(_ frame: NSRect, _ level: Int) -> NSWindow {
+            let window = NSWindow(contentRect: frame, styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.titlebarAppearsTransparent = true
+            window.backgroundColor = .white
+            window.orderFrontRegardless()
+            window.level = NSWindow.Level(level)
+            return window
+        }
+        let page = white(NSRect(x: 200, y: 200, width: 900, height: 700), floor + 1), note = white(NSRect(x: 400, y: 400, width: 400, height: 300), floor + 2)
+        await wait(0.6)
+        do {
+            let all = try await CaptureService.shareableContent()
+            guard let display = all.displays.first(where: { $0.displayID == screen.displayID }) else { return }
+            let mine = all.windows.filter { [page, note].map { CGWindowID($0.windowNumber) }.contains($0.windowID) }
+            let filter = SCContentFilter(display: display, including: mine)
+            let area = CGRect(x: 550, y: screen.frame.height - 398, width: 100, height: 30)
+            func darkest(_ image: CGImage) -> Int { rgba(image).enumerated().filter { $0.offset % 4 < 3 }.map { Int($0.element) }.min() ?? -1 }
+            let new = try await CaptureService.still(filter, area: area, pixels: CaptureService.pixels(area.size, filter))
+            let config = CaptureService.screenshotConfiguration()
+            config.sourceRect = area
+            config.width = new.width
+            config.height = new.height
+            let old = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+            check("a white window on a white page has its shadow", darkest(new) < 250, "darkest \(darkest(new)), with the older call \(darkest(ImageEncoder.normalized(old)))")
+        } catch { check("shadows", false, "\(error)") }
+        // Captura's own windows by themselves, and Option for the opposite.
+        for flips in [false, true] {
+            let choice = CaptureChoice(target: .window(CGWindowID(note.windowNumber)), source: "Captura", flipsShadow: flips)
+            let capture = await service.capture(choice, shadow: true)
+            let margin: CGFloat = flips ? 0 : 40
+            check("a window \(flips ? "with Option" : "with its shadow")", capture?.shadowMargin == margin
+                && capture?.image.size == NSSize(width: 400 + 2 * margin, height: 300 + 2 * margin), "\(capture?.image.size ?? .zero)")
+        }
+        page.orderOut(nil)
+        note.orderOut(nil)
+
+        // How long people wait for it.
+        var used: [Int] = []
+        for round in 1...6 {
+            // The same without a still, to compare.
+            state.captureDelay = 3
+            let live = CACurrentMediaTime()
+            state.startPhoto()
+            let openLive = CACurrentMediaTime() - live
+            CaptureModePicker.hide()
+            service.dismissSelectionUI()
+            state.captureDelay = 0
+            await wait(0.3)
+            let started = CACurrentMediaTime()
+            state.startPhoto()
+            let open = CACurrentMediaTime() - started
+            for _ in 0..<200 where stills.count < NSScreen.screens.count { try? await Task.sleep(for: .milliseconds(3)) }
+            let still = CACurrentMediaTime() - started
+            check("round \(round) freezes in time", still < FrozenScreens.patience, "overlay \(Int(open * 1000)) ms (live \(Int(openLive * 1000)) ms), still \(Int(still * 1000)) ms")
+            CaptureModePicker.hide()
+            service.dismissSelectionUI()
+            await wait(0.4)
+            check("round \(round) leaves nothing behind", stills.isEmpty && overlays.isEmpty)
+            used.append(memory())
+        }
+        // One still of a large display is 34 MB.
+        check("the memory comes back", used.last! - used[1] < 30, "\(used) MB")
+
+        // The same pixels on the screen as in the still.
+        state.startPhoto()
+        await wait(0.6)
+        if let window = stills.first(where: { $0.frame == screen.frame }), let still = content(window),
+           let all = try? await CaptureService.shareableContent(),
+           let display = all.displays.first(where: { $0.displayID == screen.displayID }),
+           let mine = all.windows.first(where: { $0.windowID == CGWindowID(window.windowNumber) }) {
+            let filter = SCContentFilter(display: display, including: [mine])
+            let shown = try? await CaptureService.still(filter, pixels: CGSize(width: still.width, height: still.height))
+            let a = rgba(ImageEncoder.normalized(still)), b = shown.map(rgba) ?? []
+            let worst = a.count == b.count ? zip(a, b).reduce(0) { max($0, abs(Int($1.0) - Int($1.1))) } : 255
+            check("the still on the screen is exactly the screen", worst <= 1, "largest difference \(worst) of 255, \(still.width)x\(still.height)")
+        } else { check("a still to look at", false) }
+
+        // From mode to mode.
+        let first = content(stills.first), window = overlays.first
+        func press(_ mode: Int) async {
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0,
+                context: nil, characters: "\(mode)", charactersIgnoringModifiers: "\(mode)", isARepeat: false, keyCode: [18, 19, 20, 21][mode - 1]
+            ).map { NSApp.postEvent($0, atStart: false) }
+            await wait(0.5)
+        }
+        await press(4)
+        check("Text keeps the same moment", CaptureModePicker.selectedMode == .text && content(stills.first) === first && first != nil)
+        await press(2)
+        check("Video is live, in the same windows", CaptureModePicker.selectedMode == .video && stills.isEmpty && overlays.first === window && overlays.count == NSScreen.screens.count)
+        await press(3)
+        check("Scroll is live", CaptureModePicker.selectedMode == .scroll && stills.isEmpty)
+        await press(1)
+        check("Photo freezes again, at a new moment", stills.count == NSScreen.screens.count && content(stills.first) !== first)
+        let old = content(stills.first)
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        await wait(0.6)
+        check("another desktop asks again, with a new still", CaptureModePicker.selectedMode == .photo && overlays.count == NSScreen.screens.count
+            && stills.count == NSScreen.screens.count && content(stills.first) !== old)
+        CaptureModePicker.hide()
+        service.dismissSelectionUI()
+        await wait(0.3)
+
+        state.captureDelay = 3
+        state.startPhoto()
+        await wait(0.5)
+        check("with a delay the screen stays live", overlays.count == NSScreen.screens.count && stills.isEmpty)
+        CaptureModePicker.hide()
+        service.dismissSelectionUI()
+        state.captureDelay = 0
+        await wait(0.3)
+
+        // A real area, live and from the still: the same way and the same size.
+        for freezes in [true, false] {
+            var choice: CaptureChoice?
+            service.selectPicture(freezes: freezes) { choice = $0 }
+            await wait(0.5)
+            let view = overlays.first?.contentView as? SelectionOverlayView
+            view?.externalDrag(.began, at: NSPoint(x: 100.2, y: 100.4), modifiers: [])
+            view?.externalDrag(.moved, at: NSPoint(x: 400, y: 300), modifiers: [])
+            view?.externalDrag(.ended, at: NSPoint(x: 400, y: 300), modifiers: [])
+            guard let choice else { check("an area is chosen", false); continue }
+            let capture = await service.capture(choice)
+            let pixels = capture?.image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            check("an area \(freezes ? "from the still" : "taken live")", (choice.still != nil) == freezes && pixels?.width == Int(300 * screen.backingScaleFactor)
+                && capture?.image.size == NSSize(width: 300, height: 199.5), "\(capture?.image.size ?? .zero)")
+            await wait(0.6)
+        }
+        check("all gone at the end", stills.isEmpty && overlays.isEmpty)
+        FrozenScreens.testStill = sample
+    }
+
+    private static func rgba(_ image: CGImage) -> [UInt8] {
+        var data = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        CGContext(
+            data: &data, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
+            space: ImageEncoder.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )?.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return data
+    }
+
+    /// What Activity Monitor would say, in MB.
+    private static func memory() -> Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        _ = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return Int(info.phys_footprint / 1_048_576)
     }
 
     /// The bar and the overlay of the running app, without the real mouse:
@@ -303,6 +514,7 @@ enum Gallery {
         await wait(0.3)
         await picture("modes-video", around: NSScreen.main!.frame)
         await press("3"); check("3 is scroll", isOn(.scroll))
+        await press("&", 18); check("the first key of a French keyboard is photo", isOn(.photo))
         await press("4"); check("4 is text", isOn(.text))
         await picture("modes-text", around: NSScreen.main!.frame)
         await press("\t", 48); check("tab goes back to photo", isOn(.photo))
@@ -745,7 +957,8 @@ enum Gallery {
 extension NSWindow {
     private func gallery_place() {
         guard level.rawValue >= 0 else { return }
-        level = NSWindow.Level(Gallery.floor + (level.rawValue >= NSWindow.Level.statusBar.rawValue ? 1 : 0))
+        // The frozen screen belongs under its overlay.
+        level = NSWindow.Level(Gallery.floor + (level.rawValue >= NSWindow.Level.statusBar.rawValue && !(self is StillWindow) ? 1 : 0))
     }
     @objc func gallery_orderFrontRegardless() { gallery_place(); gallery_orderFrontRegardless() }
     @objc func gallery_makeKeyAndOrderFront(_ sender: Any?) { orderFrontRegardless() }
