@@ -619,7 +619,9 @@ final class AppState: ObservableObject {
         guard !captureUIBusy else { return }
         requireScreenAccess { [weak self] in
             guard let self else { return }
-            ScrollCaptureController.start(captureService: captureService) { [weak self] image in
+            ScrollCaptureController.start(captureService: captureService, onStopped: { [weak self] image in
+                self?.historyService.record(Capture(image: image))
+            }) { [weak self] image in
                 guard let self, let image else { return }
                 handleCapture(Capture(image: image))
             }

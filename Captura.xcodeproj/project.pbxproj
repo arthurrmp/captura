@@ -43,6 +43,7 @@
 		9C0F1FCDA1C691151A1BBEC4 /* ImageEncoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF3F83DFDD4AA391C9210065 /* ImageEncoder.swift */; };
 		9C14E15C77C9B353350E7F1A /* KeyNames.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0112F2E925EC961366000EB0 /* KeyNames.swift */; };
 		A45A641B9490CF5FB4E88557 /* EditorWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BE899CAFA5C0802BA43519B /* EditorWindowController.swift */; };
+		AC3977A0FF281B148CFC9EAA /* AutoScroller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E5CC4317820C866F3A62BD2 /* AutoScroller.swift */; };
 		B039849C160901721705709D /* TranslationTypography.swift in Sources */ = {isa = PBXBuildFile; fileRef = A91454F2EF0AEE1FD02F758C /* TranslationTypography.swift */; };
 		B05EE27AD2CA23B471F9A785 /* CaptureName.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9FB1DF5334DDEB0236E3A9C /* CaptureName.swift */; };
 		BE60B21BCC46AEF0574DDF31 /* AnnotationStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C9088A590379A9D81F063C1 /* AnnotationStore.swift */; };
@@ -86,6 +87,7 @@
 		8A886F5909958D44A940EC35 /* OnboardingWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingWindow.swift; sourceTree = "<group>"; };
 		8D993709BC2B940A59B5444E /* Preferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Preferences.swift; sourceTree = "<group>"; };
 		9C9088A590379A9D81F063C1 /* AnnotationStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnnotationStore.swift; sourceTree = "<group>"; };
+		9E5CC4317820C866F3A62BD2 /* AutoScroller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoScroller.swift; sourceTree = "<group>"; };
 		A91454F2EF0AEE1FD02F758C /* TranslationTypography.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranslationTypography.swift; sourceTree = "<group>"; };
 		A9601B6BCE71FBABE7F6621F /* Hint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Hint.swift; sourceTree = "<group>"; };
 		B8A33B42E4682BB6258E647E /* HotkeyService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HotkeyService.swift; sourceTree = "<group>"; };
@@ -226,6 +228,7 @@
 		CCFB4F54B225CB18A8FE0A18 /* Capture */ = {
 			isa = PBXGroup;
 			children = (
+				9E5CC4317820C866F3A62BD2 /* AutoScroller.swift */,
 				E5639B56DE21C5C612156088 /* CaptureModePicker.swift */,
 				2A1B01D9929D9391F8D82196 /* ColorPickerOverlay.swift */,
 				30586B7F77AB58858D10B97A /* ScrollCaptureController.swift */,
@@ -335,6 +338,7 @@
 				64210641913FC8C9BCCAE76D /* Annotation.swift in Sources */,
 				BE60B21BCC46AEF0574DDF31 /* AnnotationStore.swift in Sources */,
 				14CA2C33B8936E6731C7CF15 /* AppLifecycle.swift in Sources */,
+				AC3977A0FF281B148CFC9EAA /* AutoScroller.swift in Sources */,
 				109BD01BD4707F2EB05BD630 /* CapturaApp.swift in Sources */,
 				C08619D95CF4C1582958E889 /* CaptureCard.swift in Sources */,
 				BF4BCEE7516DB393BE15D383 /* CaptureModePicker.swift in Sources */,
