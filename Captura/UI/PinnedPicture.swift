@@ -12,6 +12,8 @@ final class PinnedPicture: NSPanel, ShownInPictures {
     /// The cross still fits.
     private static let shortest: CGFloat = 48
     private static let rim = CaptureCardModel.rim
+    /// Around the glass, for its soft shadow.
+    static let room = CaptureCard.room
 
     let id: String
     private let model: PinnedPictureModel
@@ -43,7 +45,7 @@ final class PinnedPicture: NSPanel, ShownInPictures {
         level = .floating
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        hasShadow = false
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .fullScreenDisallowsTiling, .ignoresCycle]
@@ -57,6 +59,12 @@ final class PinnedPicture: NSPanel, ShownInPictures {
 
     // MARK: - Place and size
 
+    /// Where the glass is, without the room around it.
+    fileprivate(set) var glass: NSRect {
+        get { frame.insetBy(dx: Self.room, dy: Self.room) }
+        set { setFrame(newValue.insetBy(dx: -Self.room, dy: -Self.room), display: true) }
+    }
+
     private func appear(from card: NSRect?) {
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
@@ -64,20 +72,20 @@ final class PinnedPicture: NSPanel, ShownInPictures {
         let size = Self.size(for: model.image.size, longest: min(Self.longest, visible.width / 2, visible.height * 0.8))
         var corner = card.map { NSPoint(x: $0.maxX, y: $0.minY) } ?? NSPoint(x: visible.maxX - CaptureCard.margin, y: visible.minY + CaptureCard.margin)
         // Another one there: next to it, so that both can be seen.
-        while Self.all.contains(where: { abs($0.frame.maxX - corner.x) < 8 && abs($0.frame.minY - corner.y) < 8 }) {
+        while Self.all.contains(where: { abs($0.glass.maxX - corner.x) < 8 && abs($0.glass.minY - corner.y) < 8 }) {
             corner.x -= 28
             corner.y += 28
         }
         let place = NSRect(x: corner.x - size.width, y: corner.y, width: size.width, height: size.height)
         // It grows out of the card.
-        setFrame(Design.reducesMotion ? place : card ?? place, display: true)
+        glass = Design.reducesMotion ? place : card ?? place
         alphaValue = card == nil ? 0 : 1
         orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.22
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             animator().alphaValue = 1
-            animator().setFrame(place, display: true)
+            animator().setFrame(place.insetBy(dx: -Self.room, dy: -Self.room), display: true)
         }
     }
 
@@ -97,23 +105,21 @@ final class PinnedPicture: NSPanel, ShownInPictures {
         let least = Self.shortest / min(picture.width, picture.height), most = min(room.width / picture.width, room.height / picture.height)
         let factor = max(min(wanted / picture.width, most), least)
         let size = CGSize(width: (picture.width * factor).rounded() + 2 * Self.rim, height: (picture.height * factor).rounded() + 2 * Self.rim)
-        setFrame(NSRect(
+        glass = NSRect(
             x: corner.x > 0 ? start.minX : start.maxX - size.width, y: corner.y > 0 ? start.minY : start.maxY - size.height,
             width: size.width, height: size.height
-        ), display: true)
-        invalidateShadow()
+        )
     }
 
     private func replace(_ image: NSImage) {
         model.show(image)
-        let size = Self.size(for: image.size, longest: max(frame.width, frame.height) - 2 * Self.rim)
-        setFrame(NSRect(x: frame.minX, y: frame.maxY - size.height, width: size.width, height: size.height), display: true)
-        invalidateShadow()
+        let size = Self.size(for: image.size, longest: max(glass.width, glass.height) - 2 * Self.rim)
+        glass = NSRect(x: glass.minX, y: glass.maxY - size.height, width: size.width, height: size.height)
     }
 
     @objc private func comeBack() {
-        guard !NSScreen.screens.contains(where: { $0.visibleFrame.insetBy(dx: 30, dy: 30).intersects(frame) }), let visible = NSScreen.main?.visibleFrame else { return }
-        setFrameOrigin(NSPoint(x: visible.maxX - CaptureCard.margin - frame.width, y: visible.minY + CaptureCard.margin))
+        guard !NSScreen.screens.contains(where: { $0.visibleFrame.insetBy(dx: 30, dy: 30).intersects(glass) }), let visible = NSScreen.main?.visibleFrame else { return }
+        glass.origin = NSPoint(x: visible.maxX - CaptureCard.margin - glass.width, y: visible.minY + CaptureCard.margin)
     }
 
     private func leave() {
@@ -159,7 +165,7 @@ private struct PinnedPictureView: View {
             .resizable()
             .interpolation(.high)
             .scaledToFill()
-            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
             .background(Design.graphite.opacity(0.6))
             .clipShape(.item)
             .padding(CaptureCardModel.rim)
@@ -170,8 +176,9 @@ private struct PinnedPictureView: View {
                     .opacity(model.isHovered ? 1 : 0)
                     .allowsHitTesting(model.isHovered)
             }
-            .floatingPanel()
+            .floatingPanel(hasShadow: true)
             .animation(.easeOut(duration: 0.14), value: model.isHovered)
+            .padding(PinnedPicture.room)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Picture on top")
             .accessibilityActions { ForEach(menu, id: \.0) { Button($0.0, action: $0.1) } }
@@ -240,8 +247,8 @@ final class PinHandleView: NSView {
     override func menu(for event: NSEvent) -> NSMenu? { QuickMenu(items) }
 
     override func mouseDown(with event: NSEvent) {
-        guard let window else { return }
-        start = (pointer, window.frame, corner(at: event.locationInWindow))
+        guard let window = window as? PinnedPicture else { return }
+        start = (pointer, window.glass, corner(at: event.locationInWindow))
         if event.clickCount == 2 { open() }
     }
 
@@ -252,16 +259,16 @@ final class PinHandleView: NSView {
         if let corner = start.corner {
             window.resize(from: start.frame, by: move, corner: corner)
         } else {
-            window.setFrameOrigin(NSPoint(x: start.frame.minX + move.width, y: start.frame.minY + move.height))
+            window.glass.origin = NSPoint(x: start.frame.minX + move.width, y: start.frame.minY + move.height)
         }
     }
 
     override func mouseUp(with event: NSEvent) { start = nil }
 
-    private func corner(at point: NSPoint) -> Corner? {
-        guard let size = window?.frame.size else { return nil }
-        let x: CGFloat = point.x < Self.reach ? -1 : point.x > size.width - Self.reach ? 1 : 0
-        let y: CGFloat = point.y < Self.reach ? -1 : point.y > size.height - Self.reach ? 1 : 0
+    private func corner(at place: NSPoint) -> Corner? {
+        let point = convert(place, from: nil)
+        let x: CGFloat = point.x < Self.reach ? -1 : point.x > bounds.width - Self.reach ? 1 : 0
+        let y: CGFloat = point.y < Self.reach ? -1 : point.y > bounds.height - Self.reach ? 1 : 0
         return x == 0 || y == 0 ? nil : (x, y)
     }
 }

@@ -38,9 +38,10 @@ final class CaptureCard {
     private var secondsLeft = firstSeconds
     /// The person is busy with the card: it does not count down.
     private var isBusy = false
-    /// Where the card rests, while two fingers push it.
-    private var home: NSPoint?
-    private var push = CGSize.zero
+    /// Where the card rests.
+    private var home = NSPoint.zero
+    /// How far two fingers pushed it.
+    private var push: CGSize?
 
     #if DEBUG
     static var testPointer: NSPoint?
@@ -111,6 +112,7 @@ final class CaptureCard {
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
         let place = NSPoint(x: visible.maxX - Self.margin - panel.frame.width + Self.room, y: visible.minY + Self.margin - Self.room)
+        home = place
         panel.setFrameOrigin(NSPoint(x: place.x + slide, y: place.y))
         panel.alphaValue = 0
         panel.orderFrontRegardless()
@@ -179,23 +181,21 @@ final class CaptureCard {
     private func pushed(_ event: NSEvent) {
         switch event.phase {
         case .began:
-            home = panel.frame.origin
             push = .zero
             isBusy = true
         case .changed:
-            guard let home else { return }
             // The way the fingers go, whatever the scroll direction is.
             let way: CGFloat = event.isDirectionInvertedFromDevice ? 1 : -1
-            push.width += event.scrollingDeltaX * way
-            push.height += event.scrollingDeltaY * way
-            guard !Design.reducesMotion else { return }
-            let offset = offset
+            push?.width += event.scrollingDeltaX * way
+            push?.height += event.scrollingDeltaY * way
+            guard let push, !Design.reducesMotion else { return }
+            let offset = Self.offset(push)
             panel.setFrameOrigin(NSPoint(x: home.x + offset.width, y: home.y + offset.height))
         case .ended, .cancelled:
-            guard let home else { return }
-            self.home = nil
+            guard let push else { return }
+            self.push = nil
             isBusy = false
-            let offset = offset, length = hypot(offset.width, offset.height)
+            let offset = Self.offset(push), length = hypot(offset.width, offset.height)
             if event.phase == .ended, length > 50 {
                 let far = Design.reducesMotion ? 0 : 320 / length
                 return close(animated: true, away: CGSize(width: offset.width * far, height: offset.height * far))
@@ -204,14 +204,14 @@ final class CaptureCard {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.2
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                panel.animator().setFrameOrigin(home)
+                panel.animator().setFrame(NSRect(origin: home, size: panel.frame.size), display: true)
             }
         default: break
         }
     }
 
     /// One way at a time, and never up.
-    private var offset: CGSize {
+    private static func offset(_ push: CGSize) -> CGSize {
         abs(push.width) >= abs(push.height) ? CGSize(width: push.width, height: 0) : CGSize(width: 0, height: min(-push.height, 0))
     }
 

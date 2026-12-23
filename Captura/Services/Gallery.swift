@@ -87,6 +87,8 @@ enum Gallery {
         if wants("card-use") { await card(looks: false) }
         if wants("card-look") { await card(looks: true) }
         if only.contains("card-real") { await realCard(state) }
+        if wants("pinned") { await pinned(state) }
+        if wants("recents") { await recents(state) }
         if wants("record") { await record(state) }
         if wants("scroll") { await scroll() }
         if wants("player") { await player() }
@@ -491,6 +493,242 @@ enum Gallery {
             history.delete(made)
         }
         check("Recents is as before", !history.items.contains(item))
+    }
+
+    /// The card pushed away with two fingers, and kept on top.
+    private static func pinned(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") pinned: \(name) \(detail)") }
+        let history = state.historyService, screen = NSScreen.main!
+        var kept: [String] = []
+        func show(_ image: NSImage = SamplePicture.page, _ item: HistoryItem? = nil) -> CaptureCard {
+            CaptureCard.testPointer = NSPoint(x: 100, y: 500)
+            return CaptureCard.show(image, isCopied: true, isSaving: false, folder: "Desktop", actions: .init(
+                edit: {}, copy: {}, save: { nil }, prepare: {}, file: { nil },
+                keepOnTop: { kept.append("keep"); if let item { state.keepOnTop(item, from: $0) } }, delete: { kept.append("delete") }
+            ))
+        }
+        // Only made for this window, never sent to the system.
+        func swipe(_ card: CaptureCard, _ x: Double, _ y: Double) async {
+            for (phase, part) in [(1, 0.0), (2, 0.5), (2, 0.5), (4, 0)] {
+                guard let made = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 0, wheel2: 0, wheel3: 0) else { return }
+                made.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+                made.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase))
+                made.setDoubleValueField(.scrollWheelEventPointDeltaAxis1, value: y * part)
+                made.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: x * part)
+                guard let event = NSEvent(cgEvent: made) else { return }
+                card.testPanel.sendEvent(event)
+                await wait(0.03)
+                if phase == 2 { moved = card.testPanel.frame.origin }
+            }
+        }
+        var moved = NSPoint.zero
+        for (name, x, y) in [("one side", 90.0, 0.0), ("the other side", -90, 0), ("down", 5, -90), ("down", 5, 90)] {
+            let card = show()
+            await wait(0.4)
+            let home = card.testPanel.frame.origin
+            await swipe(card, x, y)
+            let isDown = x == 5, followed = isDown ? moved.y < home.y - 50 && moved.x == home.x : abs(moved.x - home.x) > 50 && moved.y == home.y
+            if isDown, moved == home {
+                // One of the two ways is up.
+                check("up does nothing", CaptureCard.current === card)
+                CaptureCard.close()
+                continue
+            }
+            check("pushed to \(name)", followed && CaptureCard.current == nil, "\(home) \(moved)")
+        }
+        var card = show()
+        await wait(0.4)
+        let home = card.testPanel.frame.origin
+        await swipe(card, 24, 0)
+        await wait(0.4)
+        check("a small push comes back", moved != home && card.testPanel.frame.origin == home && CaptureCard.current === card)
+        CaptureCard.testVoiceOver = true
+        await wait(7)
+        check("the card waits while VoiceOver runs", CaptureCard.current === card)
+        CaptureCard.testVoiceOver = false
+        CaptureCard.close()
+
+        guard let item = history.record(Capture(image: SamplePicture.page, source: "Lake")),
+              let small = history.record(Capture(image: SamplePicture.hills(NSSize(width: 700, height: 4000)), source: "Lake")) else { return }
+        func menu(_ panel: NSWindow, _ point: NSPoint) -> NSMenu? {
+            guard let event = NSEvent.mouseEvent(
+                with: .rightMouseDown, location: point, modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ) else { return nil }
+            var view = panel.contentView?.hitTest(point)
+            while let here = view { if let menu = here.menu(for: event) { return menu }; view = here.superview }
+            return nil
+        }
+        func mouse(_ panel: NSWindow, _ type: NSEvent.EventType, _ point: NSPoint, clicks: Int = 1) async {
+            NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+                eventNumber: 0, clickCount: clicks, pressure: 1
+            ).map(panel.sendEvent)
+            await wait(0.05)
+        }
+        card = show(SamplePicture.page, item)
+        await wait(0.4)
+        let center = NSPoint(x: card.testPanel.frame.width / 2, y: 90)
+        check("right-click on the card", menu(card.testPanel, center)?.items.map(\.title) == ["Keep on Top", "Delete"])
+        CaptureCard.testPointer = NSPoint(x: card.testPanel.frame.midX, y: card.testPanel.frame.midY)
+        await wait(0.4)
+        let place = card.testPanel.frame.insetBy(dx: CaptureCard.room, dy: CaptureCard.room), size = card.testPanel.frame.size
+        await picture("pinned-before", around: card.testPanel.frame)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { await mouse(card.testPanel, type, NSPoint(x: size.width - 69, y: size.height - 69)) }
+        guard let pin = PinnedPicture.all.first else { return check("the pin keeps it on top", false) }
+        await wait(0.08)
+        await picture("pinned-growing", around: NSRect(x: screen.frame.maxX - 620, y: screen.frame.minY, width: 620, height: 460))
+        await wait(0.6)
+        check("the pin keeps it on top", CaptureCard.current == nil && abs(pin.glass.maxX - place.maxX) < 1 && abs(pin.glass.minY - place.minY) < 1 && pin.glass.width <= 480 + 2 * CaptureCardModel.rim, "\(pin.glass)")
+        check("it never takes the keyboard", !pin.canBecomeKey && !pin.canBecomeMain && pin.level.rawValue < NSWindow.Level.statusBar.rawValue)
+        check("it is in pictures, the card is not", CaptureService.isShown(pin) && !CaptureService.isShown(card.testPanel))
+        await picture("pinned", around: pin.frame)
+
+        guard let handle = pin.contentView.flatMap(find) else { return check("it can be moved", false) }
+        let enter = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: pin.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)!
+        handle.mouseEntered(with: enter)
+        await wait(0.4)
+        await picture("pinned-hover", around: pin.frame)
+        check("right-click on it", menu(pin, NSPoint(x: 200, y: 100))?.items.map(\.title) == ["Copy", "Edit", "Close"])
+        func drag(from: NSPoint, by: CGSize) async {
+            let start = pin.convertPoint(toScreen: from)
+            PinHandleView.testPointer = start
+            await mouse(pin, .leftMouseDown, from)
+            for step in 1...4 {
+                PinHandleView.testPointer = NSPoint(x: start.x + by.width * CGFloat(step) / 4, y: start.y + by.height * CGFloat(step) / 4)
+                await mouse(pin, .leftMouseDragged, from)
+            }
+            await mouse(pin, .leftMouseUp, from)
+        }
+        let room = PinnedPicture.room
+        var before = pin.glass
+        await drag(from: NSPoint(x: 200, y: 100), by: CGSize(width: -300, height: 200))
+        check("it moves from anywhere", pin.glass == before.offsetBy(dx: -300, dy: 200))
+        before = pin.glass
+        await drag(from: NSPoint(x: room + 6, y: room + 6), by: CGSize(width: 160, height: 20))
+        let shape = (pin.glass.width - 16) / (pin.glass.height - 16), wanted = (before.width - 16) / (before.height - 16)
+        check("a corner makes it smaller, in the same shape", pin.glass.width == before.width - 160 && abs(shape - wanted) < 0.02 && pin.glass.maxX == before.maxX && pin.glass.maxY == before.maxY, "\(shape) \(wanted)")
+        await wait(0.2)
+        await picture("pinned-small", around: pin.frame)
+        await drag(from: NSPoint(x: pin.frame.width - room - 8, y: pin.frame.height - room - 8), by: CGSize(width: -2_000, height: -2_000))
+        check("it never gets too small", min(pin.glass.width, pin.glass.height) == 48 + 16, "\(pin.glass.size)")
+
+        state.keepOnTop(item)
+        check("the same picture only once", PinnedPicture.all.count == 1)
+        await wait(0.3)
+        for clicks in 1...2 {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { await mouse(pin, type, NSPoint(x: pin.frame.width / 2, y: room + 14), clicks: clicks) }
+        }
+        await wait(0.6)
+        let document = history.documentURL(for: item)
+        check("double-click opens the editor", EditorWindowController.isOpen(documentURL: document))
+        let editor = NSApp.windows.compactMap { $0.windowController as? EditorWindowController }.first
+        editor?.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 0, y: 0, width: 700, height: 440)))
+        editor?.window?.close()
+        await wait(0.3)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { await mouse(pin, type, NSPoint(x: room + 29, y: pin.frame.height - room - 29)) }
+        await wait(0.4)
+        check("the cross closes it", PinnedPicture.all.isEmpty && !pin.isVisible)
+
+        // From Recents, two at the same place, over a white page.
+        let white = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        white.isReleasedWhenClosed = false
+        white.backgroundColor = .white
+        white.orderFrontRegardless()
+        white.level = NSWindow.Level(floor - 1)
+        state.keepOnTop(item)
+        state.keepOnTop(small)
+        await wait(0.6)
+        await picture("pinned-two", around: NSRect(x: screen.frame.maxX - 700, y: screen.frame.minY, width: 700, height: 640))
+        history.delete(item)
+        history.delete(small)
+        check("a deleted picture leaves", PinnedPicture.all.isEmpty)
+        white.orderOut(nil)
+        await RunningWrites.finish()
+
+        card = show()
+        await wait(0.3)
+        let last = menu(card.testPanel, center)
+        if let entry = last?.items.last { NSApp.sendAction(entry.action!, to: entry.target, from: entry) }
+        await wait(0.5)
+        check("Delete on the card", kept.last == "delete" && CaptureCard.current == nil)
+        await picture("pinned-deleted", around: bottomStrip(width: 520))
+        CaptureCard.testPointer = nil
+        PinHandleView.testPointer = nil
+        for window in NSApp.windows where window !== backdrop && window is NSPanel { window.orderOut(nil) }
+
+        func find(_ view: NSView) -> PinHandleView? { (view as? PinHandleView) ?? view.subviews.lazy.compactMap(find).first }
+    }
+
+    /// What the right-click menu of Recents does, with its own clipboard and
+    /// folder.
+    private static func recents(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") recents: \(name) \(detail)") }
+        let history = state.historyService, folder = TestRun.folder.appendingPathComponent("Screens", isDirectory: true)
+        let board = NSPasteboard(name: .init("captura-test-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        state.preferences.saveDirectory = folder
+        func files() -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { !$0.hasPrefix(".") } }
+        func reads(_ data: Data?) async -> Bool {
+            guard let data, let image = NSImage(data: data) else { return true }
+            return await OCRService().recognizeText(in: image).map(\.text).joined().contains("8841")
+        }
+        let page = SamplePicture.draw(NSSize(width: 480, height: 300)) { _ in
+            NSColor.white.setFill()
+            NSRect(x: 0, y: 0, width: 480, height: 300).fill()
+            ("PIN 8841" as NSString).draw(at: NSPoint(x: 80, y: 120), withAttributes: [.font: NSFont.boldSystemFont(ofSize: 60), .foregroundColor: NSColor.black])
+        }
+        guard let item = history.record(Capture(image: page, source: "Bank")) else { return }
+        await RunningWrites.finish()
+        state.copy(item, to: board)
+        check("the number can be read before", await reads(board.data(forType: .png)))
+        let cover = AnnotationStore.makeDocument(annotations: [BlurAnnotation(bounds: CGRect(x: 60, y: 100, width: 360, height: 100), blurRadius: 24)], background: .none, padding: 0)
+        try? JSONEncoder().encode(cover).write(to: history.documentURL(for: item))
+        state.copy(item, to: board)
+        check("Copy gives the covered picture", await !reads(board.data(forType: .png)) && board.data(forType: .png) != nil)
+        await state.copyPath(item, to: board)
+        let path = board.string(forType: .string) ?? ""
+        check("Copy File Path saves first", files().count == 1 && path == folder.appendingPathComponent(files().first ?? "").path)
+        check("the saved file is covered", await !reads(try? Data(contentsOf: URL(fileURLWithPath: path))))
+        await state.copyPath(item, to: board)
+        await state.saveWithMessage(item)
+        check("one file is enough", files().count == 1 && board.string(forType: .string) == path)
+        try? Data("broken".utf8).write(to: history.documentURL(for: item))
+        try? FileManager.default.removeItem(atPath: path)
+        let count = board.changeCount
+        state.copy(item, to: board)
+        await state.copyPath(item, to: board)
+        state.keepOnTop(item)
+        check("without the edits nothing leaves", board.changeCount == count && files().isEmpty && PinnedPicture.all.isEmpty && history.exportURL(for: item) == nil)
+        await wait(0.4)
+        await picture("recents-message", around: bottomStrip(width: 520))
+
+        // The menu itself, read without opening it.
+        try? FileManager.default.removeItem(at: history.documentURL(for: item))
+        state.preferences.saveDirectory = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Desktop")
+        history.galleryItems([item] + pictures().filter(\.isRecording))
+        let window = panel(MenuBarView().environmentObject(state), radius: 14)
+        window.isReleasedWhenClosed = false
+        window.orderFrontRegardless()
+        await wait(0.8)
+        func titles(_ x: CGFloat, _ y: CGFloat) -> [String] {
+            let point = NSPoint(x: x, y: window.frame.height - y)
+            guard let event = NSEvent.mouseEvent(
+                with: .rightMouseDown, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ) else { return [] }
+            var view = window.contentView?.hitTest(point)
+            while let here = view {
+                if let menu = here.menu(for: event) {
+                    menu.update()
+                    return menu.items.map { $0.isSeparatorItem ? "-" : $0.title + ($0.isAlternate ? " (Option)" : "") }
+                }
+                view = here.superview
+            }
+            return []
+        }
+        for y in stride(from: 200, to: 320, by: 20) { print("recents menu at \(y): \(titles(60, CGFloat(y))) | \(titles(180, CGFloat(y)))") }
+        await picture("recents-menu", around: window.frame.insetBy(dx: -36, dy: -36))
+        window.orderOut(nil)
+        await self.window("recents-settings", settings(state, tab: 0))
     }
 
     private static func cardShapes(_ show: (NSImage, Bool, Bool) -> CaptureCard, _ around: (CaptureCard) -> NSRect) async {

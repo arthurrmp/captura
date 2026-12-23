@@ -28,6 +28,8 @@ run --test-recording sound &
 run --test-recording window &
 run --test-recording crash &
 run --preview-gallery "$LOGS/card-use" --only card-use &
+run --preview-gallery "$LOGS/pinned" --only pinned &
+run --preview-gallery "$LOGS/recents" --only recents &
 mkdir -p "$LOGS/captura-card-test"
 # These settings are for this run only, nothing is stored.
 run --preview-gallery "$LOGS/card-real" --only card-real -saveDirectory "file://$LOGS/captura-card-test/" \
