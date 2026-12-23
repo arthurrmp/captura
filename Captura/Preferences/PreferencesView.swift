@@ -311,8 +311,17 @@ private struct ScreenshotsPage: View {
                 .onHover { point(.file, $0) }
             }
             SettingsGroup(title: "Look") {
-                SwitchRow(title: "Shadow around windows", isOn: $preferences.includeWindowShadow).onHover { point(.window, $0) }
+                SwitchRow(
+                    title: "Shadow around windows", detail: "Hold Option while you click to do the opposite once.",
+                    isOn: $preferences.includeWindowShadow
+                )
+                .onHover { point(.window, $0) }
                 SwitchRow(title: "Round corners on areas", isOn: $preferences.roundedAreaCorners).onHover { point(.area, $0) }
+                SwitchRow(
+                    title: "Hide desktop files", detail: "Leaves out what lies on your desktop, in pictures and videos.",
+                    isOn: $preferences.hidesDesktopFiles
+                )
+                .onHover { point(.desktop, $0) }
             }
             SettingsGroup(title: "After each screenshot") {
                 SwitchRow(title: "Copy it", detail: "Ready to paste right away.", isOn: $preferences.copyToClipboardAfterCapture)
