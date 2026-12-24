@@ -88,6 +88,7 @@ enum Gallery {
         if wants("card-look") { await card(looks: true) }
         if only.contains("card-real") { await realCard(state) }
         if wants("record") { await record(state) }
+        if only.contains("record-use") { await recordingUse(state) }
         if wants("scroll") { await scroll() }
         if wants("player") { await player() }
         print("gallery: \(folder.path)")
@@ -533,29 +534,143 @@ enum Gallery {
         RecordingController.testDiscard()
         await wait(0.5)
         let region = SelectedRegion(localRect: NSRect(x: 330, y: 360, width: 700, height: 420), on: screen)
+        state.preferences.recordMicrophone = true
         RecordingController.begin(target: .region(region), preferences: state.preferences) { _, _ in }
         await wait(0.8)
         await picture("record-ready", around: around)
         if let bar = NSApp.windows.first(where: { $0 is KeyableOverlayWindow && $0.isVisible }) { await hints(bar, "record") }
+        RecordingController.testLevel(0.55)
+        await wait(0.3)
+        await picture("record-ready-voice", around: around)
         RecordingController.galleryRunning()
         await wait(0.8)
         await picture("record-running", around: around)
-        RecordingController.testDiscard()
+        for (name, line) in [("silent", MicrophoneModel.silent), ("switched", MicrophoneModel.switched), ("gone", MicrophoneModel.gone)] {
+            RecordingController.galleryRunning(line: line)
+            await wait(0.4)
+            await picture("record-\(name)", around: around)
+        }
+        RecordingController.testPause()
+        await wait(0.4)
+        await picture("record-paused", around: around)
+        RecordingController.testClose()
         for window in NSApp.windows where window !== backdrop && window is NSPanel { window.orderOut(nil) }
+        await wait(0.3)
+        state.preferences.recordMicrophone = false
+        for (index, reason) in [StopReason.windowClosed, .displayGone, .sleep, .diskFull, .unknown].enumerated() {
+            guard let message = reason.message(saved: 760) else { continue }
+            HUD.show(icon: "stop.circle", message, duration: 20)
+            await wait(0.5)
+            await picture("record-stopped-\(index + 1)", around: bottomStrip(width: 720))
+        }
+        for window in NSApp.windows where window !== backdrop && window is NSPanel { window.orderOut(nil) }
+    }
+
+    /// The countdown and a real recording of a window of our own, without
+    /// mouse and keyboard. Nothing is seen or heard at this Mac.
+    private static func recordingUse(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") recording: \(name)\(detail.isEmpty ? "" : " (\(detail))")") }
+        let region = SelectedRegion(localRect: NSRect(x: 330, y: 360, width: 700, height: 420), on: NSScreen.main!)
+        let preferences = state.preferences, folder = TestRun.folder.appendingPathComponent("captura-record-use", isDirectory: true)
+        preferences.saveDirectory = folder
+        for (name, cancel) in [("Escape", { EscapeKey.pressed() }), ("the shortcut", { RecordingController.shortcutPressed() })] {
+            RecordingController.begin(target: .region(region), preferences: preferences) { _, _ in }
+            let before = EscapeKey.isTaken
+            RecordingController.testRecord()
+            for _ in 0..<100 where !RecordingController.testIsCounting { await wait(0.01) }
+            let during = EscapeKey.isTaken
+            cancel()
+            check("\(name) cancels the countdown", !before && during && RecordingController.active == nil && !EscapeKey.isTaken)
+        }
+        preferences.recordCountdown = false
+        RecordingController.begin(target: .window(.max), preferences: preferences) { _, _ in }
+        RecordingController.testRecord()
+        for _ in 0..<100 where RecordingController.active != nil { await wait(0.05) }
+        check("Escape is given back when it cannot start", RecordingController.active == nil && !EscapeKey.isTaken)
+
+        let stage = RecordingTests.stage(NSSize(width: 500, height: 320))
+        await wait(0.5)
+        var saved: (url: URL, endedByItself: Bool)?
+        RecordingController.begin(target: .window(CGWindowID(stage.window.windowNumber)), preferences: preferences) { saved = ($0, $1) }
+        RecordingController.testRecord()
+        for _ in 0..<100 where !RecordingController.isRecording { await wait(0.05) }
+        check("Escape is given back when recording begins", RecordingController.isRecording && !EscapeKey.isTaken)
+        await wait(2)
+        stage.timer.invalidate()
+        stage.window.close()
+        for _ in 0..<100 where RecordingController.active != nil { await wait(0.1) }
+        check("a closed window ends the recording, and it is saved", saved?.endedByItself == true && saved.map { FileManager.default.fileExists(atPath: $0.url.path) } == true)
+        check("it is called after the app", saved?.url.lastPathComponent.hasPrefix("Captura 2") == true, saved?.url.lastPathComponent ?? "-")
+        await wait(0.4)
+        await picture("record-use-closed", around: bottomStrip(width: 720))
+        guard let url = saved?.url else { return }
+        // As CapturaApp does it: the player must not take the keyboard.
+        var keyCalls = 0
+        let watch = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: nil) { _ in keyCalls += 1 }
+        state.openRecording(url, takesKeyboard: false)
+        await wait(1)
+        let window = NSApp.windows.first { $0.representedURL == url }
+        check("the player opens without the keyboard", window?.isVisible == true && keyCalls == 0)
+        NotificationCenter.default.removeObserver(watch)
+        window?.close()
         await wait(0.3)
     }
 
     private static func scroll() async {
         let screen = NSScreen.main!
         let region = SelectedRegion(localRect: NSRect(x: 330, y: 360, width: 700, height: 420), on: screen)
-        ScrollCaptureController.start(region: region, uiOnly: true) { _ in }
+        let around = NSRect(x: screen.frame.minX + 250, y: screen.frame.minY + 250, width: 1060, height: 580)
+        func check(_ name: String, _ ok: Bool) { print("\(ok ? "PASS" : "FAIL") scrolling: \(name)") }
+        var done: [NSImage?] = [], stopped: [NSImage] = []
+        func start() -> ScrollCaptureController? {
+            done = []
+            stopped = []
+            ScrollCaptureController.start(region: region, uiOnly: true, onStopped: { stopped.append($0) }) { done.append($0) }
+            return ScrollCaptureController.active
+        }
+        guard let first = start() else { return check("it starts", false) }
         await wait(0.8)
-        await picture("scroll", around: NSRect(x: screen.frame.minX + 250, y: screen.frame.minY + 250, width: 1060, height: 580))
+        await picture("scroll", around: around)
+        var index = 0
+        while let name = first.testLine(index) {
+            await wait(0.35)
+            await picture("scroll-\(name)", around: around)
+            index += 1
+        }
+        first.testEscape()
+        EscapeKey.pressed()
+        await wait(0.2)
+        check("Escape with nothing captured just ends", done.count == 1 && done[0] == nil && stopped.isEmpty && !EscapeKey.isTaken)
+
+        guard let page = SamplePicture.hills(NSSize(width: 350, height: 700)).cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        func frame(_ y: Int) -> CGImage { ScrollStitcher.copyBand(of: page, fromRow: y, rows: 420)! }
+        guard let second = start() else { return check("it starts again", false) }
+        await second.testAdd(frame(0))
+        await second.testAdd(frame(120))
+        await wait(0.3)
+        await picture("scroll-preview", around: around)
+        second.testEscape()
+        EscapeKey.pressed()
+        check("Escape is given back", !EscapeKey.isTaken)
+        await wait(0.6)
+        check("Escape keeps what is there", done.isEmpty && stopped.count == 1 && ScrollCaptureController.active == nil)
+        await picture("scroll-stopped-message", around: bottomStrip(width: 720))
+
+        guard let third = start() else { return check("it starts a third time", false) }
+        await third.testAdd(frame(0))
+        await third.testAdd(frame(120))
+        third.finish(saying: ScrollCaptureController.endMessage)
+        await wait(0.6)
+        check("the end of the page gives the picture", done.count == 1 && done[0] != nil && stopped.isEmpty)
+        await picture("scroll-end-message", around: bottomStrip(width: 720))
+        HUD.show(icon: "arrow.up.and.down.text.horizontal", ScrollCaptureController.fullMessage, duration: 20)
+        await wait(0.5)
+        await picture("scroll-full-message", around: bottomStrip(width: 720))
         for window in NSApp.windows where window !== backdrop { window.orderOut(nil) }
     }
 
     private static func player() async {
-        let url = folder.appendingPathComponent("Captura 2026-12-24 at 10.30.12.mp4")
+        let url = folder.appendingPathComponent("Safari 2026-12-24 at 10.30.12.mp4")
         try? FileManager.default.removeItem(at: url)
         guard await GalleryVideo.write(SamplePicture.page, to: url) else { return }
         RecordingWindowController.show(url) { _ in }

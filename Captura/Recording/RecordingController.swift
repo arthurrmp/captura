@@ -122,7 +122,8 @@ final class RecordingController {
                 HUD.show(icon: "mic.slash", "Microphone is off for Captura in System Settings", duration: 4)
                 return
             }
-            guard model.phase == .setup else { return }
+            // Canceled while macOS asked.
+            guard model.phase == .setup, Self.active === self else { return }
             if preferences.recordCountdown {
                 countdown()
             } else {
@@ -157,7 +158,7 @@ final class RecordingController {
         lock = RecordingFiles.Lock(rawURL)
         closePreview()
         await preview?.close()
-        guard model.phase == .starting else { return }
+        guard Self.active === self else { return }
         let microphoneID = Microphones.usable(preferences.microphoneID)
         if preferences.recordMicrophone { microphoneInUse = microphoneID ?? AVCaptureDevice.default(for: .audio)?.uniqueID }
         let recorder = ScreenRecorder(rawURL: rawURL, settings: RecordingSettings(
@@ -207,6 +208,8 @@ final class RecordingController {
 
     private func everySecond() {
         updateStatusItem()
+        // macOS goes on recording the last picture of a closed window.
+        if case .window = target, StopReason.isGone(target) { return interrupted(nil) }
         if RecordingFiles.freeSpace(at: RecordingFiles.workingDirectory) < Self.minimumFreeSpace {
             interrupted(CocoaError(.fileWriteOutOfSpace))
         }
@@ -458,6 +461,8 @@ final class RecordingController {
 
     /// Always reachable, even when the bar sits behind a full screen app.
     private func showStatusItem() {
+        // Not in the menu bar of whoever uses this Mac during a test.
+        guard !TestRun.isActive else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.imagePosition = .imageLeading
         item.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
@@ -627,6 +632,7 @@ final class RecordingController {
     /// Drives the bar without mouse or keyboard, for `--test-flow`.
     static func testRecord() { active?.startPressed() }
     static func testDiscard() { active?.discard() }
+    static func testClose() { active?.close() }
     static func testPause() { active?.togglePause() }
     /// Looks like a running recording without recording, for the gallery.
     static func galleryRunning(line: String? = nil) {

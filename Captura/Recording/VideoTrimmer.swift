@@ -8,7 +8,7 @@ import AVFoundation
 /// another app can still read them. Somebody who cuts a password out of the
 /// start must not send it anyway: such a cut is encoded again.
 enum VideoTrimmer {
-    static func trim(_ asset: AVAsset, to range: CMTimeRange, into destination: URL) async throws {
+    static func trim(_ asset: AVAsset, to range: CMTimeRange, into destination: URL, progress: (@Sendable (Double) -> Void)? = nil) async throws {
         guard let picture = try await asset.loadTracks(withMediaType: .video).first else { throw RecordingError.noFrames }
         let length = try await asset.load(.duration)
         let start = max(range.start, .zero), end = min(range.end, length)
@@ -16,7 +16,7 @@ enum VideoTrimmer {
         if try await canCopy(picture, start: start, isEndCut: end < length) {
             try await RecordingFiles.export(asset, range: CMTimeRange(start: start, end: end), to: destination)
         } else {
-            try await encode(asset, picture, start: start, end: end, to: destination)
+            try await encode(asset, picture, start: start, end: end, to: destination, progress: progress)
         }
     }
 
@@ -34,7 +34,7 @@ enum VideoTrimmer {
 
     // MARK: - Encoding
 
-    private static func encode(_ asset: AVAsset, _ picture: AVAssetTrack, start: CMTime, end: CMTime, to destination: URL) async throws {
+    private static func encode(_ asset: AVAsset, _ picture: AVAssetTrack, start: CMTime, end: CMTime, to destination: URL, progress: (@Sendable (Double) -> Void)?) async throws {
         let size = try await picture.load(.naturalSize)
         let frameRate = try await picture.load(.nominalFrameRate)
         let writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
@@ -91,7 +91,7 @@ enum VideoTrimmer {
         if !pumps.isEmpty { guard sounds.startReading() else { throw RecordingError.writer(sounds.error) } }
         guard writer.startWriting() else { throw RecordingError.writer(writer.error) }
         writer.startSession(atSourceTime: start)
-        let frames = Frames(output: videoOut, input: videoIn, adaptor: adaptor, writer: writer, start: start, end: end)
+        let frames = Frames(output: videoOut, input: videoIn, adaptor: adaptor, writer: writer, start: start, end: end, progress: progress)
         await withTaskGroup(of: Void.self) { group in
             group.addTask { await frames.run() }
             for pump in pumps { group.addTask { await pump.run() } }
@@ -114,6 +114,7 @@ enum VideoTrimmer {
         let adaptor: AVAssetWriterInputPixelBufferAdaptor
         let writer: AVAssetWriter
         let start: CMTime, end: CMTime
+        let progress: (@Sendable (Double) -> Void)?
 
         func run() async {
             var waiting: (frame: CVPixelBuffer, time: CMTime)?
@@ -122,13 +123,14 @@ enum VideoTrimmer {
                 let time = max(sample.presentationTimeStamp, start)
                 if let ready = waiting, time > ready.time { await append(ready) }
                 waiting = (frame, time)
+                progress?((time - start).seconds / (end - start).seconds)
             }
             if let waiting { await append(waiting) }
             if writer.status == .writing { input.markAsFinished() }
         }
 
         private func append(_ item: (frame: CVPixelBuffer, time: CMTime)) async {
-            while writer.status == .writing, !input.isReadyForMoreMediaData { try? await Task.sleep(for: .milliseconds(2)) }
+            while writer.status == .writing, !input.isReadyForMoreMediaData { try? await Task.sleep(for: .microseconds(500)) }
             guard writer.status == .writing else { return }
             adaptor.append(item.frame, withPresentationTime: item.time)
         }

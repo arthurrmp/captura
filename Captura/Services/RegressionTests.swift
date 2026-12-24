@@ -471,7 +471,8 @@ enum RegressionTests {
             case "sound":
                 var settings = RecordingSettings()
                 settings.systemAudio = true
-                settings.microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+                // Never the real microphone: it lights the orange dot. The voice
+                // is tested with made-up sound in `RecordingTests`.
                 let recorder = ScreenRecorder(rawURL: try raw(part), settings: settings)
                 try await recorder.start(.screen(screen.displayID))
                 try await Task.sleep(for: .seconds(4))
@@ -501,6 +502,8 @@ enum RegressionTests {
                     check("most of it is there", length > 6, String(format: "%.1f of 13 s", length))
                 }
                 check("cancel deletes the file", !FileManager.default.fileExists(atPath: recorder.rawURL.path))
+            case "look": failures += try await RecordingTests.look(made(folder))
+            case "privacy": failures += try await RecordingTests.privacy(made(folder))
             default:
                 return false
             }
@@ -611,6 +614,11 @@ enum RegressionTests {
 
     /// ScreenCaptureKit does not retain the color it is given.
     private static let backdrop = CGColor(gray: 0.55, alpha: 1)
+
+    private static func made(_ folder: URL) throws -> URL {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
 
     private static func raw(_ part: String) throws -> URL {
         let url = try RecordingFiles.newRawURL().deletingLastPathComponent().appendingPathComponent("test-\(part).mov")

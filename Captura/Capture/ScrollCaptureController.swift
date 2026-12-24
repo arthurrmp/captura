@@ -423,6 +423,8 @@ final class ScrollCaptureController {
     private var controlPanel: NSPanel?
     private var previewPanel: NSPanel?
     private var holdsEscape = false
+    /// Where the bar ends. Not read from the panel: it may already have grown.
+    private var controlsRight: CGFloat?
     private var timer: Timer?
     private var autoScrollTimer: Timer?
     private var scroller: AutoScroller?
@@ -800,7 +802,7 @@ final class ScrollCaptureController {
             onDone: { [weak self] in self?.finish() },
             onCancel: { [weak self] in self?.cancel() },
             // Not from inside the layout pass that reported the size.
-            onResize: { [weak self] size in DispatchQueue.main.async { self?.resizeControls(size) } }
+            onResize: { [weak self] size in DispatchQueue.main.async { self?.placeControls(size) } }
         )
         let hosting = NSHostingView(rootView: view)
         hosting.sizingOptions = []
@@ -821,12 +823,21 @@ final class ScrollCaptureController {
         panel.isReleasedWhenClosed = false
         panel.contentView = hosting
 
-        // Below the region when there's room, above it otherwise; clamped to
-        // the screen that hosts the region.
-        let size = hosting.fittingSize
-        let bounds = controlBounds
+        controlPanel = panel
+        placeControls(hosting.fittingSize)
+        panel.orderFrontRegardless()
+    }
+
+    /// Below the region when there's room, above it otherwise; clamped to the
+    /// screen that hosts the region. The words change later; Done stays where
+    /// it is.
+    private func placeControls(_ size: CGSize) {
+        guard let panel = controlPanel, size.width > 1, size.height > 1 else { return }
+        let screen = NSScreen.screens.first { $0.displayID == region.displayID } ?? NSScreen.main
+        let bounds = screen?.visibleFrame ?? region.cocoaRect.insetBy(dx: -100, dy: -100)
+        let right = controlsRight ?? region.cocoaRect.midX + size.width / 2
         var origin = NSPoint(
-            x: region.cocoaRect.midX - size.width / 2,
+            x: right - size.width,
             y: region.cocoaRect.minY - size.height - 20 + Self.shadowRoom
         )
         if origin.y < bounds.minY + 8 {
@@ -836,22 +847,8 @@ final class ScrollCaptureController {
             origin.y = region.cocoaRect.minY + 16
         }
         origin.x = max(bounds.minX + 8, min(origin.x, bounds.maxX - size.width - 8))
-        panel.setFrameOrigin(origin)
-        panel.orderFrontRegardless()
-        controlPanel = panel
-    }
-
-    private var controlBounds: NSRect {
-        let screen = NSScreen.screens.first { $0.displayID == region.displayID } ?? NSScreen.main
-        return screen?.visibleFrame ?? region.cocoaRect.insetBy(dx: -100, dy: -100)
-    }
-
-    /// The words change; Done stays where it is.
-    private func resizeControls(_ size: CGSize) {
-        guard let panel = controlPanel, size.width > 1, panel.frame.size != size else { return }
-        let bounds = controlBounds
-        let x = max(bounds.minX + 8, min(panel.frame.maxX - size.width, bounds.maxX - size.width - 8))
-        panel.setFrame(NSRect(origin: NSPoint(x: x, y: panel.frame.minY), size: size), display: true)
+        if controlsRight == nil { controlsRight = origin.x + size.width }
+        panel.setFrame(NSRect(origin: origin, size: size), display: true)
     }
 
     /// Escape stops the session like every other capture. The person is in

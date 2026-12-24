@@ -27,6 +27,10 @@ run --test-recording pause &
 run --test-recording sound &
 run --test-recording window &
 run --test-recording crash &
+run --test-recording look &
+run --test-recording privacy &
+run --preview-gallery "$LOGS/record-use" --only record-use &
+run --preview-gallery "$LOGS/scroll" --only scroll &
 run --preview-gallery "$LOGS/card-use" --only card-use &
 mkdir -p "$LOGS/captura-card-test"
 # These settings are for this run only, nothing is stored.

@@ -171,10 +171,13 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
         model.isBusy = true
         let source = url
         Task {
-            defer { model.isBusy = false }
+            defer { model.isBusy = false; model.trimPercent = 0 }
             let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
             do {
-                try await VideoTrimmer.trim(AVURLAsset(url: source), to: range, into: temporary)
+                try await VideoTrimmer.trim(AVURLAsset(url: source), to: range, into: temporary) { [weak model] value in
+                    let percent = Int(value * 100)
+                    Task { @MainActor in if let model, model.isBusy, model.trimPercent != percent { model.trimPercent = percent } }
+                }
                 playerView.player = nil
                 // Trimming replaces the file, but the full version goes to
                 // the Trash: a wrong cut must not cost the recording.
@@ -290,6 +293,8 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
 private final class RecordingWindowModel: ObservableObject {
     @Published var isTrimming = false
     @Published var isBusy = false
+    /// Stays at 0 when the cut needs no encoding.
+    @Published var trimPercent = 0
     @Published var isTooLongForGIF = false
     @Published var gifProgress: Double?
 }
@@ -317,7 +322,9 @@ private struct RecordingRoot: View {
         ToolbarItemGroup(placement: .primaryAction) {
             // Words, because nobody expects these two behind an icon.
             Button(action: trim) {
-                Label(model.isBusy ? "Trimming\u{2026}" : "Trim", systemImage: "scissors").labelStyle(.titleAndIcon)
+                Label(!model.isBusy ? "Trim" : model.trimPercent > 0 ? "Trimming \(model.trimPercent)%" : "Trimming\u{2026}", systemImage: "scissors")
+                    .labelStyle(.titleAndIcon)
+                    .monospacedDigit()
             }
             .disabled(isLocked)
             .hint("Cut the start and the end", "\u{2318}T")

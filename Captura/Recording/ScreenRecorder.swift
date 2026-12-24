@@ -123,8 +123,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     /// Sound buffers thrown away, for the tests.
     private(set) var droppedSounds = 0
 
-    /// The capture stopped by itself: the window closed, the display went
-    /// away, the user pressed "Stop Sharing" in the menu bar, or the file
+    /// The capture stopped by itself: the display went away, the user pressed "Stop Sharing" in the menu bar, or the file
     /// could not be written. Called once, on the main queue.
     var onInterrupted: ((Error?) -> Void)?
     /// How loud the voice is, 0 to 1, some times per second. On the main queue.
@@ -173,7 +172,9 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         // colors are the same either way; 420v needs less memory.
         let showsClicks = settings.showsCursor && settings.showsClicks
         config.pixelFormat = showsClicks ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        config.colorSpaceName = CGColorSpace.itur_709
+        // Core Media's own 709: with the one from Core Graphics a middle gray
+        // plays much too bright.
+        config.colorSpaceName = CGColorSpace.coreMedia709
         config.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
         config.captureResolution = .best
         config.captureDynamicRange = .SDR

@@ -255,6 +255,107 @@ enum RecordingTests {
         return result
     }
 
+    // MARK: - With ScreenCaptureKit
+
+    /// A window of our own, behind the desktop picture where nobody sees it:
+    /// four plain colors, round corners, and something that moves.
+    static func stage(_ size: NSSize) -> (window: NSWindow, timer: Timer) {
+        let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: 100, y: 100), size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.level = NSWindow.Level(Int(CGWindowLevelForKey(.minimumWindow)) + 10)
+        let view = NSView(frame: NSRect(origin: .zero, size: size))
+        view.wantsLayer = true
+        view.layer?.cornerRadius = 40
+        view.layer?.masksToBounds = true
+        for (index, color) in stageColors.enumerated() {
+            let layer = CALayer()
+            layer.backgroundColor = Design.hex(color).cgColor
+            layer.frame = CGRect(x: CGFloat(index) * size.width / 4, y: 0, width: size.width / 4, height: size.height)
+            view.layer?.addSublayer(layer)
+        }
+        nonisolated(unsafe) let dot = CALayer()
+        dot.backgroundColor = .white
+        dot.frame = CGRect(x: 60, y: 60, width: 30, height: 30)
+        view.layer?.addSublayer(dot)
+        window.contentView = view
+        window.orderFrontRegardless()
+        var step = 0
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { _ in
+            step += 1
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            dot.frame.origin.x = 60 + CGFloat(step * 5 % Int(size.width - 160))
+            CATransaction.commit()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        return (window, timer)
+    }
+    private static let stageColors = [0xE03030, 0x30A040, 0x3050D0, 0x808080]
+
+    /// Colors, corners and speed, with and without circles around clicks.
+    static func look(_ folder: URL) async throws -> Int {
+        failures = 0
+        let size = NSSize(width: 1000, height: 640), stage = stage(size)
+        defer { stage.timer.invalidate(); stage.window.orderOut(nil) }
+        try await Task.sleep(for: .seconds(0.5))
+        for showsClicks in [true, false] {
+            var settings = RecordingSettings()
+            settings.showsClicks = showsClicks
+            settings.fps = 60
+            settings.quality = .high
+            let name = showsClicks ? "with clicks" : "without clicks"
+            let recorder = ScreenRecorder(rawURL: folder.appendingPathComponent("\(showsClicks).mov"), settings: settings)
+            try await recorder.start(.window(CGWindowID(stage.window.windowNumber)))
+            try await Task.sleep(for: .seconds(3))
+            let length = try await recorder.stop()
+            let asset = AVURLAsset(url: recorder.rawURL)
+            let frame = try await AVAssetImageGenerator(asset: asset).image(at: CMTime(seconds: 2, preferredTimescale: 600)).image
+            var stored = 0
+            if let cursor = try await asset.loadTracks(withMediaType: .video)[0].makeSampleCursorAtFirstSampleInDecodeOrder() {
+                repeat { stored += 1 } while cursor.stepInDecodeOrder(byCount: 1) == 1
+            }
+            let read = stageColors.indices.map { color(frame, at: CGPoint(x: (Double($0) + 0.5) / 4, y: 0.3)) }
+            check("the colors are right \(name)", zip(read, stageColors).allSatisfy { distance($0, $1) <= 6 }, read.map { String(format: "%06X", $0) }.joined(separator: " "))
+            let corner = color(frame, at: CGPoint(x: 0.001, y: 0.001))
+            check("round corners are graphite \(name)", distance(corner, 0x17181B) <= 5, String(format: "%06X", corner))
+            check("frames arrive \(name)", Double(stored) / length > 20, String(format: "%.0f per second, %dx%d", Double(stored) / length, frame.width, frame.height))
+        }
+        return failures
+    }
+
+    /// Notifications are left out of every video. That needs their app in the
+    /// list macOS gives, also while none is on screen.
+    static func privacy(_ folder: URL) async throws -> Int {
+        failures = 0
+        let content = try await CaptureService.shareableContent()
+        check("notifications can be left out", content.applications.contains { $0.bundleIdentifier == "com.apple.notificationcenterui" })
+        guard let screen = NSScreen.main else { return 1 }
+        var settings = RecordingSettings()
+        settings.hidesDesktopFiles = true
+        settings.quality = .small
+        let recorder = ScreenRecorder(rawURL: folder.appendingPathComponent("privacy.mov"), settings: settings)
+        try await recorder.start(.screen(screen.displayID))
+        try await Task.sleep(for: .seconds(1.5))
+        let length = try await recorder.stop()
+        check("recording works with the desktop files hidden", length > 1)
+        return failures
+    }
+
+    private static func color(_ image: CGImage, at point: CGPoint) -> Int {
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: ImageEncoder.sRGB, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.interpolationQuality = .none
+        let x = (point.x * Double(image.width)).rounded(.down), y = (point.y * Double(image.height)).rounded(.down)
+        context.draw(image, in: CGRect(x: -x, y: y - Double(image.height) + 1, width: Double(image.width), height: Double(image.height)))
+        return Int(pixel[0]) << 16 | Int(pixel[1]) << 8 | Int(pixel[2])
+    }
+
+    private static func distance(_ a: Int, _ b: Int) -> Int {
+        [16, 8, 0].map { abs((a >> $0 & 255) - (b >> $0 & 255)) }.max()!
+    }
+
     // MARK: - Made-up recordings
 
     /// A picture that shows `number` as ten black or white bars.
