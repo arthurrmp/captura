@@ -701,7 +701,7 @@ private struct OverlayMessage: View {
             }
             Button(action: onCancel) {
                 HStack(spacing: 6) {
-                    Text("esc")
+                    Text("Esc")
                         .font(.system(size: 11, weight: .semibold))
                         .padding(.horizontal, 7)
                         .frame(height: 20)

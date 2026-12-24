@@ -55,12 +55,12 @@ struct StopRecordingIntent: AppIntent {
 }
 
 enum ShortcutProblem: String, Error, CustomLocalizedStringResourceConvertible {
-    case canceled = "You canceled the capture, so there is nothing to give back."
+    case canceled = "You canceled, so there is nothing to give back."
     case other = "You chose something else, so there is nothing to give back."
-    case busy = "Captura is busy with another capture. Finish that one and try again."
-    case failed = "The capture did not work. Please try again."
+    case busy = "Captura is busy. Finish that first and try again."
+    case failed = "The picture could not be taken. Please try again."
     case noPermission = "Captura may not see the screen yet. Allow it in the window of Captura and try again."
-    case noArea = "There is no earlier area. Capture an area once, then this works."
+    case noArea = "There is no earlier area yet. Take a screenshot of an area once, then this works."
     case noText = "There is no text in that area."
     case unreadable = "The text could not be read. Please try again."
     case recording = "Captura is already recording."

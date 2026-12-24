@@ -1037,7 +1037,7 @@ enum Gallery {
         card = show(SamplePicture.page, item)
         await wait(0.4)
         let center = NSPoint(x: card.testPanel.frame.width / 2, y: 90)
-        check("right-click on the card", menu(card.testPanel, center)?.items.map(\.title) == ["Keep on Top", "Delete"])
+        check("right-click on the card", menu(card.testPanel, center)?.items.map(\.title) == ["Keep on top", "Move to the Trash"])
         CaptureCard.testPointer = NSPoint(x: card.testPanel.frame.midX, y: card.testPanel.frame.midY)
         await wait(0.4)
         let place = card.testPanel.frame.insetBy(dx: CaptureCard.room, dy: CaptureCard.room), size = card.testPanel.frame.size
@@ -1469,6 +1469,21 @@ enum Gallery {
                 print("\(isThere(history.documentURL(for: item)) ? "PASS" : "FAIL") quit: the marks are kept")
                 let seconds = Date().timeIntervalSince(start)
                 print("\(seconds < (isStuck ? 9 : 4) ? "PASS" : "FAIL") quit: \(isStuck ? "never waits for ever" : "at once when all is written") (\(seconds) s)")
+            }
+        }
+        if !isStuck {
+            // In the middle of a scrolling capture, with two pictures joined.
+            ScrollCaptureController.start(
+                region: SelectedRegion(localRect: NSRect(x: 100, y: 100, width: 300, height: 300), on: NSScreen.main!), uiOnly: true,
+                onStopped: { history.record(Capture(image: $0, source: "Scrolled")) }
+            ) { _ in }
+            if let page = SamplePicture.hills(NSSize(width: 300, height: 600)).cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                for y in [0, 120] {
+                    if let frame = page.cropping(to: CGRect(x: 0, y: y, width: 600, height: 600)) { await ScrollCaptureController.active?.testAdd(frame) }
+                }
+            }
+            NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+                MainActor.assumeIsolated { print("\(history.items.contains { $0.id.hasPrefix("Scrolled") } ? "PASS" : "FAIL") quit: the scrolled page is kept") }
             }
         }
         if isStuck {

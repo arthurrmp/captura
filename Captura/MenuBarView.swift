@@ -28,7 +28,7 @@ struct MenuBarView: View {
                 HStack(spacing: 8) {
                     tile("Area", "rectangle.dashed", \.areaHotkey, appState.startPhoto)
                     tile("Window", "macwindow", \.windowHotkey, appState.startPhoto)
-                    tile("Screen", "display", \.fullscreenHotkey, appState.startFullscreenCapture)
+                    tile("Screen", "display", \.fullscreenHotkey, appState.startFullscreenCapture).hint("The whole screen")
                     tile("Scroll", "arrow.up.and.down.text.horizontal", \.scrollCaptureHotkey, appState.startScrollCapture)
                 }
                 record
@@ -153,7 +153,7 @@ private struct RecentCapturesSection: View {
     var body: some View {
         if !history.items.isEmpty {
             VStack(alignment: .leading, spacing: 7) {
-                Text("Recent")
+                Text("Recents")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Design.quiet)
 
@@ -193,17 +193,21 @@ private struct RecentCapturesSection: View {
             Button("Copy") { leave { appState.copy(item) } }
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
         } else {
-            Button("Open in Editor") { leave { appState.openFromHistory(item) } }
+            Button("Open in the editor") { leave { appState.openFromHistory(item) } }
             Button("Copy") { leave { appState.copy(item) } }
                 .modifierKeyAlternate(.option) {
-                    Button("Copy File Path") { leave { Task { await appState.copyPath(item) } } }
+                    Button("Copy file path") { leave { Task { await appState.copyPath(item) } } }
                 }
             Button("Save to \(appState.folderName)") { leave { Task { await appState.saveWithMessage(item) } } }
-            Button("Keep on Top") { leave { appState.keepOnTop(item) } }
+            Button("Keep on top") { leave { appState.keepOnTop(item) } }
         }
         Divider()
-        Button(item.isRecording ? "Move to Trash" : "Delete", role: .destructive) { history.delete(item) }
-        Button("Delete All", role: .destructive) { history.clear() }
+        Button("Move to the Trash", role: .destructive) { history.delete(item) }
+        // Not "Delete": what is in the person's folder stays there.
+        Button("Clear Recents", role: .destructive) {
+            history.clear()
+            HUD.show(icon: "trash", "Recents cleared. Saved files and videos stay in their folder", duration: 3)
+        }
     }
 }
 

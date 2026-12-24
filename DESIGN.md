@@ -69,7 +69,8 @@ Never put squarish corners on a one-row glass bar.
 ## Choosing and capturing
 
 - **The screen stands still for a photo and for text.** The picture on the screen
-  is the picture in the file. Video and Scroll are live.
+  is the picture in the file. Only a clicked window is taken live and by itself,
+  because something may cover it. Video and Scroll are live.
 - **The magnifier comes only with the arrow keys**, and the long crosshair lines
   leave while it is there. One thing replaces another.
 - **Under 4 points is a shaking hand, not a move.**
@@ -115,6 +116,10 @@ Never put squarish corners on a one-row glass bar.
   for rows, 12 for help text, 11 at the smallest.
 
 ## Words
+
+One name for one thing: Recents, screenshot (a picture Captura took), picture, cover
+(blurred or solid), whole screen, "Move to the Trash". Menus use sentence case too.
+Never "capture", "image" or "preferences" where people read it.
 
 Short, everyday words. Say what happens for the person: "Copy text from the
 screen", not "OCR". Sentence case. No middle dots or slogans.

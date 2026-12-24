@@ -211,7 +211,7 @@ final class EditorWindowController: NSWindowController {
             let widths = canvasView.strokeWidths, newWidth = min(widths.upperBound, max(widths.lowerBound, state.strokeWidth + delta))
             guard newWidth != state.strokeWidth else { return }
             state.strokeWidth = newWidth
-            state.showToast(icon: "lineweight", "Stroke \(Int(newWidth)) pt")
+            state.showToast(icon: "lineweight", "Thickness \(Int(newWidth))")
         }
         canvasView.onTextSelected = { [weak self] text in
             guard let self else { return }
@@ -831,7 +831,7 @@ final class EditorWindowController: NSWindowController {
 
         // Fresh detection for the current image.
         liftSession = nil
-        state.showToast(icon: "person.and.background.dotted", "Detecting subjects\u{2026}")
+        state.showToast(icon: "person.and.background.dotted", "Looking for people and things\u{2026}")
         let original = canvasView.image
         guard let cgImage = original.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
 
@@ -861,7 +861,7 @@ final class EditorWindowController: NSWindowController {
 
             guard let self else { return }
             guard let (observation, handler, hits) = result else {
-                state.showToast(icon: "person.slash", "No subject found")
+                state.showToast(icon: "person.slash", "Nothing found to cut out")
                 return
             }
             guard canvasView.image === original else { return }
@@ -871,7 +871,7 @@ final class EditorWindowController: NSWindowController {
                 applyLift(chosen: [0])
             } else {
                 enterSubjectPicking(liftSession!)
-                state.showToast(icon: "person.2", "\(hits.count) subjects. Click to choose, Return applies")
+                state.showToast(icon: "person.2", "\(hits.count) found. Click to choose, then press Return")
             }
         }
     }
@@ -1010,7 +1010,7 @@ final class EditorWindowController: NSWindowController {
                     // Not when something of it was covered meanwhile.
                     if covers == canvasView.coveredAreas { Clipboard.copy(translated.joined(separator: "\n\n")) }
                     Haptics.tap()
-                    state.showToast(icon: "translate", "Translated in place. \u{2318}T restores")
+                    state.showToast(icon: "translate", "Translated. \u{2318}T brings the original back")
                 }
             }
 
@@ -1151,7 +1151,7 @@ final class EditorWindowController: NSWindowController {
             cutouts.setObject(true, forKey: image)
             canvasView.applyImageTransition(to: image, shiftingAnnotationsBy: origin)
             Haptics.tap()
-            state.showToast(icon: "person.and.background.dotted", "Background removed. U restores")
+            state.showToast(icon: "person.and.background.dotted", "Background removed. U brings it back")
         }
     }
 
@@ -1264,11 +1264,11 @@ final class EditorWindowController: NSWindowController {
         if let url = URL(string: payload), let scheme = url.scheme,
            ["http", "https", "mailto", "tel", "facetime"].contains(scheme.lowercased()) {
             NSWorkspace.shared.open(url)
-            state.showToast(icon: "qrcode", "Opened QR link")
+            state.showToast(icon: "qrcode", "Link opened")
         } else {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(payload, forType: .string)
-            state.showToast(icon: "doc.on.clipboard.fill", "QR contents copied")
+            state.showToast(icon: "doc.on.clipboard.fill", "Code copied")
         }
     }
 
@@ -1409,7 +1409,7 @@ final class EditorWindowController: NSWindowController {
             case .failure(let error):
                 let alert = NSAlert()
                 alert.alertStyle = .warning
-                alert.messageText = "Couldn't Save Image"
+                alert.messageText = "The picture could not be saved"
                 alert.informativeText = error.localizedDescription
                 alert.runModal()
             }

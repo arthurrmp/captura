@@ -74,7 +74,7 @@ struct GeneralStage: View {
                 .background { Color.black.opacity(0.28).padding(.leading, -bleed) }
 
                 VStack(alignment: .leading, spacing: 9) {
-                    Text("Recent").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.7))
+                    Text("Recents").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.7))
                     HStack(spacing: 8) {
                         thumbnail(SamplePicture.page)
                         thumbnail(SamplePicture.lake(.evening))

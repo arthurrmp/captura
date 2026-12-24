@@ -148,7 +148,7 @@ final class HistoryService: ObservableObject {
             self?.unsaved[name] = nil
             guard !isSaved else { return }
             self?.items.removeAll { $0.id == name }
-            HUD.show(icon: "externaldrive.badge.exclamationmark", "The capture could not be kept in Recents. Is the disk full?", duration: 4)
+            HUD.show(icon: "externaldrive.badge.exclamationmark", "The picture could not be kept in Recents. Is the disk full?", duration: 4)
         }
         return item
     }

@@ -15,17 +15,9 @@ enum RecordingQuality: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .small: "Small file"
+        case .small: "Small"
         case .balanced: "Balanced"
-        case .high: "Best quality"
-        }
-    }
-
-    var detail: String {
-        switch self {
-        case .small: "Standard resolution, up to 1080p. Easiest to send."
-        case .balanced: "Sharp text, up to 1440p. Good for almost everything."
-        case .high: "Full Retina resolution, up to 4K. Bigger files."
+        case .high: "Best"
         }
     }
 
@@ -224,10 +216,11 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     /// What is left out was decided at the start. An editor that was opened, or
     /// a picture that was put on top since then, is on the screen and belongs
     /// in the video.
-    func lookAgain() async {
+    @discardableResult
+    func lookAgain() async -> Bool {
         guard let stream, let displayID, let content = try? await CaptureService.shareableContent(),
-              let display = content.displays.first(where: { $0.displayID == displayID }) else { return }
-        try? await stream.updateContentFilter(CaptureService.filter(display, in: content, video: true, hidesDesktopFiles: settings.hidesDesktopFiles))
+              let display = content.displays.first(where: { $0.displayID == displayID }) else { return false }
+        return (try? await stream.updateContentFilter(CaptureService.filter(display, in: content, video: true, hidesDesktopFiles: settings.hidesDesktopFiles))) != nil
     }
 
     /// Goes on with another microphone, in the same file.

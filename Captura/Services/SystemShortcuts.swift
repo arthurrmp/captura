@@ -74,16 +74,15 @@ enum SystemShortcuts {
 
         let combos = conflicts.map(\.combo.displayString).joined(separator: " and ")
         let alert = NSAlert()
-        alert.messageText = "Fix screenshot shortcut conflict?"
-        alert.informativeText = conflicts.count == 1
-            ? "\(combos) is a Captura shortcut, but macOS's built-in screenshot shortcut on the same keys is still on, so pressing it fires both. Turn the built-in one off? You can re-enable it anytime in System Settings > Keyboard > Keyboard Shortcuts > Screenshots."
-            : "\(combos) are Captura shortcuts, but macOS's built-in screenshot shortcuts on the same keys are still on, so pressing them fires both. Turn the built-in ones off? You can re-enable them anytime in System Settings > Keyboard > Keyboard Shortcuts > Screenshots."
-        alert.addButton(withTitle: "Turn Off")
-        alert.addButton(withTitle: "Keep Both")
+        // The same words as in the settings.
+        alert.messageText = "macOS also uses \(combos)"
+        alert.informativeText = "Pressing \(conflicts.count == 1 ? "it" : "them") starts both apps. Turn off the macOS \(conflicts.count == 1 ? "one" : "ones")? You can turn \(conflicts.count == 1 ? "it" : "them") on again in System Settings, under Keyboard."
+        alert.addButton(withTitle: "Turn off")
+        alert.addButton(withTitle: "Keep both")
         NSApp.activate(ignoringOtherApps: true)
         if alert.runModal() == .alertFirstButtonReturn {
             turnOff(conflicts)
-            HUD.show(icon: "keyboard", "Built-in shortcut\(conflicts.count == 1 ? "" : "s") turned off")
+            HUD.show(icon: "keyboard", "Only Captura answers to \(combos) now")
         }
     }
 }

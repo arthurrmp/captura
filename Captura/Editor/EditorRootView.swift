@@ -539,7 +539,7 @@ private struct TranslateLanguagePopover: View {
                     Text("From")
                         .foregroundStyle(.secondary)
                     Picker("From", selection: $source) {
-                        Text("Auto-detect").tag(Locale.Language?.none)
+                        Text("Find the language").tag(Locale.Language?.none)
                         Divider()
                         ForEach(languages, id: \.maximalIdentifier) { language in
                             Text(Self.displayName(language)).tag(Optional(language))

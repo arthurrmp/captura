@@ -104,7 +104,7 @@ final class CaptureCard {
         ))
         host.sizingOptions = []
         host.makeMenu = { [weak self] in
-            QuickMenu([("Keep on Top", { self?.keepOnTop() }), ("Delete", { self?.delete() })]) { self?.isBusy = $0 }
+            QuickMenu([("Keep on top", { self?.keepOnTop() }), ("Move to the Trash", { self?.delete() })]) { self?.isBusy = $0 }
         }
         panel.contentView = host
         panel.onScroll = { [weak self] in self?.pushed($0) }

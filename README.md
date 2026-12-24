@@ -26,6 +26,7 @@
 - **The screen stands still** while you choose a photo or text: what you saw is what you get
 - **Window capture**, one click on the window, with its shadow or without. Hold <kbd>⌥</kbd> while you click to do the opposite once
 - **Fullscreen capture** of the display under the cursor. While choosing what to capture, the same shortcut again takes the whole screen, for a photo or a video
+- A clicked window is taken by itself, as it is at that moment, also when something covers it
 - **Exact**: areas are whole pixels, and shadows between windows are in the picture like on the screen
 - **Hide desktop files**, if you like, in pictures and videos
 - **Scrolling capture**, select a region, scroll through the content (or let Captura scroll for you), and it becomes one tall image. Sticky headers appear exactly once. When the page stops matching it goes back a little by itself, and it always says where a picture ends
@@ -33,7 +34,7 @@
 - **Copy text from the screen**: a paragraph arrives as one line, tables paste into Numbers and Excel, and lists, code and commands keep their lines. Drag over a QR code and its link is copied
 - **Self-timer** (3s / 10s) with a click-to-cancel countdown, timing starts *after* you pick the area or window, so menus and hover states can be staged
 - **Color picker** with a magnifying loupe, copies the exact hex value, multi-display aware
-- Captures render at the display's native pixel scale and never include Captura's own windows
+- Pictures have the full sharpness of the display. Captura's bars, card and messages are never in them. Its normal windows, and pictures you keep on top, are
 
 ### Record the screen
 - **Record an area, a window, or a whole screen**: choose Video in the bar, then drag, click a window, or press Whole screen
@@ -70,7 +71,7 @@ A full-bleed canvas under floating Liquid Glass palettes:
 - **Covers**: blur something, or pick a color to put a solid cover over it. The blur gets stronger with the size of the area. Use a solid cover for passwords and keys: nothing of the original is in it. Copy text, Translate and the QR check never see what is covered
 - **Hide private details** (<kbd>F</kbd>): covers faces, emails, phone numbers, card numbers and long keys, all on your Mac. It cannot find everything, so please check the rest
 - **Two pictures in one**: paste a picture or drop one on the open editor, on the side where you want it
-- **Curved arrows**: drag an arrow's midpoint to bend it (the head follows the tangent); drag it back to snap straight. Adjustable arrowhead size
+- **Curved arrows**: drag an arrow's midpoint to bend it (the head follows the tangent); drag it back to snap straight.
 - **Expandable canvas**: drag annotations past the image edges and the capture grows to fit them, filled with the screenshot's own dominant border color, so the growth looks like the page simply continues
 - **Crop** with rule-of-thirds grid, <kbd>⏎</kbd> applies, fully undoable
 - **Live Text (OCR)**: <kbd>⌘R</kbd> highlights recognized text in place; drag across exactly what you want copied
@@ -81,7 +82,7 @@ A full-bleed canvas under floating Liquid Glass palettes:
 - Full undo/redo across annotations, edits, and crops; toast feedback; haptic ticks on tool changes
 
 ### App
-- **0.0% CPU when idle**, measured, not marketing: everything is event-driven (Carbon hotkey handlers, TCC state read on app activation, timers exist only during a capture and while its card is on screen). No polling, anywhere
+- **0.0% CPU when idle**, measured, not marketing: everything is event-driven (Carbon hotkey handlers, TCC state read on app activation, timers exist only while you capture or record and while the card is on screen, and one cleans Recents once a day). No polling, anywhere
 - Lives in the menu bar; global hotkeys take effect immediately when changed
 - Launch at login via `SMAppService`
 - Onboarding flow for the Screen Recording permission
@@ -102,7 +103,7 @@ A full-bleed canvas under floating Liquid Glass palettes:
 | <kbd>⌥⇧⌘5</kbd> | Record the screen, press again to stop |
 | <kbd>⌥⇧⌘E</kbd> | Edit the last screenshot |
 
-All rebindable in Preferences.
+All of them can be changed in Settings.
 
 ### Editor
 

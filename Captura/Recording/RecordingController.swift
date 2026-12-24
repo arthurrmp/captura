@@ -503,7 +503,7 @@ final class RecordingController {
         statusItem?.button?.image = NSImage(
             systemSymbolName: paused ? "pause.circle.fill" : "stop.circle.fill",
             accessibilityDescription: paused ? "Recording paused" : "Recording"
-        )?.withSymbolConfiguration(.init(paletteColors: [.white, paused ? .systemOrange : .systemRed]))
+        )?.withSymbolConfiguration(.init(paletteColors: [.white, paused ? .systemGray : .systemRed]))
     }
 
     private func removeStatusItem() {
@@ -720,7 +720,7 @@ private struct RecordingBorder: View {
 
     var body: some View {
         AreaFrame(
-            color: model.phase == .recording ? Design.live : model.phase == .paused ? .orange : .white
+            color: model.phase == .recording ? Design.live : .white
         )
     }
 }
@@ -830,10 +830,10 @@ private struct RecordingBar: View {
         separator
         TimelineView(.periodic(from: .now, by: 0.5)) { _ in
             HStack(spacing: 7) {
-                Circle().fill(paused ? .orange : Design.live).frame(width: 9, height: 9)
+                Circle().fill(paused ? .white : Design.live).frame(width: 9, height: 9)
                 Text((paused ? "Paused " : "") + RecordingModel.clock(model.elapsed))
                     .font(.system(size: 14, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(paused ? .orange : .white)
+                    .foregroundStyle(.white)
             }
         }
         if model.hasMicrophone { MicrophoneState(model: model.microphone, isPaused: paused) }

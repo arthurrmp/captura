@@ -250,8 +250,8 @@ private struct GeneralPage: View {
                 SettingsRow(title: "Save to", detail: folder) {
                     Button("Change\u{2026}", action: chooseFolder).buttonStyle(.quiet)
                 }
-                SettingsRow(title: "Keep recents for", detail: used) {
-                    InkMenu(label: "Keep recents for", options: Preferences.recentsChoices.map { ($0.days, $0.title) }, selection: $preferences.recentsDays)
+                SettingsRow(title: "Keep Recents for", detail: used) {
+                    InkMenu(label: "Keep Recents for", options: Preferences.recentsChoices.map { ($0.days, $0.title) }, selection: $preferences.recentsDays)
                 }
                 .task { usedBytes = await appState.historyService.usedBytes() }
             }
@@ -367,7 +367,7 @@ private struct RecordingPage: View {
             SettingsGroup(title: "Video") {
                 SettingsRow(title: "Quality", detail: quality) {
                     Choice(
-                        label: "Quality", options: [(.small, "Small"), (.balanced, "Balanced"), (.high, "Best")],
+                        label: "Quality", options: RecordingQuality.allCases.map { ($0, $0.title) },
                         selection: $preferences.recordQuality
                     )
                 }
@@ -482,7 +482,7 @@ struct ShortcutConflictNote: View {
             HStack(spacing: 14) {
                 Image(systemName: conflicts.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                     .font(.system(size: 17))
-                    .foregroundStyle(conflicts.isEmpty ? Design.ink : .orange)
+                    .foregroundStyle(Design.ink)
                 RowText(
                     title: conflicts.isEmpty ? "Only Captura answers to \(keys) now" : "macOS also uses \(keys)",
                     detail: conflicts.isEmpty

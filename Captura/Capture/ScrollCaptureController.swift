@@ -525,7 +525,7 @@ final class ScrollCaptureController {
                     Task { @MainActor [weak self] in self?.captureTick() }
                 }
             } catch {
-                fail("Capture failed")
+                fail("The picture could not be taken. Please try again")
             }
         }
     }
@@ -539,7 +539,7 @@ final class ScrollCaptureController {
             guard let frame = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) else {
                 // The display went away, or something like it.
                 failedPictures += 1
-                if failedPictures == 10 { hasContent ? cancel() : fail("Capture failed") }
+                if failedPictures == 10 { hasContent ? cancel() : fail("The picture could not be taken. Please try again") }
                 return
             }
             failedPictures = 0
@@ -987,7 +987,7 @@ private struct ScrollControlPanel: View {
             BarIcon(icon: "xmark", label: "Cancel", keys: "Esc", action: onCancel)
             HStack(spacing: 7) {
                 if model.line.isWarning {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.white)
                 }
                 Text(model.line.rawValue)
             }
@@ -999,11 +999,11 @@ private struct ScrollControlPanel: View {
                 Label(model.autoScrolling ? "Pause" : "Scroll for me", systemImage: model.autoScrolling ? "pause.fill" : "arrow.down")
             }
             .buttonStyle(.ink(.plain, height: Bar.control))
-            .hint("Captura scrolls the page itself (needs the Accessibility permission)")
+            .hint(model.autoScrolling ? "Pause" : ScreenPermissions.accessibilityTrusted ? "Captura scrolls the page for you" : "Captura scrolls the page for you. macOS asks for Accessibility first")
 
             Button("Done", action: onDone)
                 .buttonStyle(.ink(.filled, height: Bar.control))
-                .hint("Finish and open the picture")
+                .hint("Finish the picture")
         }
         .padding(Bar.padding)
         .floatingBar()
