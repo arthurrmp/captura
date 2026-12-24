@@ -95,6 +95,7 @@ enum Gallery {
         if wants("card-look") { await card(looks: true) }
         if only.contains("card-real") { await realCard(state) }
         if wants("pinned") { await pinned(state) }
+        if only.contains("old") { await oldRecents(state) }
         if wants("recents") { await recents(state) }
         if wants("text") { await text(state) }
         if wants("open") { await open(state) }
@@ -759,6 +760,44 @@ enum Gallery {
         check("tab passes over video", changed == [.scroll])
         if let bar { await picture("modes-recording", around: bar.frame.insetBy(dx: -20, dy: -20)) }
         CaptureModePicker.hide()
+    }
+
+    /// An update must not lose or change what people already have. Give it a
+    /// COPY of a real Recents folder: `-oldRecents <folder>`, the one that has
+    /// `Captura/History` in it.
+    private static func oldRecents(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") old Recents: \(name) \(detail)") }
+        guard let path = UserDefaults.captura.string(forKey: "oldRecents"), !path.contains("Application Support") else { return check("a copy is given", false) }
+        let folder = URL(fileURLWithPath: path), directory = folder.appendingPathComponent("Captura/History")
+        // Marks without a picture are left from older versions; those may go.
+        func names() -> Set<String> {
+            let all = Set((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
+            return all.filter { $0.hasSuffix(".png") || $0.hasSuffix(".captura") && all.contains($0.replacingOccurrences(of: ".captura", with: ".png")) }
+        }
+        func bytes() -> [String: Data] { Dictionary(uniqueKeysWithValues: names().compactMap { name in (try? Data(contentsOf: directory.appendingPathComponent(name))).map { (name, $0) } }) }
+        let before = bytes(), started = Date()
+        let history = HistoryService(folder: folder)
+        history.keepsDays = 365
+        for _ in 0..<200 where history.items.isEmpty { await wait(0.02) }
+        check("all are listed", history.items.count == before.keys.filter { $0.hasSuffix(".png") }.count, "\(history.items.count) in \(String(format: "%.2f", Date().timeIntervalSince(started))) s")
+        await history.clean()
+        check("cleaning takes nothing away", bytes() == before)
+        var slowest = 0.0, unreadable: [String] = []
+        for item in history.items {
+            let start = Date()
+            await history.loadThumbnail(of: item)
+            slowest = max(slowest, Date().timeIntervalSince(start))
+            if history.finished(item) == nil || history.exportURL(for: item) == nil { unreadable.append(item.id) }
+        }
+        check("all can be opened, copied and dragged", unreadable.isEmpty, "\(unreadable), slowest small picture \(String(format: "%.2f", slowest)) s")
+        for item in history.items where FileManager.default.fileExists(atPath: history.documentURL(for: item).path) {
+            guard let image = history.image(for: item) else { continue }
+            let editor = EditorWindowController(image: image, ocrService: OCRService(), preferences: state.preferences, documentURL: history.documentURL(for: item), copiesOnOpen: false)
+            let marks = editor.testCanvas.annotations.count
+            editor.window?.close()
+            check("marks come back", marks > 0 || (try? Data(contentsOf: history.documentURL(for: item)))?.isEmpty == false, "\(item.id): \(marks)")
+        }
+        check("looking changes nothing", bytes() == before)
     }
 
     /// The new screenshot in the corner, with a made-up pointer. Nothing is

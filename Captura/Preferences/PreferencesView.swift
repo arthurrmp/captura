@@ -251,7 +251,7 @@ private struct GeneralPage: View {
                     Button("Change\u{2026}", action: chooseFolder).buttonStyle(.quiet)
                 }
                 SettingsRow(title: "Keep recents for", detail: used) {
-                    InkMenu(label: "Keep recents for", options: [(1, "A day"), (7, "A week"), (30, "A month")], selection: $preferences.recentsDays)
+                    InkMenu(label: "Keep recents for", options: Preferences.recentsChoices.map { ($0.days, $0.title) }, selection: $preferences.recentsDays)
                 }
                 .task { usedBytes = await appState.historyService.usedBytes() }
             }

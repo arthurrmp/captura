@@ -22,23 +22,28 @@
 ## Features
 
 ### Capture
-- **Area capture** with crosshair, live dimensions, edge guides, and a refined capture flash, hold <kbd>⌥</kbd> to expand from center, <kbd>⇧</kbd> for a square
-- **Window capture**, one click on the window, with optional drop-shadow backdrop, works across displays
+- **Area capture** with crosshair, live size and edge guides. Hold <kbd>⌥</kbd> to grow from the center, <kbd>⇧</kbd> for a square, <kbd>Space</kbd> to move the area. The arrow keys move the pointer by one pixel, with <kbd>⇧</kbd> by ten, and show a magnifier
+- **The screen stands still** while you choose a photo or text: what you saw is what you get
+- **Window capture**, one click on the window, with its shadow or without. Hold <kbd>⌥</kbd> while you click to do the opposite once
 - **Fullscreen capture** of the display under the cursor. While choosing what to capture, the same shortcut again takes the whole screen, for a photo or a video
-- **Scrolling capture**, select a region, scroll through the content (or press Auto and let Captura scroll for you, ending automatically at the bottom), and it stitches into one tall image. Detects sticky headers/footers so they appear exactly once
+- **Exact**: areas are whole pixels, and shadows between windows are in the picture like on the screen
+- **Hide desktop files**, if you like, in pictures and videos
+- **Scrolling capture**, select a region, scroll through the content (or let Captura scroll for you), and it becomes one tall image. Sticky headers appear exactly once. When the page stops matching it goes back a little by itself, and it always says where a picture ends
 - **Repeat last area**, instantly re-capture the previous selection, no UI
-- **Capture Text (OCR)**, select any area and its text lands straight on the clipboard
+- **Copy text from the screen**: a paragraph arrives as one line, tables paste into Numbers and Excel, and lists, code and commands keep their lines. Drag over a QR code and its link is copied
 - **Self-timer** (3s / 10s) with a click-to-cancel countdown, timing starts *after* you pick the area or window, so menus and hover states can be staged
-- **Color picker** with a magnifying loupe, copies the hex value with a confirmation HUD, multi-display aware
+- **Color picker** with a magnifying loupe, copies the exact hex value, multi-display aware
 - Captures render at the display's native pixel scale and never include Captura's own windows
 
 ### Record the screen
 - **Record an area, a window, or a whole screen**: choose Video in the bar, then drag, click a window, or press Whole screen
-- **Microphone and Mac sound**, mixed into one track so every app plays both
+- **Microphone and Mac sound**, mixed into one track so every app plays both. The microphone icon moves with your voice, and the bar says so when it hears nothing. Choose the microphone in Options
+- **Private**: notifications never appear in a recording, and trimming really removes what you cut
 - **Pause and resume**, click highlights, optional countdown, 30 or 60 fps
 - **Light files**: three quality levels, H.264 MP4 that plays everywhere
 - **Trim**, **Make GIF**, copy, share or drag out from the player that opens afterwards. The GIF only stores what changed between frames
 - **Hard to lose**: the file is written in pieces, so a recording cut short by a crash is recovered on the next launch, and a full disk stops and saves it. Recordings go to your save folder and are never deleted by Captura
+- When a recording ends by itself, Captura says why and how much was saved
 - Screenshots keep working while a recording runs, and Captura's own controls never show in the video
 
 ### Small files
@@ -49,15 +54,22 @@
 
 ### After the capture
 - **A card in the corner** shows the new screenshot for 6 seconds, and longer while the pointer is on it: copy, edit, save, or drag it straight into another app. It never takes the keyboard. Prefer the editor right away? There is a switch in Settings, Screenshots
-- **History**, the last 30 captures and recordings in the menu bar panel: click to re-edit, drag out to share the edited version, right-click for Finder
-- **Auto-save**, optionally write every capture to your save folder as it happens
+- **Keep on top**: press the pin on the card and the picture floats above your other windows while you work
+- **Recents** in the menu bar panel, for a day, a week, a month or a year: click to edit again, drag out to share, right-click to copy, save or keep on top. Hold <kbd>⌥</kbd> there to copy the file path. What leaves Captura always has your covers, crop and marks on it
+- **Names you can find again**: "Safari 2026-12-24 at 14.05.12"
+- **Auto-save**, optionally write every capture to your save folder as it happens. The file gets your edits too
 - Copy-to-clipboard on capture (on by default)
+- **Open any picture**: Open With in Finder, or drop it on the icon. Your file is never changed. Copied a picture in another app? The menu offers to edit it
+- **Shortcuts app**: Take a Screenshot, Copy Text from the Screen, Start Recording and Stop Recording
 
 ### Editor
 A full-bleed canvas under floating Liquid Glass palettes:
 
-- **Annotations**: arrow, line, rectangle, ellipse, text, blur, highlight, and numbered badges, all with soft drop shadows
-- **Everything stays editable**: handles are always visible; click any annotation with any tool to edit it
+- **Annotations**: arrow, line, rectangle, ellipse, pen, text, blur, highlight, and numbered badges, all with soft drop shadows. Each tool remembers its color and thickness
+- **Everything stays editable**: a drag always draws, a click selects what is there
+- **Covers**: blur something, or pick a color to put a solid cover over it. The blur gets stronger with the size of the area. Use a solid cover for passwords and keys: nothing of the original is in it. Copy text, Translate and the QR check never see what is covered
+- **Hide private details** (<kbd>F</kbd>): covers faces, emails, phone numbers, card numbers and long keys, all on your Mac. It cannot find everything, so please check the rest
+- **Two pictures in one**: paste a picture or drop one on the open editor, on the side where you want it
 - **Curved arrows**: drag an arrow's midpoint to bend it (the head follows the tangent); drag it back to snap straight. Adjustable arrowhead size
 - **Expandable canvas**: drag annotations past the image edges and the capture grows to fit them, filled with the screenshot's own dominant border color, so the growth looks like the page simply continues
 - **Crop** with rule-of-thirds grid, <kbd>⏎</kbd> applies, fully undoable
@@ -65,7 +77,6 @@ A full-bleed canvas under floating Liquid Glass palettes:
 - **Export backgrounds**: wrap the capture in a flat color or gradient with padding, rounded corners, and a soft shadow, ready for posting
 - **Remove background** (<kbd>U</kbd>): cuts the subject out with Apple's on-device foreground masking, leaving a transparent background. Pairs with export backgrounds
 - **QR aware**: captures containing a QR code get an Open button (<kbd>Q</kbd>) that launches links or copies the payload
-- **Blur all faces** (<kbd>F</kbd>): one keystroke drops a blur over every detected face; press again to remove. On-device face detection
 - **Translate in place** (<kbd>⌘T</kbd>): OCR lines are grouped into paragraphs, translated on-device, and painted over the original text in the sampled background color with auto-fitted type, Lens-style. Toggle to restore; full text also lands on the clipboard
 - Full undo/redo across annotations, edits, and crops; toast feedback; haptic ticks on tool changes
 
@@ -97,12 +108,15 @@ All rebindable in Preferences.
 
 | Shortcut | Action |
 |---|---|
-| <kbd>A</kbd> <kbd>L</kbd> <kbd>R</kbd> <kbd>O</kbd> <kbd>T</kbd> <kbd>B</kbd> <kbd>H</kbd> <kbd>N</kbd> | Arrow · Line · Rectangle · Ellipse · Text · Blur · Highlight · Number |
+| <kbd>A</kbd> <kbd>L</kbd> <kbd>R</kbd> <kbd>O</kbd> <kbd>P</kbd> <kbd>T</kbd> <kbd>B</kbd> <kbd>H</kbd> <kbd>N</kbd> | Arrow, Line, Rectangle, Ellipse, Pen, Text, Blur, Highlight, Number |
 | <kbd>⇧</kbd> while drawing | 45° lock for arrows/lines, squares/circles for shapes, axis-locked moves |
 | <kbd>C</kbd> | Crop (<kbd>⏎</kbd> applies) |
 | <kbd>U</kbd> | Remove background |
 | <kbd>Q</kbd> | Open detected QR code |
-| <kbd>F</kbd> | Blur all faces (toggle) |
+| <kbd>F</kbd> | Hide private details (toggle) |
+| <kbd>⇧⏎</kbd> | A new line in a text |
+| <kbd>⌘V</kbd> | Add the copied picture beside this one |
+| <kbd>⌘⌫</kbd> | Throw this screenshot away |
 | <kbd>⌘T</kbd> | Translate in place (toggle) |
 | <kbd>⌘R</kbd> | Live Text selection |
 | <kbd>⌘C</kbd> / <kbd>⌘S</kbd> | Copy / Save |

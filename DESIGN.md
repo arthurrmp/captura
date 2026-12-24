@@ -48,6 +48,12 @@ As native as possible. If macOS already draws it, let macOS draw it.
 - **A new screenshot waits in a card** (`CaptureCard`) in the corner: glass
   `.panel`, 8 points of rim, the picture with `.item` corners inside. At rest it
   only says what already happened ("Copied"); the buttons come with the pointer.
+- **A picture kept on top** (`PinnedPicture`) is the card without its buttons: the
+  same glass, rim and corners, and a cross only under the pointer. It is a normal
+  thing on the screen, so it is in screenshots (`ShownInPictures`); the card, bars
+  and messages are not.
+- **Round buttons straight on a picture** bring their own graphite
+  (`CardButton(isOnPicture: true)`): nobody knows how bright the picture is.
 - **Glass gets a little shade** (graphite, 50%), so white words stay readable
   over a white page. Never cover it more than that.
 
@@ -59,6 +65,48 @@ As native as possible. If macOS already draws it, let macOS draw it.
 | `.small`, 5 | keys and small marks |
 
 Never put squarish corners on a one-row glass bar.
+
+## Choosing and capturing
+
+- **The screen stands still for a photo and for text.** The picture on the screen
+  is the picture in the file. Video and Scroll are live.
+- **The magnifier comes only with the arrow keys**, and the long crosshair lines
+  leave while it is there. One thing replaces another.
+- **Under 4 points is a shaking hand, not a move.**
+- **Areas are whole pixels** (`AreaRules`); sizes are written with `AreaRules.label`.
+- **One line of plain words in a bar at a time.** The scroll bar grows to the left,
+  so Done never moves.
+- **The microphone icon fills with the voice.** No separate meter.
+
+## The editor
+
+- **A drag draws, a click selects.** Only what is selected, and the small handles,
+  can be dragged.
+- **The dot is about the chosen tool.** For covers it shows the blur sign or the
+  solid color, and its popover starts with Blur.
+- **A cover is a cover.** Whatever reads the picture reads
+  `EditorCanvasView.coveredImage()`, never `image`. From the bottom: picture,
+  translated text, covers (the strongest wins), all other marks.
+- **A background never puts a card behind a see-through picture.** Canvas and file
+  are drawn by the same function (`paint`).
+- **New marks fit the picture** (`EditorCanvasView.markScale`).
+- **A picture held over the editor** shows the same dashed frame as everywhere, on
+  the side where it will land.
+
+## Promises
+
+- **The untouched original never leaves the app.** Everything that hands out a
+  picture uses `HistoryService.finished(_:)` or `exportURL(for:)`, and stops with a
+  message when that is nil. An edit that the marks cannot store sets
+  `AnnotationDocument.isIncomplete`.
+- **Say what is true.** "No text found" only when there is none; "Could not read the
+  text" when it failed. A message about waiting comes only after a second.
+- **News that somebody may miss** uses `HUD.show(..., untilSeen: true)`, and names a
+  cause only when it is certain.
+- **When unsure, keep the line break** in copied text.
+- **An update never takes away what people have.** `--only old` in the gallery
+  checks a copy of a real Recents folder.
+- **Less motion** (`Design.reducesMotion`): short fades only.
 
 ## Type
 

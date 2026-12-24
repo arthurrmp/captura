@@ -108,6 +108,11 @@ enum RegressionTests {
         preferences.backgroundPadding = 48
         let history = HistoryService()
         let item = history.record(Capture(image: SamplePicture.page, source: "Lake", shadowMargin: 40))
+        UserDefaults.captura.removeObject(forKey: "recentsDays")
+        let updated = Preferences().recentsDays
+        UserDefaults.captura.removeObject(forKey: "hasCoreHotkeys")
+        UserDefaults.captura.removeObject(forKey: "areaHotkey")
+        check("an update keeps old pictures for a year", updated == 365 && Preferences().recentsDays == 30, "\(updated)")
         check("tests keep their own Recents", item?.url.path.hasPrefix(TestRun.folder.path) == true)
         for _ in 0..<50 where !FileManager.default.fileExists(atPath: item?.url.path ?? "") { try? await Task.sleep(for: .milliseconds(100)) }
         try? await Task.sleep(for: .milliseconds(200))

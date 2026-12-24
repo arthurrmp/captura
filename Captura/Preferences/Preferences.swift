@@ -167,6 +167,7 @@ final class Preferences: ObservableObject {
     @Published var hidesDesktopFiles: Bool {
         didSet { save() }
     }
+    static let recentsChoices: [(days: Int, title: String)] = [(1, "A day"), (7, "A week"), (30, "A month"), (365, "A year")]
     /// How long Recents keeps a picture.
     @Published var recentsDays: Int {
         didSet { save() }
@@ -251,7 +252,10 @@ final class Preferences: ObservableObject {
         self.editLastHotkey = defaults.bool(forKey: "hasEditLastHotkey")
             ? Self.loadHotkey(defaults, key: "editLastHotkey") : .editLastDefault
         self.hidesDesktopFiles = defaults.bool(forKey: "hidesDesktopFiles")
-        self.recentsDays = [1, 7, 30].contains(defaults.integer(forKey: "recentsDays")) ? defaults.integer(forKey: "recentsDays") : 30
+        // Who used Captura before this could be chosen may have pictures that
+        // are months old: an update must not take them away.
+        let days = defaults.integer(forKey: "recentsDays")
+        self.recentsDays = Self.recentsChoices.contains { $0.days == days } ? days : hasExisting ? 365 : 30
         self.microphoneID = defaults.string(forKey: "microphoneID") ?? ""
         self.toolStyles = defaults.data(forKey: "toolStyles").flatMap { try? JSONDecoder().decode([String: ToolStyle].self, from: $0) } ?? [:]
         self.backgroundPadding = defaults.object(forKey: "backgroundPadding") as? Double ?? 48
