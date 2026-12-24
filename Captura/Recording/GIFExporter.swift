@@ -11,7 +11,23 @@ enum GIFExporter {
     private static let framesPerSecond = 12.0
     private static let longestSide: CGFloat = 900
 
-    static func export(_ asset: AVAsset, to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
+    /// Made in a temporary place on the same disk and moved when it is ready,
+    /// so quitting or canceling never leaves half a GIF beside the video.
+    static func export(
+        _ asset: AVAsset, named name: String, in folder: URL, progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> URL {
+        let manager = FileManager.default
+        let place = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: folder, create: true)
+        defer { try? manager.removeItem(at: place) }
+        let temporary = place.appendingPathComponent("made.gif")
+        try await export(asset, to: temporary, progress: progress)
+        try Task.checkCancellation()
+        let result = CaptureName.unused(name, "gif", in: folder)
+        try manager.moveItem(at: temporary, to: result)
+        return result
+    }
+
+    private static func export(_ asset: AVAsset, to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw RecordingError.noFrames }
         let natural = try await track.load(.naturalSize)
         let length = try await asset.load(.duration).seconds

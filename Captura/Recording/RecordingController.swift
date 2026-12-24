@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Combine
 import SwiftUI
 
 /// One recording from the options bar to the finished file.
@@ -24,9 +25,12 @@ final class RecordingController {
     private let target: CaptureTarget
     private let screen: NSScreen
     private let preferences: Preferences
-    private let onFinish: (URL) async -> Void
+    private let onFinish: Finish
     private var lock: RecordingFiles.Lock?
-    private var wasInterrupted = false
+    /// The app of the recorded window, for the name of the file.
+    private let source: String?
+    /// It ended by itself: what macOS said, and whether the Mac slept then.
+    private var interruption: (error: Error?, sleptNearby: Bool)?
     private let model = RecordingModel()
 
     private var bar: NSPanel?
@@ -45,15 +49,29 @@ final class RecordingController {
     /// Below this the recording ends by itself, while it can still be saved.
     private static let minimumFreeSpace: Int64 = 400_000_000
 
+    /// The finished file, and whether the recording ended by itself: then the
+    /// person may be in the middle of something else.
+    typealias Finish = (_ file: URL, _ endedByItself: Bool) async -> Void
+
+    private var holdsEscape = false
+    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
+    private var isAsleep = false, wokeAt = Date.distantPast
+    private var preview: MicrophonePreview?
+    private var previewChoice: AnyCancellable?
+    /// The microphone being recorded, by `uniqueID`.
+    private var microphoneInUse: String?
+
     static func begin(
         target: CaptureTarget, preferences: Preferences,
-        onChangeTarget: @escaping () -> Void = {}, onFinish: @escaping (URL) async -> Void
+        onChangeTarget: @escaping () -> Void = {}, onFinish: @escaping Finish
     ) {
         guard active == nil else { return }
         let controller = RecordingController(target: target, preferences: preferences, onChangeTarget: onChangeTarget, onFinish: onFinish)
         active = controller
         controller.showBorder()
         controller.showBar()
+        controller.watchMac()
+        controller.watchMicrophone()
     }
 
     /// Finishes a running recording and waits until its file is safe. Used
@@ -69,7 +87,7 @@ final class RecordingController {
 
     private init(
         target: CaptureTarget, preferences: Preferences,
-        onChangeTarget: @escaping () -> Void, onFinish: @escaping (URL) async -> Void
+        onChangeTarget: @escaping () -> Void, onFinish: @escaping Finish
     ) {
         self.onChangeTarget = onChangeTarget
         self.target = target
@@ -82,10 +100,11 @@ final class RecordingController {
         case .screen(let id): screen = NSScreen.screens.first { $0.displayID == id } ?? underMouse
         case .window: screen = underMouse
         }
+        source = if case .window(let id) = target { Self.window(id)?.name } else { nil }
         model.target = switch target {
         case .region(let region): "\(Int(region.rect.width)) \u{00D7} \(Int(region.rect.height))"
         case .screen: "Whole screen"
-        case .window(let id): Self.window(id)?.name ?? "Window"
+        case .window: source ?? "Window"
         }
     }
 
@@ -103,7 +122,8 @@ final class RecordingController {
                 HUD.show(icon: "mic.slash", "Microphone is off for Captura in System Settings", duration: 4)
                 return
             }
-            guard model.phase == .setup else { return }
+            // Canceled while macOS asked.
+            guard model.phase == .setup, Self.active === self else { return }
             if preferences.recordCountdown {
                 countdown()
             } else {
@@ -114,6 +134,8 @@ final class RecordingController {
 
     private func countdown() {
         model.phase = .countdown
+        closePreview()
+        takeEscape()
         showCountdown()
         countdownTask = Task {
             for second in [3, 2, 1] {
@@ -132,21 +154,32 @@ final class RecordingController {
             return
         }
         model.phase = .starting
+        takeEscape()
         lock = RecordingFiles.Lock(rawURL)
+        closePreview()
+        await preview?.close()
+        guard Self.active === self else { return }
+        let microphoneID = Microphones.usable(preferences.microphoneID)
+        if preferences.recordMicrophone { microphoneInUse = microphoneID ?? AVCaptureDevice.default(for: .audio)?.uniqueID }
         let recorder = ScreenRecorder(rawURL: rawURL, settings: RecordingSettings(
             quality: preferences.recordQuality,
             fps: preferences.recordFPS,
             systemAudio: preferences.recordSystemAudio,
             microphone: preferences.recordMicrophone,
+            microphoneID: microphoneID,
             showsCursor: preferences.recordCursor,
-            showsClicks: preferences.recordClicks
+            showsClicks: preferences.recordClicks,
+            hidesDesktopFiles: preferences.hidesDesktopFiles
         ))
-        recorder.onInterrupted = { [weak self] error in
-            MainActor.assumeIsolated {
-                AppState.debugLog("recording interrupted: \(String(describing: error))")
-                self?.wasInterrupted = true
-                self?.stop()
-            }
+        recorder.onInterrupted = { [weak self] error in MainActor.assumeIsolated { self?.interrupted(error) } }
+        recorder.onLevel = { [weak self] level, soundAt in
+            MainActor.assumeIsolated { if Self.isRecording { self?.model.microphone.hear(level, soundAt: soundAt) } }
+        }
+        recorder.onVoiceLost = { [weak self] in
+            MainActor.assumeIsolated { self?.model.microphone.lose(at: CACurrentMediaTime()) }
+        }
+        recorder.onHearsNothing = { [weak self] nothing in
+            MainActor.assumeIsolated { self?.model.microphone.hearsNothing = nothing }
         }
         self.recorder = recorder
         activity = ProcessInfo.processInfo.beginActivity(
@@ -156,11 +189,16 @@ final class RecordingController {
             try await recorder.start(target)
         } catch {
             AppState.debugLog("recording failed to start: \(error)")
+            // Canceled meanwhile: nothing to say.
+            guard RecordingController.active === self else { return }
             fail((error as? RecordingError)?.errorDescription ?? "Recording could not start, please try again")
             return
         }
         guard RecordingController.active === self else { await recorder.cancel(); return }
+        // From here on Escape belongs to what is being recorded.
+        releaseEscape()
         Haptics.tap()
+        model.hasMicrophone = preferences.recordMicrophone
         model.start()
         model.phase = .recording
         showStatusItem()
@@ -170,15 +208,25 @@ final class RecordingController {
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
         // The window closed, or writing failed, while it was starting.
-        if wasInterrupted { stop() }
+        if interruption != nil { stop() }
     }
 
     private func everySecond() {
         updateStatusItem()
+        // macOS goes on recording the last picture of a closed window.
+        if case .window = target, StopReason.isGone(target) { return interrupted(nil) }
         if RecordingFiles.freeSpace(at: RecordingFiles.workingDirectory) < Self.minimumFreeSpace {
-            HUD.show(icon: "externaldrive.badge.exclamationmark", "Disk almost full, recording stopped and saved", duration: 5)
-            stop()
+            interrupted(CocoaError(.fileWriteOutOfSpace))
         }
+    }
+
+    /// Nobody pressed Stop. The reason is looked for after saving: a window
+    /// that is closing can still be listed now.
+    private func interrupted(_ error: Error?) {
+        guard interruption == nil else { return }
+        AppState.debugLog("recording interrupted: \(String(describing: error))")
+        interruption = (error, isAsleep || Date().timeIntervalSince(wokeAt) < 10)
+        stop()
     }
 
     private func togglePause() {
@@ -201,7 +249,11 @@ final class RecordingController {
     /// The Record shortcut while a recording is up: start it, or stop it.
     static func shortcutPressed() {
         guard let active else { return }
-        active.model.phase == .setup ? active.startPressed() : active.stop()
+        switch active.model.phase {
+        case .setup: active.startPressed()
+        case .countdown, .starting: active.close()
+        default: active.stop()
+        }
     }
 
     func stop() {
@@ -216,18 +268,26 @@ final class RecordingController {
             var saved: URL?
             do {
                 _ = try await recorder.stop()
-                saved = try await RecordingFiles.finish(raw: recorder.rawURL, in: folder)
+                saved = try await RecordingFiles.finish(raw: recorder.rawURL, in: folder, source: source)
             } catch {
                 AppState.debugLog("finishing the recording failed: \(error)")
                 // Whatever reached the disk can still be opened.
-                saved = await RecordingFiles.recover(recorder.rawURL, in: folder)
+                saved = await RecordingFiles.recover(recorder.rawURL, in: folder, source: source)
             }
             hidePanels()
             if let saved {
                 // Before letting go: a quit waits for this, and the entry in
                 // Recents has to be stored by then.
-                await onFinish(saved)
-                if saved.deletingLastPathComponent().standardizedFileURL != folder.standardizedFileURL {
+                let reason = interruption.map {
+                    StopReason(error: $0.error, targetIsGone: StopReason.isGone(target), target: target, sleptNearby: $0.sleptNearby)
+                }
+                let length = (try? await AVURLAsset(url: saved).load(.duration).seconds) ?? model.elapsed
+                let savedFolder = saved.deletingLastPathComponent()
+                let isElsewhere = savedFolder.standardizedFileURL != folder.standardizedFileURL
+                await onFinish(saved, reason.map { $0 != .person } ?? false)
+                if let message = reason?.message(saved: length, elsewhere: isElsewhere ? savedFolder.lastPathComponent : nil) {
+                    HUD.show(icon: "stop.circle", message, duration: 6, untilSeen: true)
+                } else if isElsewhere {
                     HUD.show(
                         icon: "folder.badge.questionmark",
                         "\(folder.lastPathComponent) is not available. Saved in \(saved.deletingLastPathComponent().lastPathComponent)",
@@ -257,7 +317,7 @@ final class RecordingController {
                 // To the Trash, not gone: the button sits near Stop.
                 _ = try? await recorder.stop()
                 let named = RecordingFiles.unusedURL(
-                    RecordingFiles.workingDirectory, "Captura \(CaptureName.timestamp(Date())) (deleted)", "mov"
+                    RecordingFiles.workingDirectory, CaptureName.make(source, fallback: "Recording") + " (deleted)", "mov"
                 )
                 let moved = (try? FileManager.default.moveItem(at: recorder.rawURL, to: named)) != nil
                 _ = try? await NSWorkspace.shared.recycle([moved ? named : recorder.rawURL])
@@ -285,6 +345,10 @@ final class RecordingController {
 
     private func hidePanels() {
         countdownTask?.cancel()
+        releaseEscape()
+        closePreview()
+        observers.forEach { $0.0.removeObserver($0.1) }
+        observers.removeAll()
         timer?.invalidate()
         timer = nil
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
@@ -299,6 +363,92 @@ final class RecordingController {
         activity = nil
     }
 
+    // MARK: - Watching the Mac
+
+    /// Escape cancels while Captura counts down, whatever app is in front.
+    private func takeEscape() {
+        guard !holdsEscape else { return }
+        holdsEscape = true
+        EscapeKey.take { [weak self] in self?.close() }
+    }
+
+    private func releaseEscape() {
+        if holdsEscape { EscapeKey.release() }
+        holdsEscape = false
+    }
+
+    private func observe(_ center: NotificationCenter, _ name: Notification.Name, _ act: @escaping @MainActor (Notification) -> Void) {
+        observers.append((center, center.addObserver(forName: name, object: nil, queue: .main) { note in
+            MainActor.assumeIsolated { act(note) }
+        }))
+    }
+
+    private func watchMac() {
+        let workspace = NSWorkspace.shared.notificationCenter
+        observe(workspace, NSWorkspace.willSleepNotification) { [weak self] _ in self?.isAsleep = true }
+        observe(workspace, NSWorkspace.didWakeNotification) { [weak self] _ in
+            self?.isAsleep = false
+            self?.wokeAt = Date()
+        }
+        observe(.default, NSApplication.didChangeScreenParametersNotification) { [weak self] _ in
+            guard let self, Self.isRecording, StopReason.isGone(target) else { return }
+            if case .window = target { return }
+            // Displays can leave for a moment while macOS arranges them.
+            Task {
+                try? await Task.sleep(for: .seconds(1))
+                if Self.isRecording, Self.active === self, StopReason.isGone(self.target) { self.interrupted(nil) }
+            }
+        }
+    }
+
+    // MARK: - Microphone
+
+    /// The level in the bar before recording, and the list in Options.
+    private func watchMicrophone() {
+        model.microphone.devices = Microphones.all()
+        for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
+            observe(.default, name) { [weak self] note in
+                guard let self, let device = note.object as? AVCaptureDevice, device.hasMediaType(.audio) else { return }
+                model.microphone.devices = Microphones.all()
+                if name == AVCaptureDevice.wasDisconnectedNotification { microphoneLeft(device.uniqueID) }
+                // Still choosing: the level follows the microphone in use.
+                if previewChoice != nil { preview?.update(isOn: preferences.recordMicrophone, id: preferences.microphoneID) }
+            }
+        }
+        let preview = MicrophonePreview { [weak self] level in
+            guard let self, model.phase == .setup || level == nil else { return }
+            model.microphone.level = level
+        }
+        self.preview = preview
+        previewChoice = preferences.$recordMicrophone.combineLatest(preferences.$microphoneID).sink { preview.update(isOn: $0, id: $1) }
+    }
+
+    /// The recording opens the microphone itself.
+    private func closePreview() {
+        previewChoice = nil
+        preview?.update(isOn: false, id: "")
+    }
+
+    /// The headset came off. Going on with the Mac's own microphone is better
+    /// than a video without a voice, but nobody should have to guess.
+    private func microphoneLeft(_ id: String) {
+        guard Self.isRecording, model.hasMicrophone, id == microphoneInUse, let recorder else { return }
+        let microphone = model.microphone
+        guard let next = Microphones.replacement(for: id) else { return microphone.lose(at: CACurrentMediaTime()) }
+        microphoneInUse = next.id
+        Task {
+            do { try await recorder.useMicrophone(next.id) } catch {
+                AppState.debugLog("changing the microphone failed: \(error)")
+                return microphone.lose(at: CACurrentMediaTime())
+            }
+            microphone.news = next.isBuiltIn ? MicrophoneModel.switched : "Now using \(next.name)"
+            // Only believe it when sound arrives.
+            try? await Task.sleep(for: .seconds(6))
+            guard microphoneInUse == next.id, Self.isRecording else { return }
+            if recorder.voiceIsAway > 2 { microphone.lose(at: CACurrentMediaTime()) } else { microphone.news = nil }
+        }
+    }
+
     static func microphoneAllowed() async -> Bool {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: true
@@ -311,6 +461,8 @@ final class RecordingController {
 
     /// Always reachable, even when the bar sits behind a full screen app.
     private func showStatusItem() {
+        // Not in the menu bar of whoever uses this Mac during a test.
+        guard !TestRun.isActive else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.imagePosition = .imageLeading
         item.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
@@ -480,12 +632,21 @@ final class RecordingController {
     /// Drives the bar without mouse or keyboard, for `--test-flow`.
     static func testRecord() { active?.startPressed() }
     static func testDiscard() { active?.discard() }
+    static func testClose() { active?.close() }
     static func testPause() { active?.togglePause() }
     /// Looks like a running recording without recording, for the gallery.
-    static func galleryRunning() {
-        active?.model.start()
-        active?.model.phase = .recording
+    static func galleryRunning(line: String? = nil) {
+        guard let model = active?.model else { return }
+        active?.releaseEscape()
+        model.hasMicrophone = active?.preferences.recordMicrophone ?? false
+        model.microphone.level = line == nil ? 0.62 : 0
+        model.microphone.news = line
+        if model.phase != .recording { model.start() }
+        model.phase = .recording
     }
+    static var testIsCounting: Bool { active?.model.phase == .countdown }
+    static func testInterrupt(_ error: Error?) { active?.interrupted(error) }
+    static func testLevel(_ level: Double?) { active?.model.microphone.level = level }
     #endif
 
     private static func float(_ panel: NSPanel) {
@@ -507,6 +668,9 @@ final class RecordingModel: ObservableObject {
 
     @Published var phase = Phase.setup
     @Published var countdown = 3
+    /// The voice is in this recording.
+    var hasMicrophone = false
+    let microphone = MicrophoneModel()
     /// What is being recorded, in words.
     var target = ""
     private var before: TimeInterval = 0
@@ -517,7 +681,7 @@ final class RecordingModel: ObservableObject {
     func start() { since = Date() }
     func pause() { before = elapsed; since = nil }
 
-    static func clock(_ seconds: TimeInterval) -> String {
+    nonisolated static func clock(_ seconds: TimeInterval) -> String {
         let total = Int(seconds)
         return total >= 3600
             ? String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
@@ -545,8 +709,8 @@ private struct CountdownNumber: View {
         Text("\(model.countdown)")
             .font(.system(size: side * 0.42, weight: .semibold).monospacedDigit())
             .foregroundStyle(.white)
-            .contentTransition(.numericText(countsDown: true))
-            .animation(.snappy, value: model.countdown)
+            .contentTransition(Design.reducesMotion ? .identity : .numericText(countsDown: true))
+            .animation(Design.reducesMotion ? nil : .snappy, value: model.countdown)
             .frame(width: side * 0.8, height: side * 0.8)
             .background(Circle().fill(Design.graphite.opacity(0.82)))
             .frame(width: side, height: side)
@@ -595,7 +759,9 @@ private struct RecordingBar: View {
         .buttonStyle(.plain)
         .hint("Choose something else")
         separator
-        BarToggle(on: "mic.fill", off: "mic.slash.fill", text: "Microphone", isOn: $preferences.recordMicrophone)
+        BarToggle(
+            on: "mic.fill", off: "mic.slash.fill", text: "Microphone", microphone: model.microphone, isOn: $preferences.recordMicrophone
+        )
             .hint("Record your voice")
         BarToggle(on: "speaker.wave.2.fill", off: "speaker.slash.fill", text: "Mac sound", isOn: $preferences.recordSystemAudio)
             .hint("Record what the Mac plays")
@@ -607,16 +773,12 @@ private struct RecordingBar: View {
                 }
             }
             .pickerStyle(.inline)
-            Picker("Smoothness", selection: $preferences.recordFPS) {
-                Text("30 frames per second").tag(30)
-                Text("60 frames per second").tag(60)
-            }
-            .pickerStyle(.inline)
+            Divider()
+            MicrophoneMenu(model: model.microphone, chosen: $preferences.microphoneID)
             Divider()
             Toggle("Show the pointer", isOn: $preferences.recordCursor)
             Toggle("Highlight clicks", isOn: $preferences.recordClicks)
                 .disabled(!preferences.recordCursor)
-            Toggle("Countdown", isOn: $preferences.recordCountdown)
         }
         .menuStyle(.borderlessButton)
         .font(.system(size: 12, weight: .medium))
@@ -650,6 +812,7 @@ private struct RecordingBar: View {
                     .foregroundStyle(paused ? .orange : .white)
             }
         }
+        if model.hasMicrophone { MicrophoneState(model: model.microphone, isPaused: paused) }
         if paused {
             Button(action: onPause) { Label("Resume", systemImage: "play.fill") }
                 .buttonStyle(.ink(.filled, height: Bar.control))
@@ -669,6 +832,43 @@ private struct RecordingBar: View {
     }
 }
 
+/// The devices, in Options. One that is not connected counts as not chosen,
+/// and is back when it returns.
+private struct MicrophoneMenu: View {
+    @ObservedObject var model: MicrophoneModel
+    @Binding var chosen: String
+
+    var body: some View {
+        Menu("Microphone") {
+            Picker("Microphone", selection: Binding(
+                get: { Microphones.usable(chosen, among: model.devices) ?? "" }, set: { chosen = $0 }
+            )) {
+                Text("The one macOS uses").tag("")
+                ForEach(model.devices) { Text($0.name).tag($0.id) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        }
+    }
+}
+
+/// Beside the time: that the voice arrives, or in words that it does not.
+private struct MicrophoneState: View {
+    @ObservedObject var model: MicrophoneModel
+    let isPaused: Bool
+
+    var body: some View {
+        HStack(spacing: 7) {
+            MicrophoneIcon(model: model, size: 13).opacity(isPaused ? 0.4 : 1)
+            if let line = model.line, !isPaused {
+                Text(line).font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(model.line ?? "The microphone is on")
+    }
+}
+
 private struct BarLabel: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 6) {
@@ -684,13 +884,18 @@ private struct BarToggle: View {
     let on: String
     let off: String
     let text: String
+    var microphone: MicrophoneModel?
     @Binding var isOn: Bool
     @State private var hovered = false
 
     var body: some View {
         Button { isOn.toggle() } label: {
             HStack(spacing: 5) {
-                Image(systemName: isOn ? on : off).font(.system(size: 12, weight: .semibold))
+                if isOn, let microphone {
+                    MicrophoneIcon(model: microphone)
+                } else {
+                    Image(systemName: isOn ? on : off).font(.system(size: 12, weight: .semibold))
+                }
                 Text("\(text) \(isOn ? "on" : "off")").font(.system(size: 12, weight: .medium))
             }
             .foregroundStyle(.white.opacity(isOn ? 1 : 0.85))

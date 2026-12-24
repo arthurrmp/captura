@@ -1170,6 +1170,8 @@ final class EditorWindowController: NSWindowController {
 enum Haptics {
     /// Subtle trackpad tick for mode changes and snaps.
     static func tap() {
+        // Nobody should feel a test.
+        guard !TestRun.isActive else { return }
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .default)
     }
 }

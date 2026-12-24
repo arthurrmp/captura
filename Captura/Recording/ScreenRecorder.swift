@@ -69,8 +69,11 @@ struct RecordingSettings {
     var fps = 30
     var systemAudio = false
     var microphone = false
+    /// `AVCaptureDevice.uniqueID`; nil for the one macOS uses.
+    var microphoneID: String?
     var showsCursor = true
     var showsClicks = true
+    var hidesDesktopFiles = false
 }
 
 enum RecordingError: LocalizedError {
@@ -96,6 +99,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     private let queue = DispatchQueue(label: "dev.arthurmachado.Captura.recorder", qos: .userInitiated)
 
     private var stream: SCStream?
+    private var config: SCStreamConfiguration?
     private var writer: AVAssetWriter?
     private var video: AVAssetWriterInput?
     private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
@@ -110,15 +114,28 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     private var lastFrame: CVPixelBuffer?
     private var lastVideoTime = CMTime.invalid
     private var lastAudioTimes: [ObjectIdentifier: CMTime] = [:]
+    private var converters: [ObjectIdentifier: SoundConverter] = [:]
+    private var meter = SoundMeter()
+    private var levelShownAt = 0.0, voiceAt = 0.0
+    /// Since when the voice arrives but cannot be written.
+    private var voiceLostSince: Double?
+    private var saidVoiceIsLost = false
+    private var hearsNothing = false
     private var ended = false
     private var heartbeat: DispatchSourceTimer?
     /// Sound buffers thrown away, for the tests.
     private(set) var droppedSounds = 0
 
-    /// The capture stopped by itself: the window closed, the display went
-    /// away, the user pressed "Stop Sharing" in the menu bar, or the file
+    /// The capture stopped by itself: the display went away, the user pressed "Stop Sharing" in the menu bar, or the file
     /// could not be written. Called once, on the main queue.
     var onInterrupted: ((Error?) -> Void)?
+    /// How loud the voice is, 0 to 1, some times per second, and when the last
+    /// sound came. On the main queue.
+    var onLevel: ((Double, Double) -> Void)?
+    /// The voice arrives, but not in the file. On the main queue.
+    var onVoiceLost: (() -> Void)?
+    /// The microphone gives only silence, or sound again. On the main queue.
+    var onHearsNothing: ((Bool) -> Void)?
 
     init(rawURL: URL, settings: RecordingSettings) {
         self.rawURL = rawURL
@@ -128,7 +145,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     // MARK: - Control
 
     func start(_ target: CaptureTarget) async throws {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let content = try await CaptureService.shareableContent()
         let config = SCStreamConfiguration()
         let filter: SCContentFilter
         var points: CGSize
@@ -139,13 +156,15 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             filter = SCContentFilter(desktopIndependentWindow: window)
             points = window.frame.size
             config.ignoreShadowsSingleWindow = true
+            // Behind the round corners. Without it they are video black.
+            config.backgroundColor = Self.graphite
         case .screen(let id):
             guard let display = content.displays.first(where: { $0.displayID == id }) else { throw RecordingError.targetGone }
-            filter = SCContentFilter(display: display, excludingApplications: CaptureService.ownApplications(in: content), exceptingWindows: [])
+            filter = await CaptureService.filter(display, in: content, video: true, hidesDesktopFiles: settings.hidesDesktopFiles)
             points = CGSize(width: display.width, height: display.height)
         case .region(let region):
             guard let display = content.displays.first(where: { $0.displayID == region.displayID }) else { throw RecordingError.targetGone }
-            filter = SCContentFilter(display: display, excludingApplications: CaptureService.ownApplications(in: content), exceptingWindows: [])
+            filter = await CaptureService.filter(display, in: content, video: true, hidesDesktopFiles: settings.hidesDesktopFiles)
             points = region.rect.size
             config.sourceRect = region.rect
         }
@@ -155,18 +174,25 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         config.height = Int(size.height)
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(settings.fps))
         config.queueDepth = 8
-        config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        config.colorSpaceName = CGColorSpace.itur_709
+        // ScreenCaptureKit draws the circle around a click only into BGRA. The
+        // colors are the same either way; 420v needs less memory.
+        let showsClicks = settings.showsCursor && settings.showsClicks
+        config.pixelFormat = showsClicks ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        // Core Media's own 709: with the one from Core Graphics a middle gray
+        // plays much too bright.
+        config.colorSpaceName = CGColorSpace.coreMedia709
         config.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
         config.captureResolution = .best
         config.captureDynamicRange = .SDR
         config.showsCursor = settings.showsCursor
-        config.showMouseClicks = settings.showsCursor && settings.showsClicks
+        config.showMouseClicks = showsClicks
         config.capturesAudio = settings.systemAudio
         config.excludesCurrentProcessAudio = true
         config.sampleRate = 48_000
         config.channelCount = 2
         config.captureMicrophone = settings.microphone
+        config.microphoneCaptureDeviceID = settings.microphoneID
+        self.config = config
 
         try prepareWriter(size: size)
 
@@ -176,6 +202,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         if settings.microphone { try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: queue) }
         self.stream = stream
         startHeartbeat()
+        queue.async { [self] in meter.restart(at: CACurrentMediaTime()) }
         do {
             try await stream.startCapture()
         } catch {
@@ -186,6 +213,19 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         }
     }
 
+    /// ScreenCaptureKit does not keep the color it is given.
+    private static let graphite = Design.hex(0x17181B).cgColor
+
+    /// Goes on with another microphone, in the same file.
+    func useMicrophone(_ id: String) async throws {
+        guard let stream, let config, settings.microphone else { throw RecordingError.noFrames }
+        config.microphoneCaptureDeviceID = id
+        try await stream.updateConfiguration(config)
+    }
+
+    /// Seconds since the microphone last sent anything usable, also silence.
+    var voiceIsAway: TimeInterval { queue.sync { CACurrentMediaTime() - voiceAt } }
+
     /// macOS sends no frames while nothing moves, and the file only grows a
     /// recoverable piece when a frame arrives: a crash after minutes of
     /// talking over a still slide lost all of it. So a still picture is
@@ -194,7 +234,9 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 1, repeating: 1)
         timer.setEventHandler { [weak self] in
-            guard let self, !ended, pausedAt == nil, let origin, let lastFrame else { return }
+            guard let self, !ended, pausedAt == nil else { return }
+            if settings.microphone { listen(nil) }
+            guard let origin, let lastFrame else { return }
             // Slightly in the past: a real frame on its way must stay newer.
             let time = now - CMTime(value: 150, timescale: 1000)
             guard (time - origin - pausedTotal - lastVideoTime).seconds > 0.8 else { return }
@@ -219,6 +261,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             if origin != nil { pausedTotal = pausedTotal + (time - start) }
             pausedAt = nil
             resumedAt = time
+            meter.restart(at: CACurrentMediaTime())
             // The screen may have changed meanwhile without a new frame coming.
             if let lastFrame { append(lastFrame, at: time) }
         }
@@ -259,6 +302,22 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
 
     // MARK: - Writing
 
+    static let colors = [
+        AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+        AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+        AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+    ]
+
+    static func compression(size: CGSize, quality: RecordingQuality, fps: Int) -> [String: Any] {
+        [
+            AVVideoAverageBitRateKey: quality.bitRate(size: size, fps: fps),
+            AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+            AVVideoH264EntropyModeKey: AVVideoH264EntropyModeCABAC,
+            AVVideoExpectedSourceFrameRateKey: fps,
+            AVVideoMaxKeyFrameIntervalDurationKey: 4,
+        ]
+    }
+
     private func prepareWriter(size: CGSize) throws {
         let writer = try AVAssetWriter(outputURL: rawURL, fileType: .mov)
         writer.movieFragmentInterval = CMTime(seconds: 5, preferredTimescale: 600)
@@ -267,18 +326,8 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: Int(size.width),
             AVVideoHeightKey: Int(size.height),
-            AVVideoColorPropertiesKey: [
-                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
-                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
-            ],
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: settings.quality.bitRate(size: size, fps: settings.fps),
-                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
-                AVVideoH264EntropyModeKey: AVVideoH264EntropyModeCABAC,
-                AVVideoExpectedSourceFrameRateKey: settings.fps,
-                AVVideoMaxKeyFrameIntervalDurationKey: 4,
-            ] as [String: Any],
+            AVVideoColorPropertiesKey: Self.colors,
+            AVVideoCompressionPropertiesKey: Self.compression(size: size, quality: settings.quality, fps: settings.fps),
         ])
         video.expectsMediaDataInRealTime = true
         writer.add(video)
@@ -313,24 +362,72 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             guard let info = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
                   let raw = info.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
                   let frame = sample.imageBuffer else { return }
-            let time = sample.presentationTimeStamp
-            if origin == nil {
-                origin = time
-                // A pause pressed before the first picture starts here instead.
-                if pausedAt != nil { pausedAt = time }
-            }
-            lastFrame = frame
-            guard pausedAt == nil else { return }
-            append(frame, at: time)
+            receive(frame, at: sample.presentationTimeStamp)
         case .audio:
             append(sample, to: systemAudio)
         case .microphone:
-            append(sample, to: microphone)
+            receive(voice: sample)
         @unknown default:
             break
         }
         if writer?.status == .failed { interrupt(writer?.error) }
     }
+
+    private func receive(_ frame: CVPixelBuffer, at time: CMTime) {
+        if origin == nil {
+            origin = time
+            // A pause pressed before the first picture starts here instead.
+            if pausedAt != nil { pausedAt = time }
+        }
+        lastFrame = frame
+        guard pausedAt == nil else { return }
+        append(frame, at: time)
+    }
+
+    private func receive(voice sample: CMSampleBuffer) {
+        let time = CACurrentMediaTime()
+        // Only what gets into the file may fill the icon.
+        guard append(sample, to: microphone) else {
+            let since = voiceLostSince ?? time
+            voiceLostSince = since
+            if time - since > 1, !saidVoiceIsLost {
+                saidVoiceIsLost = true
+                DispatchQueue.main.async { [self] in onVoiceLost?() }
+            }
+            return
+        }
+        voiceLostSince = nil
+        saidVoiceIsLost = false
+        voiceAt = time
+        // A format nobody can read is not silence.
+        listen(SoundMeter.peak(of: sample) ?? 1)
+    }
+
+    /// Nil asks again without new sound: a dead microphone may send nothing.
+    private func listen(_ peak: Float?) {
+        let time = CACurrentMediaTime()
+        if let peak { meter.add(peak: peak, at: time) }
+        let isSilent = pausedAt == nil && meter.hearsNothing(at: time)
+        if isSilent != hearsNothing {
+            hearsNothing = isSilent
+            DispatchQueue.main.async { [self] in onHearsNothing?(isSilent) }
+        }
+        guard time - levelShownAt > 0.05 else { return }
+        levelShownAt = time
+        let level = pausedAt == nil && time - voiceAt < 0.5 ? meter.level : 0, soundAt = voiceAt
+        DispatchQueue.main.async { [self] in onLevel?(level, soundAt) }
+    }
+
+    #if DEBUG
+    /// A recording of made-up pictures and sounds, with nothing of the Mac.
+    func testStart(size: CGSize) throws {
+        try prepareWriter(size: size)
+        startHeartbeat()
+    }
+    func testFrame(_ frame: CVPixelBuffer) { queue.sync { receive(frame, at: now) } }
+    func testVoice(_ sample: CMSampleBuffer) { queue.sync { receive(voice: sample) } }
+    var testNow: CMTime { queue.sync { now } }
+    #endif
 
     private func append(_ frame: CVPixelBuffer, at time: CMTime, force: Bool = false) {
         guard let origin, let video, let adaptor, writer?.status == .writing else { return }
@@ -344,31 +441,40 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         if adaptor.append(frame, withPresentationTime: position) { lastVideoTime = position }
     }
 
-    private func append(_ sample: CMSampleBuffer, to input: AVAssetWriterInput?) {
-        guard let origin, let input, writer?.status == .writing else { return }
+    /// False when the sound is lost. What a pause leaves out is not lost.
+    @discardableResult
+    private func append(_ original: CMSampleBuffer, to input: AVAssetWriterInput?) -> Bool {
+        guard let origin, let input, writer?.status == .writing else { return true }
+        let key = ObjectIdentifier(input)
+        let converter = converters[key] ?? SoundConverter()
+        converters[key] = converter
+        guard let sample = converter.convert(original) else { droppedSounds += 1; return false }
         let time = sample.presentationTimeStamp
         // Sound captured around a pause can arrive late; keep only what
         // belongs to the recorded stretches.
-        if let pausedAt, time + sample.duration > pausedAt { return }
-        if let resumedAt, pausedAt == nil, time < resumedAt { return }
+        if let pausedAt, time + sample.duration > pausedAt { return true }
+        if let resumedAt, pausedAt == nil, time < resumedAt { return true }
         var position = time - origin - pausedTotal
-        guard position >= .zero else { return }
-        let key = ObjectIdentifier(input)
+        guard position >= .zero else { return true }
         if let end = lastAudioTimes[key], position < end {
             // Sound clocks drift by microseconds against the Mac's. Line the
             // buffer up; dropping it would be an audible click.
-            guard (end - position).seconds < 0.015 else { droppedSounds += 1; return }
+            guard (end - position).seconds < 0.015 else { droppedSounds += 1; return false }
+            position = end
+        } else if sample !== original, let end = lastAudioTimes[key], (position - end).seconds < 0.015 {
+            // Changing the sample rate gives a few samples more or less.
             position = end
         }
-        guard input.isReadyForMoreMediaData else { droppedSounds += 1; return }
+        guard input.isReadyForMoreMediaData else { droppedSounds += 1; return false }
         guard let moved = try? CMSampleBuffer(copying: sample, withNewTiming: [
             CMSampleTimingInfo(
                 duration: CMTime(value: 1, timescale: sample.formatDescription?.audioStreamBasicDescription.map { CMTimeScale($0.mSampleRate) } ?? 48_000),
                 presentationTimeStamp: position,
                 decodeTimeStamp: .invalid
             ),
-        ]) else { return }
-        if input.append(moved) { lastAudioTimes[key] = position + sample.duration }
+        ]), input.append(moved) else { return false }
+        lastAudioTimes[key] = position + sample.duration
+        return true
     }
 
     private func interrupt(_ error: Error?) {

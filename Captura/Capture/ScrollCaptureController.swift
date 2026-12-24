@@ -1,3 +1,4 @@
+import Accelerate
 import AppKit
 import ScreenCaptureKit
 import SwiftUI
@@ -19,7 +20,15 @@ struct ScrollStitcher {
     private let buckets = 32
 
     /// Composed bands so far (deep copies, source frames are not retained).
-    private(set) var segments: [(image: CGImage, offset: Int)] = []
+    private(set) var segments: [Segment] = []
+
+    /// A class, so that a piece can be freed for every copy of the stitcher
+    /// at once: joining a long page must not need the memory twice.
+    final class Segment {
+        fileprivate(set) var image: CGImage?
+        let offset: Int, height: Int
+        fileprivate init(_ image: CGImage, offset: Int) { self.image = image; self.offset = offset; height = image.height }
+    }
     private(set) var totalHeight = 0
     private(set) var failStreak = 0
 
@@ -73,6 +82,8 @@ struct ScrollStitcher {
     enum AddResult: Equatable {
         case appended(rows: Int)
         case unchanged
+        /// Part of what is already there: the page was scrolled back.
+        case back(rows: Int)
         case noMatch
         case rejected
     }
@@ -92,6 +103,12 @@ struct ScrollStitcher {
         guard let (d, score) = Self.bestOffset(prev: prev, cur: signature, fixedMask: fixedMask),
               score < scoreThreshold
         else {
+            // Turned around, the same search finds a page that went back. The
+            // last good frame stays the one to go on from.
+            if let (rows, score) = Self.bestOffset(prev: signature, cur: prev, fixedMask: fixedMask), score < scoreThreshold {
+                failStreak = 0
+                return .back(rows: rows)
+            }
             failStreak += 1
             return .noMatch
         }
@@ -145,7 +162,7 @@ struct ScrollStitcher {
     }
 
     /// Flushes any buffered frames, appends the fixed bottom strip once, and
-    /// composes the final image.
+    /// composes the final image. The pieces are gone after that.
     mutating func finish() -> CGImage? {
         if !locked { lock() }
         let skip = bottomSkip
@@ -157,7 +174,7 @@ struct ScrollStitcher {
 
     private mutating func appendCopy(of frame: CGImage, fromRow: Int, rows: Int) {
         guard let copy = Self.copyBand(of: frame, fromRow: fromRow, rows: rows) else { return }
-        segments.append((copy, totalHeight))
+        segments.append(Segment(copy, offset: totalHeight))
         totalHeight += rows
     }
 
@@ -220,12 +237,13 @@ struct ScrollStitcher {
         ) else { return nil }
         ctx.interpolationQuality = .low
 
-        for (image, offset) in segments {
-            let y = CGFloat(totalHeight - offset - image.height) * scale
+        for segment in segments {
+            guard let image = segment.image else { continue }
+            let y = CGFloat(totalHeight - segment.offset - segment.height) * scale
             ctx.draw(image, in: CGRect(
                 x: 0, y: y,
                 width: CGFloat(w),
-                height: CGFloat(image.height) * scale
+                height: CGFloat(segment.height) * scale
             ))
         }
         return ctx.makeImage()
@@ -250,20 +268,27 @@ struct ScrollStitcher {
         return ctx.makeImage()
     }
 
-    func compose() -> CGImage? {
+    /// Without an alpha channel, so nothing has to look for see-through
+    /// pixels or copy the picture again afterwards.
+    private mutating func compose() -> CGImage? {
         guard !segments.isEmpty, totalHeight > 0 else { return nil }
         guard let ctx = CGContext(
             data: nil, width: width, height: totalHeight,
             bitsPerComponent: 8, bytesPerRow: 0,
             space: ImageEncoder.sRGB,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
         ) else { return nil }
 
-        for (image, offset) in segments {
-            // offset is top-down; CGContext origin is bottom-left.
-            let y = totalHeight - offset - image.height
-            ctx.draw(image, in: CGRect(x: 0, y: y, width: image.width, height: image.height))
+        for segment in segments {
+            autoreleasepool {
+                guard let image = segment.image else { return }
+                // offset is top-down; CGContext origin is bottom-left.
+                let y = totalHeight - segment.offset - segment.height
+                ctx.draw(image, in: CGRect(x: 0, y: y, width: width, height: segment.height))
+                segment.image = nil
+            }
         }
+        segments.removeAll()
         return ctx.makeImage()
     }
 
@@ -304,7 +329,14 @@ struct ScrollStitcher {
         let maxD = Int(Double(h) * 0.85)
         let minOverlap = max(24, Int(Double(h) * 0.12))
 
+        let before = prev.flatMap { $0 }, now = cur.flatMap { $0 }
+        let difference = UnsafeMutablePointer<Float>.allocate(capacity: buckets)
+        defer { difference.deallocate() }
+
         func score(d: Int, step: Int) -> Float {
+            before.withUnsafeBufferPointer { a in now.withUnsafeBufferPointer { b in score(a.baseAddress!, b.baseAddress!, d: d, step: step) } }
+        }
+        func score(_ before: UnsafePointer<Float>, _ now: UnsafePointer<Float>, d: Int, step: Int) -> Float {
             var total: Float = 0
             var counted = 0
             var y = 0
@@ -314,9 +346,8 @@ struct ScrollStitcher {
                     continue
                 }
                 var sad: Float = 0
-                for b in 0..<buckets {
-                    sad += abs(cur[y][b] - prev[y + d][b])
-                }
+                vDSP_vsub(before + (y + d) * buckets, 1, now + y * buckets, 1, difference, 1, vDSP_Length(buckets))
+                vDSP_svemg(difference, 1, &sad, vDSP_Length(buckets))
                 // Cap each row's contribution: undetected fixed chrome
                 // (sticky headers/footers) is a minority of rows and must not
                 // sink an otherwise perfect alignment.
@@ -366,7 +397,7 @@ struct ScrollStitcher {
                   data: nil, width: image.width, height: rows,
                   bitsPerComponent: 8, bytesPerRow: 0,
                   space: ImageEncoder.sRGB,
-                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
               )
         else { return nil }
         ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: image.width, height: rows))
@@ -385,23 +416,34 @@ final class ScrollCaptureController {
 
     private let region: SelectedRegion
     private let completion: (NSImage?) -> Void
+    private let onStopped: ((NSImage) -> Void)?
     private let model = ScrollCaptureModel()
 
     private var borderWindow: NSWindow?
     private var controlPanel: NSPanel?
     private var previewPanel: NSPanel?
-    private var escapeMonitors: [Any] = []
+    private var holdsEscape = false
+    /// Where the bar ends. Not read from the panel: it may already have grown.
+    private var controlsRight: CGFloat?
     private var timer: Timer?
     private var autoScrollTimer: Timer?
-    private var unchangedStreak = 0
+    private var scroller: AutoScroller?
+    private var failedPictures = 0
     private var filter: SCContentFilter?
     private var config: SCStreamConfiguration?
     private var stitcher: ScrollStitcher?
+    /// The frame that is being joined right now.
+    private var joining: Task<(ScrollStitcher, ScrollStitcher.AddResult, CGImage?), Never>?
     private var pixelScale: CGFloat = 2
     private var capturing = false
     private var finished = false
 
-    static func start(captureService: CaptureService, completion: @escaping (NSImage?) -> Void) {
+    /// `completion` gets the finished picture, or nil when there is none.
+    /// `onStopped` gets what was there when the person stopped with Escape: it
+    /// belongs in Recents, and nothing should open. Only one of them is called.
+    static func start(
+        captureService: CaptureService, onStopped: ((NSImage) -> Void)? = nil, completion: @escaping (NSImage?) -> Void
+    ) {
         guard active == nil else { return }
         captureService.selectRegion(afterFlash: false) { regionOrNil in
             // Selection phase is over (chosen or cancelled); the scroll
@@ -416,7 +458,7 @@ final class ScrollCaptureController {
                 completion(nil)
                 return
             }
-            let controller = ScrollCaptureController(region: region, completion: completion)
+            let controller = ScrollCaptureController(region: region, onStopped: onStopped, completion: completion)
             active = controller
             controller.begin()
         }
@@ -425,9 +467,11 @@ final class ScrollCaptureController {
     /// Starts directly on a given region (used by the --preview-scroll hook).
     /// `uiOnly` shows the border + control chrome without capturing, so the
     /// UI can be verified without Screen Recording permission.
-    static func start(region: SelectedRegion, uiOnly: Bool = false, completion: @escaping (NSImage?) -> Void) {
+    static func start(
+        region: SelectedRegion, uiOnly: Bool = false, onStopped: ((NSImage) -> Void)? = nil, completion: @escaping (NSImage?) -> Void
+    ) {
         guard active == nil else { return }
-        let controller = ScrollCaptureController(region: region, completion: completion)
+        let controller = ScrollCaptureController(region: region, onStopped: onStopped, completion: completion)
         active = controller
         if uiOnly {
             controller.showBorder()
@@ -438,8 +482,9 @@ final class ScrollCaptureController {
         }
     }
 
-    private init(region: SelectedRegion, completion: @escaping (NSImage?) -> Void) {
+    private init(region: SelectedRegion, onStopped: ((NSImage) -> Void)?, completion: @escaping (NSImage?) -> Void) {
         self.region = region
+        self.onStopped = onStopped
         self.completion = completion
     }
 
@@ -447,21 +492,21 @@ final class ScrollCaptureController {
         showBorder()
         showPreview()
         showControls()
+        takeEscape()
 
         Task {
             do {
-                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                let content = try await CaptureService.shareableContent()
                 // No fallback: region.rect is display-local, another screen
                 // would stitch the wrong content.
                 guard let display = content.displays.first(where: { $0.displayID == region.displayID }) else {
                     fail("Display not found")
                     return
                 }
-                let filter = SCContentFilter(
-                    display: display,
-                    excludingApplications: CaptureService.ownApplications(in: content),
-                    exceptingWindows: []
-                )
+                guard !finished else { return }
+                // Like a video: a notification in the middle would not match
+                // the page, or stay in the picture.
+                let filter = CaptureService.filter(display, in: content, video: true, hidesDesktopFiles: false)
                 let scale = CGFloat(filter.pointPixelScale)
                 let config = CaptureService.screenshotConfiguration()
                 config.sourceRect = region.rect
@@ -474,7 +519,7 @@ final class ScrollCaptureController {
                 self.stitcher = ScrollStitcher(width: config.width, height: config.height)
 
                 timer = Timer.scheduledTimer(withTimeInterval: 0.32, repeats: true) { [weak self] _ in
-                    Task { @MainActor in self?.captureTick() }
+                    Task { @MainActor [weak self] in self?.captureTick() }
                 }
             } catch {
                 fail("Capture failed")
@@ -485,56 +530,77 @@ final class ScrollCaptureController {
     private func captureTick() {
         guard !capturing, !finished, let filter, let config else { return }
         capturing = true
+        scroller?.frameStarts()
         Task {
             defer { capturing = false }
-            guard let frame = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) else { return }
-            guard !finished, let current = self.stitcher else { return }
-
-            // Signature matching is heavy; keep it off the main thread so the
-            // user's scrolling stays fluid. The live preview is rendered in the
-            // same hop, and only when the frame actually added rows.
-            let (updated, result, preview) = await Task.detached(priority: .userInitiated) { () -> (ScrollStitcher, ScrollStitcher.AddResult, CGImage?) in
-                var stitcher = current
-                let result = stitcher.add(frame)
-                var preview: CGImage?
-                if case .appended = result {
-                    preview = stitcher.composePreview(
-                        maxWidth: Self.previewPixelWidth,
-                        maxHeight: Self.previewPixelHeight
-                    )
-                }
-                return (stitcher, result, preview)
-            }.value
-
-            guard !finished else { return }
-            self.stitcher = updated
-            model.capturedPoints = Int(CGFloat(updated.estimatedHeight) / pixelScale)
-            model.lostSync = updated.failStreak >= 3
-            if let preview {
-                model.preview = NSImage(
-                    cgImage: preview,
-                    size: NSSize(width: preview.width, height: preview.height)
-                )
-            }
-            if updated.isFull {
-                finish()
+            guard let frame = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) else {
+                // The display went away, or something like it.
+                failedPictures += 1
+                if failedPictures == 10 { hasContent ? cancel() : fail("Capture failed") }
                 return
             }
-
-            // Auto-scroll ends itself when the page stops producing new
-            // content (three unchanged frames = bottom reached).
-            if model.autoScrolling {
-                if case .appended = result {
-                    unchangedStreak = 0
-                } else if result == .unchanged {
-                    unchangedStreak += 1
-                    if unchangedStreak >= 3 {
-                        finish()
-                    }
-                }
-            }
+            failedPictures = 0
+            await add(frame)
         }
     }
+
+    private func add(_ frame: CGImage) async {
+        guard !finished, let current = stitcher else { return }
+
+        // Signature matching is heavy; keep it off the main thread so the
+        // user's scrolling stays fluid. The live preview is rendered in the
+        // same hop, and only when the frame actually added rows.
+        let joining = Task.detached(priority: .userInitiated) { () -> (ScrollStitcher, ScrollStitcher.AddResult, CGImage?) in
+            var stitcher = current
+            let result = stitcher.add(frame)
+            var preview: CGImage?
+            if case .appended = result {
+                preview = stitcher.composePreview(
+                    maxWidth: Self.previewPixelWidth,
+                    maxHeight: Self.previewPixelHeight
+                )
+            }
+            return (stitcher, result, preview)
+        }
+        self.joining = joining
+        let (updated, result, preview) = await joining.value
+
+        guard !finished else { return }
+        stitcher = updated
+        model.capturedPoints = Int(CGFloat(updated.estimatedHeight) / pixelScale)
+        if let preview {
+            model.preview = NSImage(
+                cgImage: preview,
+                size: NSSize(width: preview.width, height: preview.height)
+            )
+        }
+        if updated.isFull { return finish(saying: Self.fullMessage) }
+        follow(result, isLost: updated.failStreak >= 3)
+    }
+
+    /// Says in the bar how it goes, and lets the automatic scrolling go on.
+    private func follow(_ result: ScrollStitcher.AddResult, isLost: Bool) {
+        guard model.autoScrolling else {
+            // The last words of the automatic scrolling stay until the page
+            // matches again.
+            if isLost, model.line != .stopped { model.line = .lost }
+            if result != .noMatch, result != .rejected { model.line = .scroll }
+            return
+        }
+        guard pointerIsInside else { return }
+        switch scroller?.frameEnded(result) {
+        case .endOfPage: finish(saying: Self.endMessage)
+        case .lost:
+            stopAutoScroll()
+            model.line = .stopped
+        case nil:
+            model.line = scroller?.isSearching == true ? .goingBack : scroller?.isWaiting == true ? .waiting : .scrolling
+        }
+    }
+
+    static let fullMessage = "This is as long as one picture can be."
+    static let endMessage = "End of the page."
+    static let stoppedMessage = "Stopped. The picture is in Recents."
 
     // MARK: - Auto-scroll (requires Accessibility)
 
@@ -552,11 +618,12 @@ final class ScrollCaptureController {
             HUD.show(icon: "accessibility", "Allow Accessibility, then press Scroll for me again")
             return
         }
-        unchangedStreak = 0
+        scroller = AutoScroller(height: region.rect.height)
         model.autoScrolling = true
+        model.line = .scrolling
         // Park the pointer inside the region so scroll events land on it.
         warpPointerIntoRegion()
-        autoScrollTimer = Timer.scheduledTimer(withTimeInterval: 0.14, repeats: true) { [weak self] _ in
+        autoScrollTimer = Timer.scheduledTimer(withTimeInterval: 0.04, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.autoScrollTick() }
         }
     }
@@ -564,8 +631,12 @@ final class ScrollCaptureController {
     private func stopAutoScroll() {
         autoScrollTimer?.invalidate()
         autoScrollTimer = nil
+        scroller = nil
         model.autoScrolling = false
+        model.line = .scroll
     }
+
+    private var pointerIsInside: Bool { region.cocoaRect.contains(NSEvent.mouseLocation) }
 
     private func autoScrollTick() {
         guard !finished else {
@@ -574,8 +645,13 @@ final class ScrollCaptureController {
         }
         // Moving the pointer out of the region pauses scrolling, so the
         // Done/Cancel buttons stay reachable; moving back resumes.
-        guard region.cocoaRect.contains(NSEvent.mouseLocation) else { return }
-        if let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -64, wheel2: 0, wheel3: 0) {
+        guard pointerIsInside else {
+            model.line = .paused
+            return
+        }
+        if model.line == .paused { model.line = .scrolling }
+        guard let points = scroller?.tick(), points != 0 else { return }
+        if let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(-points), wheel2: 0, wheel3: 0) {
             event.post(tap: .cghidEventTap)
         }
     }
@@ -586,48 +662,59 @@ final class ScrollCaptureController {
         CGWarpMouseCursorPosition(CGPoint(x: cocoa.midX, y: primaryMaxY - cocoa.midY))
     }
 
-    func finish() {
-        guard !finished else { return }
-        finished = true
-        timer?.invalidate()
-        timer = nil
-        stopAutoScroll()
-        tearDownUI()
+    // MARK: - Ending
 
-        Task {
-            let composed: CGImage?
-            if let current = self.stitcher {
-                self.stitcher = nil
-                composed = await Task.detached(priority: .userInitiated) {
-                    var stitcher = current
-                    return stitcher.finish()
-                }.value
-            } else {
-                composed = nil
-            }
-            Self.active = nil
-            guard let composed else {
-                completion(nil)
-                return
-            }
-            let size = NSSize(
-                width: CGFloat(composed.width) / pixelScale,
-                height: CGFloat(composed.height) / pixelScale
-            )
-            completion(NSImage(cgImage: ImageEncoder.normalized(composed), size: size))
+    /// More than the first frame: something a person would miss.
+    private var hasContent: Bool { stitcher.map { $0.estimatedHeight > $0.height } ?? false }
+
+    /// Done. `message` says why, when nobody pressed Done.
+    func finish(saying message: String? = nil) {
+        end { [completion] picture in
+            completion(picture)
+            if let message { HUD.show(icon: "arrow.up.and.down.text.horizontal", message, duration: 3.5) }
         }
     }
 
+    /// Escape, or the cross. One key must not throw minutes of scrolling away,
+    /// so what is there goes to Recents.
     func cancel() {
+        guard hasContent, let onStopped else {
+            stitcher = nil
+            return end(completion)
+        }
+        end { [completion] picture in
+            guard let picture else { return completion(nil) }
+            onStopped(picture)
+            HUD.show(icon: "clock.arrow.circlepath", Self.stoppedMessage, duration: 3)
+        }
+    }
+
+    private func end(_ then: @escaping (NSImage?) -> Void) {
         guard !finished else { return }
         finished = true
         timer?.invalidate()
         timer = nil
         stopAutoScroll()
         tearDownUI()
+        guard let current = stitcher else {
+            Self.active = nil
+            return then(nil)
+        }
         stitcher = nil
-        Self.active = nil
-        completion(nil)
+
+        Task { [joining] in
+            // It reads the same pieces that are freed below.
+            _ = await joining?.value
+            let composed = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+                var stitcher = current
+                // Already in its final form, so this gives the same picture back.
+                return stitcher.finish().map(ImageEncoder.normalized)
+            }.value
+            Self.active = nil
+            then(composed.map {
+                NSImage(cgImage: $0, size: NSSize(width: CGFloat($0.width) / pixelScale, height: CGFloat($0.height) / pixelScale))
+            })
+        }
     }
 
     private func fail(_ message: String) {
@@ -719,9 +806,12 @@ final class ScrollCaptureController {
             model: model,
             onToggleAuto: { [weak self] in self?.toggleAutoScroll() },
             onDone: { [weak self] in self?.finish() },
-            onCancel: { [weak self] in self?.cancel() }
+            onCancel: { [weak self] in self?.cancel() },
+            // Not from inside the layout pass that reported the size.
+            onResize: { [weak self] size in DispatchQueue.main.async { self?.placeControls(size) } }
         )
         let hosting = NSHostingView(rootView: view)
+        hosting.sizingOptions = []
         hosting.setFrameSize(hosting.fittingSize)
 
         let panel = NSPanel(
@@ -739,13 +829,21 @@ final class ScrollCaptureController {
         panel.isReleasedWhenClosed = false
         panel.contentView = hosting
 
-        // Below the region when there's room, above it otherwise; clamped to
-        // the screen that hosts the region.
-        let size = hosting.fittingSize
+        controlPanel = panel
+        placeControls(hosting.fittingSize)
+        panel.orderFrontRegardless()
+    }
+
+    /// Below the region when there's room, above it otherwise; clamped to the
+    /// screen that hosts the region. The words change later; Done stays where
+    /// it is.
+    private func placeControls(_ size: CGSize) {
+        guard let panel = controlPanel, size.width > 1, size.height > 1 else { return }
         let screen = NSScreen.screens.first { $0.displayID == region.displayID } ?? NSScreen.main
         let bounds = screen?.visibleFrame ?? region.cocoaRect.insetBy(dx: -100, dy: -100)
+        let right = controlsRight ?? region.cocoaRect.midX + size.width / 2
         var origin = NSPoint(
-            x: region.cocoaRect.midX - size.width / 2,
+            x: right - size.width,
             y: region.cocoaRect.minY - size.height - 20 + Self.shadowRoom
         )
         if origin.y < bounds.minY + 8 {
@@ -755,38 +853,36 @@ final class ScrollCaptureController {
             origin.y = region.cocoaRect.minY + 16
         }
         origin.x = max(bounds.minX + 8, min(origin.x, bounds.maxX - size.width - 8))
-        panel.setFrameOrigin(origin)
-        panel.orderFrontRegardless()
-        controlPanel = panel
-        installEscapeMonitors()
+        if controlsRight == nil { controlsRight = origin.x + size.width }
+        panel.setFrame(NSRect(origin: origin, size: size), display: true)
     }
 
-    /// Esc cancels the session like every other capture overlay. The user is
-    /// typing into ANOTHER app while scrolling, so a local monitor alone
-    /// never sees the key; the global one covers that whenever Accessibility
-    /// is granted (the same permission auto-scroll uses). The Cancel button
-    /// remains the fallback without it.
-    private func installEscapeMonitors() {
-        if let local = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
-            guard event.keyCode == 53 else { return event }
-            self?.cancel()
-            return nil
-        }) {
-            escapeMonitors.append(local)
-        }
-        if let global = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
-            guard event.keyCode == 53 else { return }
-            Task { @MainActor in self?.cancel() }
-        }) {
-            escapeMonitors.append(global)
-        }
+    /// Escape stops the session like every other capture. The person is in
+    /// another app while scrolling, so the key is taken from there.
+    private func takeEscape() {
+        holdsEscape = true
+        EscapeKey.take { [weak self] in self?.cancel() }
     }
+
+    #if DEBUG
+    /// A session with made-up pictures, for the gallery. Escape is only taken
+    /// when asked: it belongs to the person at this Mac.
+    func testAdd(_ frame: CGImage) async {
+        if stitcher == nil { stitcher = ScrollStitcher(width: frame.width, height: frame.height) }
+        await add(frame)
+    }
+    func testEscape() { takeEscape() }
+    func testLine(_ index: Int) -> String? {
+        guard ScrollCaptureModel.Line.allCases.indices.contains(index) else { return nil }
+        model.line = ScrollCaptureModel.Line.allCases[index]
+        model.autoScrolling = [.scrolling, .paused, .waiting, .goingBack].contains(model.line)
+        return "\(model.line)"
+    }
+    #endif
 
     private func tearDownUI() {
-        for monitor in escapeMonitors {
-            NSEvent.removeMonitor(monitor)
-        }
-        escapeMonitors.removeAll()
+        if holdsEscape { EscapeKey.release() }
+        holdsEscape = false
         borderWindow?.orderOut(nil)
         borderWindow = nil
         controlPanel?.orderOut(nil)
@@ -799,9 +895,22 @@ final class ScrollCaptureController {
 @MainActor
 private final class ScrollCaptureModel: ObservableObject {
     @Published var capturedPoints = 0
-    @Published var lostSync = false
+    @Published var line = Line.scroll
     @Published var autoScrolling = false
     @Published var preview: NSImage?
+
+    /// The one line of words in the bar.
+    enum Line: String, CaseIterable {
+        case scroll = "Scroll down the page"
+        case scrolling = "Scrolling, move the pointer away to pause"
+        case paused = "Paused, move the pointer back to go on"
+        case waiting = "Waiting for the page"
+        case goingBack = "Lost the page, going back a little"
+        case lost = "Lost the page, scroll back a little"
+        case stopped = "The page stopped matching here. Everything above is saved."
+
+        var isWarning: Bool { [.goingBack, .lost, .stopped].contains(self) }
+    }
 }
 
 private struct ScrollBorderView: View {
@@ -848,7 +957,7 @@ private struct ScrollPreviewPanel: View {
                 }
             }
             .frame(width: imageWidth, height: imageHeight)
-            .animation(.easeOut(duration: 0.18), value: model.capturedPoints)
+            .animation(Design.reducesMotion ? nil : .easeOut(duration: 0.18), value: model.capturedPoints)
 
             Text(model.capturedPoints == 0 ? "Nothing yet" : "\(model.capturedPoints) points tall")
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
@@ -868,21 +977,16 @@ private struct ScrollControlPanel: View {
     let onToggleAuto: () -> Void
     let onDone: () -> Void
     let onCancel: () -> Void
-
-    private var hint: String {
-        if model.lostSync { return "Lost the page, scroll back a little" }
-        if model.autoScrolling { return "Scrolling, move the pointer away to pause" }
-        return "Scroll down the page"
-    }
+    let onResize: (CGSize) -> Void
 
     var body: some View {
         HStack(spacing: 10) {
             BarIcon(icon: "xmark", label: "Cancel", keys: "Esc", action: onCancel)
             HStack(spacing: 7) {
-                if model.lostSync {
+                if model.line.isWarning {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
                 }
-                Text(hint)
+                Text(model.line.rawValue)
             }
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(.white)
@@ -903,5 +1007,6 @@ private struct ScrollControlPanel: View {
         // Room for the shadow of the glass, or the panel cuts it square.
         .padding(ScrollCaptureController.shadowRoom)
         .fixedSize()
+        .onGeometryChange(for: CGSize.self, of: \.size) { onResize($0) }
     }
 }

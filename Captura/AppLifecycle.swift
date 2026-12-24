@@ -31,14 +31,14 @@ enum AppPresence {
     static var staysOutOfDock = false
     private static weak var cameFrom: NSRunningApplication?
 
-    static func opened(_ owner: AnyObject) {
+    static func opened(_ owner: AnyObject, takesKeyboard: Bool = true) {
         if windows.isEmpty {
             let front = NSWorkspace.shared.frontmostApplication
             cameFrom = front == .current ? nil : front
         }
         windows.insert(ObjectIdentifier(owner))
         if !staysOutOfDock { NSApp.setActivationPolicy(.regular) }
-        NSApp.activate(ignoringOtherApps: true)
+        if takesKeyboard { NSApp.activate(ignoringOtherApps: true) }
     }
 
     static func closed(_ owner: AnyObject) {

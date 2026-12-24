@@ -18,7 +18,8 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
     /// The file moved, changed or went away; keeps Recents in step.
     var onChange: ((URL) -> Void)?
 
-    static func show(_ url: URL, onChange: @escaping (URL) -> Void) {
+    /// `takesKeyboard` is off when nobody asked for the window right now.
+    static func show(_ url: URL, takesKeyboard: Bool = true, onChange: @escaping (URL) -> Void) {
         if let open = controllers.first(where: { $0.url == url }) {
             open.window?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -34,8 +35,8 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
             let controller = RecordingWindowController(url: url, videoSize: size)
             controller.onChange = onChange
             controllers.append(controller)
-            AppPresence.opened(controller)
-            controller.showWindow(nil)
+            AppPresence.opened(controller, takesKeyboard: takesKeyboard)
+            if takesKeyboard { controller.showWindow(nil) } else { controller.window?.orderFrontRegardless() }
             controller.fitToVideo()
         }
     }
@@ -129,17 +130,32 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
 
     private func handleKey(_ event: NSEvent) -> Bool {
         guard !model.isTrimming, model.gifProgress == nil else { return false }
-        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        switch (modifiers, event.charactersIgnoringModifiers?.lowercased()) {
-        case (.command, "c"): copyFile()
-        case (.command, "s"): saveAs()
-        case (.command, "t"): trim()
-        case (.command, "w"), (.command, "q"): window?.close()
-        case (.command, "\u{7F}"): delete()
-        case ([], "\u{1B}"): window?.close()
-        default: return false
+        switch Self.action(event.modifierFlags, event.charactersIgnoringModifiers, isBusy: model.isBusy) {
+        case .copy: copyFile()
+        case .save: saveAs()
+        case .trim: trim()
+        case .delete: delete()
+        case .close: window?.close()
+        case .wait: break
+        case nil: return false
         }
         return true
+    }
+
+    enum KeyAction { case copy, save, trim, delete, close, wait }
+
+    /// While a cut is being made the file is still the uncut one: sending or
+    /// saving it then would give away what is being cut.
+    static func action(_ modifiers: NSEvent.ModifierFlags, _ key: String?, isBusy: Bool) -> KeyAction? {
+        let action: KeyAction? = switch (modifiers.intersection([.command, .option, .control, .shift]), key?.lowercased()) {
+        case (.command, "c"): .copy
+        case (.command, "s"): .save
+        case (.command, "t"): .trim
+        case (.command, "\u{7F}"): .delete
+        case (.command, "w"), (.command, "q"), ([], "\u{1B}"): .close
+        default: nil
+        }
+        return isBusy && action != nil && action != .close ? .wait : action
     }
 
     // MARK: - Actions
@@ -170,10 +186,13 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
         model.isBusy = true
         let source = url
         Task {
-            defer { model.isBusy = false }
+            defer { model.isBusy = false; model.trimPercent = 0 }
             let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
             do {
-                try await RecordingFiles.export(AVURLAsset(url: source), range: range, to: temporary)
+                try await VideoTrimmer.trim(AVURLAsset(url: source), to: range, into: temporary) { [weak model] value in
+                    let percent = Int(value * 100)
+                    Task { @MainActor in if let model, model.isBusy, model.trimPercent != percent { model.trimPercent = percent } }
+                }
                 playerView.player = nil
                 // Trimming replaces the file, but the full version goes to
                 // the Trash: a wrong cut must not cost the recording.
@@ -204,17 +223,15 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
                 return
             }
             model.gifProgress = 0
-            let result = RecordingFiles.unusedURL(source.deletingLastPathComponent(), source.deletingPathExtension().lastPathComponent, "gif")
             do {
-                try await GIFExporter.export(asset, to: result) { [weak model] value in
+                let name = source.deletingPathExtension().lastPathComponent
+                let result = try await GIFExporter.export(asset, named: name, in: source.deletingLastPathComponent()) { [weak model] value in
                     Task { @MainActor in if model?.gifProgress != nil { model?.gifProgress = value } }
                 }
-                try Task.checkCancellation()
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.writeObjects([result as NSURL])
                 HUD.show(icon: "photo.stack", "GIF saved and copied (\(Self.fileSize(result)))", duration: 3)
             } catch {
-                try? FileManager.default.removeItem(at: result)
                 guard !(error is CancellationError) else { return }
                 HUD.show(icon: "exclamationmark.triangle", "The GIF could not be made", duration: 3)
             }
@@ -291,6 +308,8 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
 private final class RecordingWindowModel: ObservableObject {
     @Published var isTrimming = false
     @Published var isBusy = false
+    /// Stays at 0 when the cut needs no encoding.
+    @Published var trimPercent = 0
     @Published var isTooLongForGIF = false
     @Published var gifProgress: Double?
 }
@@ -318,7 +337,9 @@ private struct RecordingRoot: View {
         ToolbarItemGroup(placement: .primaryAction) {
             // Words, because nobody expects these two behind an icon.
             Button(action: trim) {
-                Label(model.isBusy ? "Trimming\u{2026}" : "Trim", systemImage: "scissors").labelStyle(.titleAndIcon)
+                Label(!model.isBusy ? "Trim" : model.trimPercent > 0 ? "Trimming \(model.trimPercent)%" : "Trimming\u{2026}", systemImage: "scissors")
+                    .labelStyle(.titleAndIcon)
+                    .monospacedDigit()
             }
             .disabled(isLocked)
             .hint("Cut the start and the end", "\u{2318}T")

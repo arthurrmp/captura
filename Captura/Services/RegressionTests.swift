@@ -35,6 +35,7 @@ enum RegressionTests {
         await permission()
         selecting()
         await frozenPicture()
+        failures += await RecordingTests.run()
         print("regressions: \(failures) failed")
         return failures == 0
     }
@@ -756,7 +757,8 @@ enum RegressionTests {
             case "sound":
                 var settings = RecordingSettings()
                 settings.systemAudio = true
-                settings.microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+                // Never the real microphone: it lights the orange dot. The voice
+                // is tested with made-up sound in `RecordingTests`.
                 let recorder = ScreenRecorder(rawURL: try raw(part), settings: settings)
                 try await recorder.start(.screen(screen.displayID))
                 try await Task.sleep(for: .seconds(4))
@@ -764,8 +766,7 @@ enum RegressionTests {
                 let file = try await RecordingFiles.finish(raw: recorder.rawURL, in: folder)
                 try await inspect(file, length: length, sounds: 1)
                 check("no sound is dropped", recorder.droppedSounds == 0, "\(recorder.droppedSounds) buffers")
-                let gif = folder.appendingPathComponent("test.gif")
-                try await GIFExporter.export(AVURLAsset(url: file), to: gif) { _ in }
+                let gif = try await GIFExporter.export(AVURLAsset(url: file), named: "test", in: folder) { _ in }
                 check("GIF export", (CGImageSourceCreateWithURL(gif as CFURL, nil).map(CGImageSourceGetCount) ?? 0) > 0,
                       "\(RecordingWindowController.fileSize(gif)) from \(RecordingWindowController.fileSize(file))")
             case "crash":
@@ -787,6 +788,8 @@ enum RegressionTests {
                     check("most of it is there", length > 6, String(format: "%.1f of 13 s", length))
                 }
                 check("cancel deletes the file", !FileManager.default.fileExists(atPath: recorder.rawURL.path))
+            case "look": failures += try await RecordingTests.look(made(folder))
+            case "privacy": failures += try await RecordingTests.privacy(made(folder))
             default:
                 return false
             }
@@ -824,7 +827,7 @@ enum RegressionTests {
         func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
 
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        RecordingController.begin(target: .region(region), preferences: state.preferences) { saved = $0 }
+        RecordingController.begin(target: .region(region), preferences: state.preferences) { url, _ in saved = url }
         await wait(0.8); await picture("1-bar")
         check("captures wait while the bar is up", RecordingController.isPreparing)
         RecordingController.testRecord()
@@ -849,7 +852,7 @@ enum RegressionTests {
         check("deleting moves it to the Trash", !FileManager.default.fileExists(atPath: saved.path))
         state.showPreferences()
         await wait(0.8); await picture("6-settings")
-        RecordingController.begin(target: .screen(screen.displayID), preferences: preferencesWithoutCountdown(state.preferences)) { _ in }
+        RecordingController.begin(target: .screen(screen.displayID), preferences: preferencesWithoutCountdown(state.preferences)) { _, _ in }
         RecordingController.testRecord()
         await wait(1.5)
         RecordingController.testDiscard()
@@ -897,6 +900,11 @@ enum RegressionTests {
 
     /// ScreenCaptureKit does not retain the color it is given.
     private static let backdrop = CGColor(gray: 0.55, alpha: 1)
+
+    private static func made(_ folder: URL) throws -> URL {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
 
     private static func raw(_ part: String) throws -> URL {
         let url = try RecordingFiles.newRawURL().deletingLastPathComponent().appendingPathComponent("test-\(part).mov")
