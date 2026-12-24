@@ -622,7 +622,7 @@ enum Gallery {
         let view = SelectionOverlayView(frame: screen.frame)
         view.onWindow = { _, _ in }
         view.onWholeScreen = {}
-        view.showMessage(repeatKeys: state.preferences.areaHotkey?.displayString)
+        view.showMessage(state.preferences.areaHotkey.map { ShortcutAgain(keys: $0.displayString) })
         overlay.contentView = view
         overlay.orderFrontRegardless()
         CaptureModePicker.show(selected: .photo, onSelect: { _ in }, onDrag: { _, _, _ in })
@@ -911,6 +911,77 @@ enum Gallery {
         service.dismissSelectionUI()
         await wait(0.3)
 
+        // The shortcut that opened it, again, after another choice in the bar.
+        // Only the countdown: nothing is recorded.
+        state.preferences.recordCountdown = true
+        func isCounting() async -> Bool {
+            for _ in 0..<100 where !RecordingController.testIsCounting { await wait(0.01) }
+            return RecordingController.testIsCounting && RecordingController.testTarget == "Whole screen"
+        }
+        state.hotkeyCapture(.photo, \.areaHotkey)
+        await wait(0.5)
+        await mouse(bar, NSPoint(x: 101, y: 26))
+        await picture("modes-again", around: NSScreen.main!.frame)
+        check("Video keeps the shortcut that opened it", isOn(.video))
+        state.hotkeyCapture(.photo, \.areaHotkey)
+        check("it counts down for the whole screen", await isCounting() && overlay == nil && bar == nil)
+        await picture("modes-again-counting", around: NSScreen.main!.frame)
+        state.hotkeyCapture(.photo, \.areaHotkey)
+        check("once more changes nothing", RecordingController.testIsCounting && !service.isSelectionActive)
+        EscapeKey.pressed()
+        check("Escape stops it", RecordingController.active == nil)
+        state.hotkeyCapture(.video, \.recordHotkey)
+        await wait(0.3)
+        state.hotkeyCapture(.video, \.recordHotkey)
+        check("the same with the shortcut for video", await isCounting())
+        EscapeKey.pressed()
+        state.startRecording()
+        await wait(0.3)
+        service.pickWholeScreen()
+        await wait(0.3)
+        check("the button leads to the options", RecordingController.isPreparing && !RecordingController.testIsCounting)
+        RecordingController.testClose()
+        // The way back from the options, and a display that changes meanwhile.
+        for name in ["after Choose something else", "after a display changed"] {
+            state.hotkeyCapture(.photo, \.areaHotkey)
+            await wait(0.3)
+            await press("2")
+            if name.hasSuffix("else") {
+                service.pickWholeScreen()
+                RecordingController.testChangeTarget()
+            } else {
+                service.onScreensChanged?(true)
+            }
+            await wait(0.5)
+            check("\(name) it is still Video", isOn(.video))
+            state.hotkeyCapture(.photo, \.areaHotkey)
+            check("\(name) the shortcut still records", await isCounting())
+            EscapeKey.pressed()
+        }
+        state.hotkeyCapture(.photo, \.areaHotkey)
+        await wait(0.3)
+        await press("2")
+        if let overlay, let message = overlay.subviews.first {
+            await picture("modes-again-message", around: message.frame.insetBy(dx: -20, dy: -20))
+            await mouse(overlay.window, NSPoint(x: message.frame.maxX - 130, y: message.frame.midY))
+        }
+        check("a click on the keys records too", await isCounting())
+        EscapeKey.pressed()
+        for (name, open, key) in [
+            ("another photo shortcut", { state.hotkeyCapture(.photo, \.areaHotkey) }, "2"), ("a shortcut after the menu", { state.startPhoto() }, "2"),
+            ("the same one in Text", { state.hotkeyCapture(.photo, \.windowHotkey) }, "4"),
+        ] {
+            open()
+            await wait(0.3)
+            await press(key)
+            state.hotkeyCapture(.photo, \.windowHotkey)
+            await wait(0.3)
+            check("\(name) goes to photo", isOn(.photo) && RecordingController.active == nil)
+            CaptureModePicker.hide()
+            service.dismissSelectionUI()
+            await wait(0.3)
+        }
+
         // The shortcut for the whole screen, while the screen stands still and
         // an area is half done: the picture is the still. In this run the
         // still is made up, so the real screen would look different.
@@ -919,6 +990,15 @@ enum Gallery {
         preferences.autoSaveToFolder = false
         preferences.openEditorAfterCapture = false
         CaptureCard.testPointer = .zero
+        state.hotkeyCapture(.video, \.recordHotkey)
+        await wait(0.3)
+        await press("1")
+        let before = state.historyService.items.count
+        state.hotkeyCapture(.video, \.recordHotkey)
+        for _ in 0..<50 where state.historyService.items.count == before { await wait(0.1) }
+        check("the video shortcut takes a photo when Photo was chosen", state.historyService.items.count == before + 1 && RecordingController.active == nil)
+        CaptureCard.close()
+        await wait(0.3)
         for mode in [CaptureMode.photo, .text] {
             mode == .photo ? state.startPhoto() : state.startOCRCapture()
             await wait(0.5)

@@ -119,19 +119,17 @@ final class CaptureService {
     /// for the whole screen. The same for a photo and a video.
     /// `afterFlash` plays the capture flash before dismissing (set false when
     /// the selection leads to another UI, like the recording bar).
-    /// `repeatKeys` is the shortcut that takes the whole screen when it is
-    /// pressed again.
-    func selectTarget(afterFlash: Bool, repeatKeys: String? = nil, completion: @escaping (CaptureTarget?) -> Void) {
-        select(areaOnly: false, repeatKeys: repeatKeys, afterFlash: afterFlash, cursor: .capture) { completion($0?.target) }
+    func selectTarget(afterFlash: Bool, again: ShortcutAgain? = nil, completion: @escaping (CaptureTarget?) -> Void) {
+        select(areaOnly: false, again: again, afterFlash: afterFlash, cursor: .capture) { completion($0?.target) }
     }
 
     /// The same, for a picture: `freezes` holds the screens still from this
     /// moment on. Give the choice to `capture`.
     func selectPicture(
-        areaOnly: Bool = false, freezes: Bool, repeatKeys: String? = nil, cursor: NSCursor = .capture,
+        areaOnly: Bool = false, freezes: Bool, again: ShortcutAgain? = nil, cursor: NSCursor = .capture,
         completion: @escaping (CaptureChoice?) -> Void
     ) {
-        select(areaOnly: areaOnly, freezes: freezes, repeatKeys: repeatKeys, afterFlash: true, cursor: cursor, completion: completion)
+        select(areaOnly: areaOnly, freezes: freezes, again: again, afterFlash: true, cursor: cursor, completion: completion)
     }
 
     /// The same as the button in the message, for the screen with the pointer.
@@ -142,7 +140,7 @@ final class CaptureService {
     var frozenScreen: CaptureChoice? { selectionOverlay?.frozenScreen }
 
     private func select(
-        areaOnly: Bool, freezes: Bool = false, repeatKeys: String? = nil, afterFlash: Bool, cursor: NSCursor,
+        areaOnly: Bool, freezes: Bool = false, again: ShortcutAgain? = nil, afterFlash: Bool, cursor: NSCursor,
         completion: @escaping (CaptureChoice?) -> Void
     ) {
         guard !isSelectionActive else {
@@ -154,7 +152,7 @@ final class CaptureService {
         // First of all: every moment counts for what is on the screen now.
         let frozen = freezes ? previous?.handOverStills() ?? FrozenScreens(hidesDesktopFiles: hidesDesktopFiles()) : nil
         let overlay = SelectionOverlayWindow(
-            cursor: cursor, areaOnly: areaOnly, repeatKeys: repeatKeys, frozen: frozen, hidesDesktopFiles: hidesDesktopFiles()
+            cursor: cursor, areaOnly: areaOnly, again: again, frozen: frozen, hidesDesktopFiles: hidesDesktopFiles()
         ) { [weak self] choice in
             var isRegion = false
             if case .region = choice?.target { isRegion = true }

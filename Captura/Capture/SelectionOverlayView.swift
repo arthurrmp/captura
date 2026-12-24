@@ -218,17 +218,18 @@ final class SelectionOverlayView: NSView {
     }
 
     /// Says what the mouse does here, with a button for the whole screen.
-    func showMessage(repeatKeys: String? = nil) {
+    func showMessage(_ again: ShortcutAgain? = nil) {
         // Everything here is painted: this is what VoiceOver reads.
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel(onWholeScreen == nil ? "Choose an area" : "Choose what to capture")
+        let shortcut = again.map { "Press \($0.keys) to \($0.record == nil ? "take" : "record") the whole screen at once. " } ?? ""
         setAccessibilityHelp(onWholeScreen == nil
             ? "Drag over an area of the screen. Press Escape to cancel."
-            : "Drag over an area, or click a window. Press the shortcut again to take the whole screen. Press Escape to cancel.")
+            : "Drag over an area, or click a window. \(shortcut)Press Escape to cancel.")
         let wholeScreen: (() -> Void)? = onWholeScreen == nil ? nil : { [weak self] in self?.pickWholeScreen() }
         let view = MessageHost(rootView: OverlayMessage(
-            onWholeScreen: wholeScreen, repeatKeys: repeatKeys,
+            onWholeScreen: wholeScreen, again: again,
             onPoint: { [weak self] in self?.pointsAtWholeScreen = $0 },
             onCancel: { [weak self] in
                 guard let self, !selectionLocked else { return }
@@ -628,7 +629,6 @@ final class SelectionOverlayView: NSView {
         onSelection?(rect)
     }
 
-    /// Not in the middle of a drag: that is an area.
     func pickWholeScreen() {
         guard startPoint == nil, let onWholeScreen else { return }
         pick(onWholeScreen)
@@ -670,14 +670,22 @@ final class SelectionOverlayView: NSView {
     }
 }
 
+/// The shortcut that opened the selection takes the whole screen when it is
+/// pressed again.
+struct ShortcutAgain {
+    let keys: String
+    /// A video starts right away then, and the button for the whole screen
+    /// leads to its options. Nil when both do the same.
+    var record: (() -> Void)?
+}
+
 private struct OverlayMessage: View {
     /// Nil when only an area makes sense.
     let onWholeScreen: (() -> Void)?
-    let repeatKeys: String?
+    let again: ShortcutAgain?
     let onPoint: (Bool) -> Void
     let onCancel: () -> Void
     @State private var isHovered = false
-    @State private var isOverCancel = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -687,8 +695,8 @@ private struct OverlayMessage: View {
                 Button(action: onWholeScreen) {
                     HStack(spacing: 8) {
                         Text("Whole screen")
-                        if let repeatKeys {
-                            Text(repeatKeys).font(.system(size: 12, weight: .medium)).opacity(0.7)
+                        if let again, again.record == nil {
+                            Text(again.keys).font(.system(size: 12, weight: .medium)).opacity(0.7)
                         }
                     }
                 }
@@ -698,22 +706,11 @@ private struct OverlayMessage: View {
                         onPoint($0)
                     }
                     .padding(.leading, 9)
-            }
-            Button(action: onCancel) {
-                HStack(spacing: 6) {
-                    Text("Esc")
-                        .font(.system(size: 11, weight: .semibold))
-                        .padding(.horizontal, 7)
-                        .frame(height: 20)
-                        .background(RoundedRectangle.small.fill(.white.opacity(0.14)))
-                    Text("Cancel").font(.system(size: 13, weight: .medium))
+                if let again, let record = again.record {
+                    MessageKey(keys: again.keys, title: "Record it now", action: record).onHover(perform: onPoint)
                 }
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .opacity(isOverCancel ? 1 : 0.8)
-            .onHover { isOverCancel = $0 }
-            .padding(.leading, 14)
+            MessageKey(keys: "Esc", title: "Cancel", action: onCancel)
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 16)
@@ -723,6 +720,32 @@ private struct OverlayMessage: View {
         .environment(\.colorScheme, .dark)
         .padding(2)
         .fixedSize()
+    }
+}
+
+/// A key and what it does. A click does the same.
+private struct MessageKey: View {
+    let keys: String
+    let title: String
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(keys)
+                    .font(.system(size: 11, weight: .semibold))
+                    .padding(.horizontal, 7)
+                    .frame(height: 20)
+                    .background(RoundedRectangle.small.fill(.white.opacity(0.14)))
+                Text(title).font(.system(size: 13, weight: .medium))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(isHovered ? 1 : 0.8)
+        .onHover { isHovered = $0 }
+        .padding(.leading, 14)
     }
 }
 

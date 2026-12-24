@@ -25,7 +25,7 @@
 - **Area capture** with crosshair, live size and edge guides. Hold <kbd>⌥</kbd> to grow from the center, <kbd>⇧</kbd> for a square, <kbd>Space</kbd> to move the area. The arrow keys move the pointer by one pixel, with <kbd>⇧</kbd> by ten, and show a magnifier
 - **The screen stands still** while you choose a photo or text: what you saw is what you get
 - **Window capture**, one click on the window, with its shadow or without. Hold <kbd>⌥</kbd> while you click to do the opposite once
-- **Fullscreen capture** of the display under the cursor. While choosing what to capture, the same shortcut again takes the whole screen, for a photo or a video
+- **Fullscreen capture** of the display under the cursor. While choosing, the same shortcut again takes the whole screen. When Video is chosen in the bar, it starts recording the whole screen
 - A clicked window is taken by itself, as it is at that moment, also when something covers it
 - **Exact**: areas are whole pixels, and shadows between windows are in the picture like on the screen
 - **Hide desktop files**, if you like, in pictures and videos
@@ -101,7 +101,7 @@ A full-bleed canvas under floating Liquid Glass palettes:
 | <kbd>⌥⇧⌘R</kbd> | Repeat last area |
 | <kbd>⌥⇧⌘O</kbd> | Capture text (OCR) |
 | <kbd>⌥⇧⌘C</kbd> | Color picker |
-| <kbd>⌥⇧⌘5</kbd> | Record the screen, press again to stop |
+| <kbd>⌥⇧⌘5</kbd> | Record the screen. Press again for the whole screen, and while it records to stop |
 | <kbd>⌥⇧⌘E</kbd> | Edit the last screenshot |
 
 All of them can be changed in Settings, also to keys that macOS or another app

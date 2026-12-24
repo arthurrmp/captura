@@ -72,7 +72,11 @@ final class CaptureModePicker {
     static func hide() {
         current?.tearDown()
         current = nil
+        shortcut = nil
     }
+
+    /// The shortcut used last while choosing. Nil after the menu.
+    static var shortcut: KeyPath<Preferences, HotkeyCombo?>?
 
     /// The mode the visible bar has selected, nil when the bar is hidden.
     /// Lets hotkey handling tell "switch the live mode" from "re-trigger the

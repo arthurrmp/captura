@@ -400,9 +400,13 @@ enum RegressionTests {
         check("no white flash for who asked for less motion", normal > 0.1 && calm == 0, "\(normal), \(calm)")
 
         open()
-        view.showMessage()
-        check("VoiceOver hears what to do", view.isAccessibilityElement() && view.accessibilityLabel() == "Choose what to capture"
-            && view.accessibilityHelp()?.contains("shortcut again") == true)
+        func help(_ again: ShortcutAgain?) -> String {
+            view.showMessage(again)
+            return view.accessibilityHelp() ?? ""
+        }
+        check("VoiceOver hears what to do", !help(nil).contains("Press the") && view.isAccessibilityElement() && view.accessibilityLabel() == "Choose what to capture")
+        check("VoiceOver hears which keys take the whole screen", help(.init(keys: "\u{21E7}\u{2318}S")).contains("Press \u{21E7}\u{2318}S to take the whole screen"))
+        check("and which keys record it", help(.init(keys: "\u{21E7}\u{2318}S") {}).contains("Press \u{21E7}\u{2318}S to record the whole screen"))
         window.close()
     }
 

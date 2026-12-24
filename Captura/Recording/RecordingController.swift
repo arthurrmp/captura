@@ -12,10 +12,10 @@ import SwiftUI
 final class RecordingController {
     private(set) static var active: RecordingController?
 
-    /// Options bar or countdown on screen, or the file is being finished.
+    /// Options bar or countdown on screen, or it is just starting.
     static var isPreparing: Bool {
         guard let phase = active?.model.phase else { return false }
-        return phase == .setup || phase == .countdown
+        return phase == .setup || phase == .countdown || phase == .starting
     }
     static var isRecording: Bool {
         guard let phase = active?.model.phase else { return false }
@@ -63,8 +63,9 @@ final class RecordingController {
     /// The microphone being recorded, by `uniqueID`.
     private var microphoneInUse: String?
 
+    /// `startsAtOnce` does not wait for the Record button.
     static func begin(
-        target: CaptureTarget, preferences: Preferences,
+        target: CaptureTarget, preferences: Preferences, startsAtOnce: Bool = false,
         onChangeTarget: @escaping () -> Void = {}, onFinish: @escaping Finish
     ) {
         guard active == nil else { return }
@@ -74,6 +75,7 @@ final class RecordingController {
         controller.showBar()
         controller.watchMac()
         controller.watchMicrophone()
+        if startsAtOnce { controller.startPressed() }
     }
 
     /// Finishes a running recording and waits until its file is safe. Used
@@ -672,6 +674,11 @@ final class RecordingController {
     static func testRecord() { active?.startPressed() }
     static func testDiscard() { active?.discard() }
     static func testClose() { active?.close() }
+    static func testChangeTarget() {
+        let change = active?.onChangeTarget
+        active?.close()
+        change?()
+    }
     static func testPause() { active?.togglePause() }
     /// `point` is in points over all displays, from the top left.
     static func testClick(at point: CGPoint) { active?.recorder?.noteClick(at: point, ago: 0) }
@@ -686,6 +693,7 @@ final class RecordingController {
         model.phase = .recording
     }
     static var testIsCounting: Bool { active?.model.phase == .countdown }
+    static var testTarget: String? { active?.model.target }
     static func testInterrupt(_ error: Error?) { active?.interrupted(error) }
     static func testLevel(_ level: Double?) { active?.model.microphone.level = level }
     #endif

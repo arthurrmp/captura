@@ -45,6 +45,11 @@ As native as possible. If macOS already draws it, let macOS draw it.
   to get (Photo, Video, Scroll, Text)? The pointer says where it comes from: drag
   an area, click a window, or press "Whole screen" in the message at the top.
   Photo and Video work the same. Video is a camera (`video`) everywhere.
+- **The same shortcut again means: the whole screen, now.** It does what the bar
+  says at that moment, whatever the shortcut opened first: Photo takes the picture,
+  Video starts recording (with the countdown, if that is on). Scroll and Text have
+  no whole screen: there the shortcut goes to its own choice. For a video the button
+  "Whole screen" leads to the options, so the keys stand beside it: "Record it now".
 - **A new screenshot waits in a card** (`CaptureCard`) in the corner: glass
   `.panel`, 8 points of rim, the picture with `.item` corners inside. At rest it
   only says what already happened ("Copied"); the buttons come with the pointer.

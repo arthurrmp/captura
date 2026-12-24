@@ -91,8 +91,8 @@ extension AppState {
         if part == .same, captureService.lastRegion == nil { throw ShortcutProblem.noArea }
         let answer = try await ask {
             switch part {
-            case .area: photoHotkey(\.areaHotkey)
-            case .window: photoHotkey(\.windowHotkey)
+            case .area: hotkeyCapture(.photo, \.areaHotkey)
+            case .window: hotkeyCapture(.photo, \.windowHotkey)
             case .screen: startFullscreenCapture()
             case .same: repeatLastCapture()
             }

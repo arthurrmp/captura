@@ -98,13 +98,13 @@ final class AppState: ObservableObject {
             Task { await self?.historyService.refreshRecording(file, zoom: zoom, onlyListed: true) }
         }
 
-        hotkeyService.onAreaCapture = { [weak self] in self?.photoHotkey(\.areaHotkey) }
-        hotkeyService.onWindowCapture = { [weak self] in self?.photoHotkey(\.windowHotkey) }
+        hotkeyService.onAreaCapture = { [weak self] in self?.hotkeyCapture(.photo, \.areaHotkey) }
+        hotkeyService.onWindowCapture = { [weak self] in self?.hotkeyCapture(.photo, \.windowHotkey) }
         hotkeyService.onFullscreenCapture = { [weak self] in self?.fullscreenHotkey() }
         hotkeyService.onColorPicker = { [weak self] in self?.startColorPicker() }
-        hotkeyService.onOCRCapture = { [weak self] in self?.hotkeyCapture(.text) }
+        hotkeyService.onOCRCapture = { [weak self] in self?.hotkeyCapture(.text, \.ocrCaptureHotkey) }
         hotkeyService.onRepeatLast = { [weak self] in self?.repeatLastCapture() }
-        hotkeyService.onScrollCapture = { [weak self] in self?.hotkeyCapture(.scroll) }
+        hotkeyService.onScrollCapture = { [weak self] in self?.hotkeyCapture(.scroll, \.scrollCaptureHotkey) }
         hotkeyService.onEditLast = { [weak self] in self?.editLastCapture() }
         hotkeyService.onRecord = { [weak self] in self?.recordHotkey() }
 
@@ -379,8 +379,6 @@ final class AppState: ObservableObject {
     /// A capture UI is already on screen (selection, picker, scroll session,
     /// or timer countdown). Starting another would orphan the first overlay
     /// stack with no dismissal path, so every entry point checks this first.
-    private var photoShortcut: KeyPath<Preferences, HotkeyCombo?> = \.areaHotkey
-
     var captureUIBusy: Bool {
         captureService.isSelectionActive
             || ColorPickerOverlay.isActive
@@ -411,7 +409,9 @@ final class AppState: ObservableObject {
         guard captureService.isSelectionActive, let mode = CaptureModePicker.selectedMode else { return }
         captureService.dismissSelectionUI(keepsStill: false)
         // The bar may have to move to another display.
+        let shortcut = CaptureModePicker.shortcut
         if displaysChanged { CaptureModePicker.hide() }
+        CaptureModePicker.shortcut = shortcut
         start(mode)
     }
 
@@ -480,20 +480,35 @@ final class AppState: ObservableObject {
     }
 
     /// Global capture hotkeys: normally start a flow, but while a selection
-    /// overlay is up they switch the live mode. The same shortcut again takes
-    /// the whole screen, for a photo and a video.
-    private func hotkeyCapture(_ mode: CaptureMode) {
+    /// overlay is up they switch the live mode. The same shortcut again does
+    /// not switch: it takes the whole screen, for a photo and a video, also
+    /// when the other one was chosen in the bar meanwhile.
+    func hotkeyCapture(_ mode: CaptureMode, _ shortcut: KeyPath<Preferences, HotkeyCombo?>) {
         if captureService.isSelectionActive {
-            guard CaptureModePicker.selectedMode != mode else { return captureService.pickWholeScreen() }
+            let selected = CaptureModePicker.selectedMode
+            let isAgain = shortcut == CaptureModePicker.shortcut && (selected == .photo || selected == .video)
+            if isAgain || selected == mode { return takeWholeScreen() }
             captureService.dismissSelectionUI()
         }
+        if !captureUIBusy { CaptureModePicker.shortcut = shortcut }
         start(mode)
     }
 
-    /// Two shortcuts take a photo. The message shows the one that was used.
-    func photoHotkey(_ path: KeyPath<Preferences, HotkeyCombo?>) {
-        if !captureService.isSelectionActive || CaptureModePicker.selectedMode != .photo { photoShortcut = path }
-        hotkeyCapture(.photo)
+    /// Without any more questions. The button for the whole screen leads to the
+    /// options of a video.
+    private func takeWholeScreen() {
+        recordsAtOnce = true
+        captureService.pickWholeScreen()
+        recordsAtOnce = false
+    }
+
+    private var recordsAtOnce = false
+
+    /// The shortcut to press again: the one that was used, else the usual one.
+    private func again(_ usual: HotkeyCombo?, records: Bool = false) -> ShortcutAgain? {
+        (CaptureModePicker.shortcut.flatMap { preferences[keyPath: $0] } ?? usual).map {
+            ShortcutAgain(keys: $0.displayString, record: records ? { [weak self] in self?.takeWholeScreen() } : nil)
+        }
     }
 
     /// Always the whole screen at once, also when a selection is up.
@@ -556,12 +571,12 @@ final class AppState: ObservableObject {
     /// Select first, then run any timer, then capture. A nil choice is a
     /// cancel.
     func startPhoto() {
-        let keys = preferences[keyPath: photoShortcut] ?? preferences.areaHotkey ?? preferences.windowHotkey
         guard !captureUIBusy else { return }
         requireScreenAccess { [weak self] in
             guard let self else { return }
             // Who sets a delay wants a later moment, not this one.
-            captureService.selectPicture(freezes: captureDelay == 0, repeatKeys: keys?.displayString) { [weak self] choice in
+            let again = again(preferences.areaHotkey ?? preferences.windowHotkey)
+            captureService.selectPicture(freezes: captureDelay == 0, again: again) { [weak self] choice in
                 CaptureModePicker.hide()
                 guard let self, let choice else { return }
                 take(choice)
@@ -654,12 +669,16 @@ final class AppState: ObservableObject {
         guard !captureUIBusy, RecordingController.active == nil else { return }
         requireScreenAccess { [weak self] in
             guard let self else { return }
-            captureService.selectTarget(afterFlash: false, repeatKeys: preferences.recordHotkey?.displayString) { [weak self] target in
+            captureService.selectTarget(afterFlash: false, again: again(preferences.recordHotkey, records: true)) { [weak self] target in
+                let shortcut = CaptureModePicker.shortcut
                 CaptureModePicker.hide()
                 guard let self, let target else { return }
                 RecordingController.begin(
-                    target: target, preferences: preferences,
-                    onChangeTarget: { [weak self] in self?.startRecording() }
+                    target: target, preferences: preferences, startsAtOnce: recordsAtOnce,
+                    onChangeTarget: { [weak self] in
+                        CaptureModePicker.shortcut = shortcut
+                        self?.startRecording()
+                    }
                 ) { [weak self] url, zoom, endedByItself in
                     guard let self else { return }
                     // Nor from somebody who is choosing the next picture.
@@ -676,7 +695,7 @@ final class AppState: ObservableObject {
     }
 
     private func recordHotkey() {
-        RecordingController.active == nil ? hotkeyCapture(.video) : RecordingController.shortcutPressed()
+        RecordingController.active == nil ? hotkeyCapture(.video, \.recordHotkey) : RecordingController.shortcutPressed()
     }
 
     func openRecording(_ url: URL, zoom: String? = nil, takesKeyboard: Bool = true) {

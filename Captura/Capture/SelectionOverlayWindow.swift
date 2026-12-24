@@ -30,7 +30,7 @@ final class SelectionOverlayWindow {
     private let cursor: NSCursor
     /// False when only an area makes sense: a scrolling page, or text.
     private let areaOnly: Bool
-    private let repeatKeys: String?
+    private let again: ShortcutAgain?
     private var frozen: FrozenScreens?
     private let hidesDesktopFiles: Bool
 
@@ -41,14 +41,14 @@ final class SelectionOverlayWindow {
     init(
         cursor: NSCursor = .capture,
         areaOnly: Bool,
-        repeatKeys: String? = nil,
+        again: ShortcutAgain? = nil,
         frozen: FrozenScreens? = nil,
         hidesDesktopFiles: Bool = false,
         completion: @escaping (CaptureChoice?) -> Void
     ) {
         self.cursor = cursor
         self.areaOnly = areaOnly
-        self.repeatKeys = repeatKeys
+        self.again = again
         self.frozen = frozen
         self.hidesDesktopFiles = hidesDesktopFiles
         self.completion = completion
@@ -91,7 +91,7 @@ final class SelectionOverlayWindow {
             }
             overlayView.keyView = { [weak self] in self?.viewForKeys }
             overlayView.magnify = { [weak self] point, count, done in self?.magnify(point, on: screen, count: count, done) }
-            overlayView.showMessage(repeatKeys: repeatKeys)
+            overlayView.showMessage(again)
 
             window.contentView = overlayView
             window.makeKeyAndOrderFront(nil)
@@ -196,7 +196,11 @@ final class SelectionOverlayWindow {
     /// the pointer.
     private var viewForKeys: SelectionOverlayView? { panes.first { $0.view.isDragging }?.view ?? paneUnderPointer?.view }
 
-    func pickWholeScreen() { (paneUnderPointer ?? panes.first)?.view.pickWholeScreen() }
+    /// Not in the middle of a drag, on any screen: that is an area.
+    func pickWholeScreen() {
+        guard !panes.contains(where: \.view.isDragging) else { return }
+        (paneUnderPointer ?? panes.first)?.view.pickWholeScreen()
+    }
 
     /// The whole screen with the pointer, as it stands still. Nil when it is
     /// live.
