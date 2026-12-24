@@ -393,11 +393,7 @@ final class AppState: ObservableObject {
         let saving = preferences.autoSaveToFolder ? Task { await save(image, name: capture.name) } : nil
         guard let item, !preferences.openEditorAfterCapture else {
             let controller = openEditor(with: image, documentURL: item.map(historyService.documentURL), shadowMargin: capture.shadowMargin)
-            if let item {
-                controller.onExportPreview = { [weak self] rendered in
-                    self?.historyService.updateThumbnail(forCaptureAt: item.url, from: rendered)
-                }
-            }
+            if let item { connect(controller, to: item) }
             return
         }
         let isCopied = preferences.copyToClipboardAfterCapture
@@ -713,8 +709,20 @@ final class AppState: ObservableObject {
             return
         }
         let controller = openEditor(with: image, documentURL: document, shadowMargin: historyService.shadowMargin(of: item), isNewCapture: false)
-        controller.onExportPreview = { [weak self] rendered in
+        connect(controller, to: item)
+    }
+
+    /// What happens in the editor also happens to the picture in Recents.
+    private func connect(_ editor: EditorWindowController, to item: HistoryItem) {
+        editor.onExportPreview = { [weak self] rendered in
             self?.historyService.updateThumbnail(forCaptureAt: item.url, from: rendered)
+        }
+        editor.onCaptureChanged = { [weak self] data, margin in
+            self?.historyService.replacePicture(of: item, with: data, shadowMargin: margin) ?? false
+        }
+        editor.onDelete = { [weak self] in
+            self?.historyService.delete(item)
+            HUD.show(icon: "trash", "Moved to the Trash")
         }
     }
 

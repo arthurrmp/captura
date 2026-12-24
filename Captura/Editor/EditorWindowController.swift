@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import SwiftUI
+import UniformTypeIdentifiers
 import Vision
 
 final class EditorWindowController: NSWindowController {
@@ -18,7 +19,6 @@ final class EditorWindowController: NSWindowController {
     /// Whether the user changed anything this session (annotations or framing),
     /// gating the Recents thumbnail refresh on close.
     private var didEdit = false
-    private let originalSize: CGSize
     /// Changes that a copy made from here does not have yet.
     private var isCopyOld = false
     /// How this picture is known on the clipboard.
@@ -27,12 +27,22 @@ final class EditorWindowController: NSWindowController {
     /// Receives the edited render (annotations + framing) so the Recents
     /// thumbnail can be refreshed. Set by the opener that owns the history item.
     var onExportPreview: ((NSImage) -> Void)?
+    /// A picture was joined to the capture (or that was undone): this file is
+    /// the capture now, with this shadow margin. False when it was not kept.
+    var onCaptureChanged: ((Data, CGFloat) -> Bool)?
+    /// The person does not want this screenshot.
+    var onDelete: (() -> Void)?
+    private var isDeleted = false
+    /// The capture that is on the disk, and a newer one on its way there.
+    private var savedCapture: NSImage
+    private var captureFile: CaptureFile?
 
     private static var controllers: [EditorWindowController] = []
 
     #if DEBUG
     var testCanvas: EditorCanvasView { canvasView }
     var testState: EditorState { state }
+    func testKey(_ event: NSEvent) -> Bool { handleKeyEvent(event) }
     #endif
 
     /// Brings an already open editor for this capture forward.
@@ -49,7 +59,7 @@ final class EditorWindowController: NSWindowController {
         self.ocrService = ocrService
         self.preferences = preferences
         self.documentURL = documentURL
-        self.originalSize = image.size
+        self.savedCapture = image
         self.pictureID = documentURL ?? URL(fileURLWithPath: "/\(UUID().uuidString)")
         self.canvasView = EditorCanvasView(image: image)
         canvasView.shadowMargin = shadowMargin
@@ -118,6 +128,7 @@ final class EditorWindowController: NSWindowController {
         canvasView.currentColor = NSColor(state.color)
         canvasView.currentStrokeWidth = CGFloat(state.strokeWidth)
         canvasView.background = state.background
+        state.backgroundPadding = min(128, max(16, preferences.backgroundPadding))
         canvasView.backgroundPadding = CGFloat(state.backgroundPadding)
 
         state.backdropImage = Self.backdrop(canvasView.pictureForBackground)
@@ -130,6 +141,7 @@ final class EditorWindowController: NSWindowController {
             scheduleDocumentSave()
             showSelectedCover()
             readAgainIfNeeded()
+            NSAccessibility.post(element: canvasView, notification: .layoutChanged)
         }
         canvasView.onImageChanged = { [weak self] image in
             guard let self else { return }
@@ -140,6 +152,12 @@ final class EditorWindowController: NSWindowController {
                 state.glow = Self.backdrop(image, side: 8)
             }
             state.isSubjectLifted = image === liftSession?.lifted
+            showStyle() // sizes go with the size of the picture
+        }
+        canvasView.onStrokeWidthChosen = { [weak self] mark in
+            guard let self, let tool = mark.tool else { return }
+            let width = Double(mark.strokeWidth / canvasView.markScale)
+            remember(tool) { $0.strokeWidth = width }
         }
         canvasView.onSelectionChanged = { [weak self] in
             self?.syncStateFromSelection()
@@ -149,7 +167,7 @@ final class EditorWindowController: NSWindowController {
         }
         canvasView.onAdjustStrokeWidth = { [weak self] delta in
             guard let self else { return }
-            let newWidth = min(12, max(1, state.strokeWidth + delta))
+            let widths = canvasView.strokeWidths, newWidth = min(widths.upperBound, max(widths.lowerBound, state.strokeWidth + delta))
             guard newWidth != state.strokeWidth else { return }
             state.strokeWidth = newWidth
             state.showToast(icon: "lineweight", "Stroke \(Int(newWidth)) pt")
@@ -198,6 +216,9 @@ final class EditorWindowController: NSWindowController {
     }
 
     private func bindState() {
+        // The first values are what was remembered, not a choice.
+        isShowingSelection = true
+        defer { isShowingSelection = false }
         state.$tool
             .removeDuplicates()
             .sink { [weak self] tool in
@@ -205,6 +226,8 @@ final class EditorWindowController: NSWindowController {
                 if canvasView.isTextSelectionActive {
                     canvasView.exitTextSelection()
                 }
+                if case .annotate(let annotationTool) = tool { styledTool = annotationTool }
+                defer { showStyle() }
                 switch tool {
                 case .select:
                     canvasView.mode = .select
@@ -229,7 +252,9 @@ final class EditorWindowController: NSWindowController {
                 guard let self else { return }
                 canvasView.currentColor = NSColor(color)
                 guard !isShowingSelection else { return }
+                let tool = chosenKind
                 canvasView.applyColorToSelection(NSColor(color))
+                if let tool { remember(tool) { $0.color = AnnotationStore.rgba(NSColor(color)) } }
             }
             .store(in: &cancellables)
 
@@ -254,6 +279,8 @@ final class EditorWindowController: NSWindowController {
                 canvasView.currentStrokeWidth = CGFloat(width)
                 guard !isShowingSelection else { return }
                 canvasView.applyStrokeWidthToSelection(CGFloat(width))
+                let share = width / Double(canvasView.markScale)
+                if let tool = chosenKind { remember(tool) { $0.strokeWidth = share } }
             }
             .store(in: &cancellables)
 
@@ -277,8 +304,12 @@ final class EditorWindowController: NSWindowController {
         state.$backgroundPadding
             .dropFirst()
             .sink { [weak self] padding in
-                self?.canvasView.backgroundPadding = CGFloat(padding)
-                self?.scheduleDocumentSave()
+                guard let self else { return }
+                canvasView.backgroundPadding = CGFloat(padding)
+                scheduleDocumentSave()
+                guard !isRestoring else { return }
+                newPadding = padding
+                saveLooksSoon()
             }
             .store(in: &cancellables)
     }
@@ -292,6 +323,8 @@ final class EditorWindowController: NSWindowController {
               let data = try? Data(contentsOf: documentURL),
               let document = try? JSONDecoder().decode(AnnotationDocument.self, from: data)
         else { return }
+        isRestoring = true
+        defer { isRestoring = false }
 
         let restored = document.annotations.compactMap(AnnotationStore.decode)
         if !restored.isEmpty {
@@ -299,9 +332,12 @@ final class EditorWindowController: NSWindowController {
         }
         if let crop = document.cropRect {
             canvasView.restoreCrop(crop, cut: document.cut)
+        } else if let cut = document.cut {
+            canvasView.restoreCut(cut)
         }
-        // Framing flows to the canvas through the state bindings.
-        state.backgroundPadding = document.backgroundPadding
+        // Framing flows to the canvas through the state bindings. A border
+        // without a background was never chosen for this picture.
+        if document.backgroundID != CaptureBackground.none.id { state.backgroundPadding = document.backgroundPadding }
         state.background = AnnotationStore.background(for: document.backgroundID)
 
         // Restoring is not editing.
@@ -324,10 +360,11 @@ final class EditorWindowController: NSWindowController {
 
     /// Writes the current annotations + framing to the sidecar, or removes it
     /// when there is nothing worth restoring.
-    private func saveDocument() {
+    private func saveDocument(waits: Bool = false) {
         guard let documentURL else { return }
         saveWorkItem?.cancel()
         saveWorkItem = nil
+        guard saveCapture(waits: waits) else { return }
 
         // A removed background is not saved (U redoes it), and removing it
         // also trims the picture; save as if it had not happened, so the
@@ -348,15 +385,41 @@ final class EditorWindowController: NSWindowController {
             annotations: annotations,
             background: state.background,
             padding: state.backgroundPadding,
-            crop: crop == CGRect(origin: .zero, size: originalSize) ? nil : crop
+            crop: crop == CGRect(origin: .zero, size: canvasView.capture.size) ? nil : crop
         )
-        if document.crop != nil { document.cut = marks.indices.filter { cut.contains(marks[$0].id) } }
+        if document.crop != nil || !cut.isEmpty { document.cut = marks.indices.filter { cut.contains(marks[$0].id) } }
         if document.isEmpty {
             try? FileManager.default.removeItem(at: documentURL)
             return
         }
         guard let data = try? JSONEncoder().encode(document) else { return }
         try? data.write(to: documentURL, options: .atomic)
+    }
+
+    /// The marks belong to the picture under them, so a joined picture is
+    /// written first, and until then both stay as they were. True when the
+    /// marks can be written now.
+    private func saveCapture(waits: Bool) -> Bool {
+        let capture = canvasView.capture
+        guard capture !== savedCapture else { captureFile = nil; return true }
+        let file: CaptureFile
+        if let captureFile, captureFile.capture === capture { file = captureFile } else {
+            file = CaptureFile(capture)
+            captureFile = file
+        }
+        guard waits || file.isReady else {
+            let work = DispatchWorkItem { [weak self] in self?.saveDocument() }
+            saveWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
+            return false
+        }
+        captureFile = nil
+        guard let data = file.wait(), let onCaptureChanged, onCaptureChanged(data, canvasView.shadowMargin) else {
+            if onCaptureChanged != nil { state.showToast(icon: "externaldrive.badge.exclamationmark", "The picture could not be kept. Is the disk full?") }
+            return false
+        }
+        savedCapture = capture
+        return true
     }
 
     /// Reflects the selected annotation's style into the palette controls so
@@ -382,18 +445,70 @@ final class EditorWindowController: NSWindowController {
 
     /// The last choice for covers, kept for the next ones.
     private var chosenCover: Color?
-    private var coverSave: DispatchWorkItem?
 
-    /// Not at once: the color wheel sends dozens of values.
     private func rememberCover() {
-        coverSave?.cancel()
-        let save = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            coverSave = nil
-            preferences.toolStyles["blur"] = ToolStyle(color: chosenCover.map { AnnotationStore.rgba(NSColor($0)) })
-        }
-        coverSave = save
+        remember(.blur) { $0 = ToolStyle(color: chosenCover.map { AnnotationStore.rgba(NSColor($0)) }) }
+    }
+
+    // MARK: - What each tool remembers
+
+    /// The tool whose color and thickness are shown, also while cropping.
+    private var styledTool = AnnotationTool.arrow
+    /// Choices that are not in the settings yet.
+    private var newStyles: [String: ToolStyle] = [:]
+    private var newPadding: Double?
+    private var isRestoring = false
+    private var lookSave: DispatchWorkItem?
+
+    private func style(of tool: AnnotationTool) -> ToolStyle {
+        newStyles[tool.rawValue] ?? preferences.toolStyles[tool.rawValue] ?? ToolStyle()
+    }
+
+    /// What a new color or thickness is for: the kind of mark that is
+    /// selected or typed, or else the tool. Nil when several kinds are
+    /// selected: then it is only for those marks.
+    private var chosenKind: AnnotationTool? {
+        if canvasView.isEditingText { return .text }
+        let kinds = Set(canvasView.selectedAnnotations.map(\.tool))
+        return kinds.isEmpty ? styledTool : kinds.count == 1 ? kinds.first! : nil
+    }
+
+    private func remember(_ tool: AnnotationTool, _ change: (inout ToolStyle) -> Void) {
+        var style = style(of: tool)
+        change(&style)
+        newStyles[tool.rawValue] = style
+        saveLooksSoon()
+    }
+
+    /// Not at once: the color wheel and the slider send dozens of values.
+    private func saveLooksSoon() {
+        lookSave?.cancel()
+        let save = DispatchWorkItem { [weak self] in self?.saveLooks() }
+        lookSave = save
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: save)
+    }
+
+    private func saveLooks() {
+        lookSave?.cancel()
+        lookSave = nil
+        if !newStyles.isEmpty { preferences.toolStyles.merge(newStyles) { $1 } }
+        newStyles = [:]
+        if let newPadding { preferences.backgroundPadding = newPadding }
+        newPadding = nil
+    }
+
+    /// The look of the tool, when no mark is selected that has its own.
+    private func showStyle() {
+        guard !canvasView.hasSelection, !canvasView.isEditingText else { return }
+        let wasShowing = isShowingSelection
+        isShowingSelection = true
+        defer { isShowingSelection = wasShowing }
+        let style = style(of: styledTool), scale = canvasView.markScale
+        if styledTool != .blur {
+            state.color = Color(nsColor: style.color.map(AnnotationStore.color) ?? (styledTool == .highlight ? .systemYellow : .systemRed))
+        }
+        state.strokeWidth = min(12, max(1, style.strokeWidth ?? 3)) * Double(scale)
+        state.arrowHeadLength = 18 * Double(scale)
     }
 
     private func syncStateFromSelection() {
@@ -402,13 +517,12 @@ final class EditorWindowController: NSWindowController {
         isShowingSelection = true
         defer { isShowingSelection = false }
         showSelectedCover()
-        guard let selected = canvasView.selectedAnnotations.first else { return }
+        guard let selected = canvasView.selectedAnnotations.first else { return showStyle() }
         if !(selected is BlurAnnotation) {
             state.color = Color(nsColor: selected.color)
         }
-        let width = Double(selected.strokeWidth)
-        if (1...12).contains(width) {
-            state.strokeWidth = width
+        if selected.supportsStrokeControl {
+            state.strokeWidth = Double(selected.strokeWidth)
         }
         if let arrow = selected as? ArrowAnnotation {
             state.arrowHeadLength = Double(arrow.headLength)
@@ -428,11 +542,18 @@ final class EditorWindowController: NSWindowController {
             return false
         }
 
-        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        // The place of the key counts when the letters are not Latin ones.
+        // Plus and minus as they are typed: on a French keyboard they share a
+        // key with a digit.
+        let typed = event.charactersIgnoringModifiers ?? "", key = ["-", "+", "="].contains(typed) ? typed : KeyNames.latin(event)
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
         if mods.contains(.command) {
             guard mods.subtracting([.command, .shift]).isEmpty else { return false }
+            if event.keyCode == 51 || event.keyCode == 117 {
+                if !event.isARepeat { deleteScreenshot() }
+                return true
+            }
             switch key {
             case "z":
                 mods.contains(.shift) ? canvasView.performRedo() : canvasView.performUndo()
@@ -442,6 +563,8 @@ final class EditorWindowController: NSWindowController {
                 canvasView.duplicateSelected()
             case "c":
                 copyToClipboard()
+            case "v":
+                pastePicture()
             case "s":
                 saveToFile()
             case "r":
@@ -1127,7 +1250,47 @@ final class EditorWindowController: NSWindowController {
     }
 
 
+    // MARK: - Joining a picture
+
+    private func pastePicture() {
+        guard let picture = Self.picture(on: Clipboard.pasteboard) else {
+            state.showToast(icon: "photo", "There is no picture to paste")
+            return
+        }
+        join(picture, at: .right)
+    }
+
+    func join(_ picture: NSImage, at side: EditorCanvasView.Side) {
+        guard canvasView.join(picture, at: side) else {
+            state.showToast(icon: "exclamationmark.triangle", "This picture is too large to add")
+            return
+        }
+        Haptics.tap()
+        state.showToast(icon: "plus.rectangle.on.rectangle", "Picture added")
+    }
+
+    /// A picture file, or a picture that was copied out of another app.
+    static func picture(on board: NSPasteboard) -> NSImage? {
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true, .urlReadingContentsConformToTypes: [UTType.image.identifier]]
+        if let file = board.readObjects(forClasses: [NSURL.self], options: options)?.first as? URL {
+            return NSImage(contentsOf: file).flatMap { $0.size.width >= 1 && $0.size.height >= 1 ? $0 : nil }
+        }
+        // Copying a file of another kind puts its icon there.
+        guard board.availableType(from: [.fileURL]) == nil,
+              let picture = NSImage(pasteboard: board), picture.size.width >= 1, picture.size.height >= 1 else { return nil }
+        return picture
+    }
+
     // MARK: - Actions
+
+    /// Only when somebody keeps the screenshot. The window goes first, or it
+    /// would write the marks of a picture that is gone.
+    private func deleteScreenshot() {
+        guard let onDelete else { return }
+        isDeleted = true
+        window?.close()
+        onDelete()
+    }
 
     /// The annotated capture wrapped in the chosen export background.
     private func finalImage() -> NSImage { canvasView.renderFinalImage() }
@@ -1233,6 +1396,30 @@ final class EditorWindowController: NSWindowController {
     }
 }
 
+/// A capture as the file that Recents keeps, made in the background: a large
+/// one takes most of a second.
+private final class CaptureFile: @unchecked Sendable {
+    let capture: NSImage
+    private let ready = DispatchGroup()
+    private var data: Data?
+
+    init(_ capture: NSImage) {
+        self.capture = capture
+        guard let image = capture.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        let size = capture.size
+        DispatchQueue.global(qos: .userInitiated).async(group: ready) { [self] in
+            data = ImageEncoder.losslessPNG(for: image, pointSize: size)
+        }
+    }
+
+    var isReady: Bool { ready.wait(timeout: .now()) == .success }
+
+    func wait() -> Data? {
+        ready.wait()
+        return data
+    }
+}
+
 enum Haptics {
     /// Subtle trackpad tick for mode changes and snaps.
     static func tap() {
@@ -1244,10 +1431,10 @@ extension EditorWindowController: NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         // Flush any pending edits before the session goes away.
         canvasView.commitTextEditing()
-        if saveWorkItem != nil { saveDocument() }
+        if isDeleted { saveWorkItem?.cancel() } else if saveWorkItem != nil { saveDocument(waits: true) }
         // Refresh the Recents thumbnail to the edited result (finalImage()
         // deselects/commits, which is harmless as the window is closing).
-        let isInRecents = didEdit && onExportPreview != nil, isOnClipboard = isCopyOld && Clipboard.holds(pictureID)
+        let isInRecents = didEdit && !isDeleted && onExportPreview != nil, isOnClipboard = isCopyOld && Clipboard.holds(pictureID)
         if isInRecents || isOnClipboard {
             let image = finalImage()
             if isInRecents { onExportPreview?(image) }
@@ -1255,7 +1442,7 @@ extension EditorWindowController: NSWindowDelegate {
             // changes. Someone who covered a password would paste it.
             if isOnClipboard { Clipboard.copy(image, of: pictureID, options: preferences.clipboardOptions) }
         }
-        coverSave?.perform()
+        saveLooks()
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil

@@ -28,7 +28,7 @@ enum ResizeHandle: CaseIterable {
 }
 
 enum AnnotationTool: String, CaseIterable, Identifiable {
-    case arrow, line, rectangle, ellipse, text, blur, highlight, number
+    case arrow, line, rectangle, ellipse, pen, text, blur, highlight, number
 
     var id: String { rawValue }
 
@@ -42,6 +42,7 @@ enum AnnotationTool: String, CaseIterable, Identifiable {
         case .line: return "line.diagonal"
         case .rectangle: return "rectangle"
         case .ellipse: return "oval"
+        case .pen: return "scribble"
         case .text: return "textformat"
         case .blur: return "aqi.medium"
         case .highlight: return "highlighter"
@@ -77,6 +78,22 @@ extension Annotation {
     var supportsStrokeControl: Bool { false }
     var inkBounds: CGRect { bounds.insetBy(dx: -strokeWidth / 2, dy: -strokeWidth / 2) }
 
+    /// The tool that makes this kind of mark.
+    var tool: AnnotationTool? {
+        switch self {
+        case is ArrowAnnotation: .arrow
+        case is LineAnnotation: .line
+        case is RectangleAnnotation: .rectangle
+        case is EllipseAnnotation: .ellipse
+        case is PenAnnotation: .pen
+        case is TextAnnotation: .text
+        case is BlurAnnotation: .blur
+        case is HighlightAnnotation: .highlight
+        case is NumberAnnotation: .number
+        default: nil
+        }
+    }
+
     /// Covers and highlights belong to what is in the picture: they end at
     /// its edge and never make it larger.
     var staysInPicture: Bool { self is BlurAnnotation || self is HighlightAnnotation }
@@ -92,9 +109,10 @@ extension Annotation {
         return hypot(point.x - dot.x, point.y - dot.y) <= 9
     }
 
-    /// Shared by every stroke-dot drag: up = thicker, down = thinner.
+    /// Shared by every stroke-dot drag: up = thicker, down = thinner. The
+    /// canvas knows the thickest one, which depends on the picture.
     func adjustStrokeWidth(by delta: CGSize) {
-        strokeWidth = min(12, max(1, strokeWidth + delta.height / 4))
+        strokeWidth = max(1, strokeWidth + delta.height / 4)
     }
 
     func drawStrokeControlDot(in ctx: CGContext) {
@@ -647,8 +665,7 @@ final class TextAnnotation: Annotation {
         self.color = color
         self.fontSize = fontSize
         self.strokeWidth = 0
-        let attrs = Self.attributes(color: color, fontSize: fontSize)
-        let size = (text as NSString).size(withAttributes: attrs)
+        let size = Self.size(of: text, fontSize: fontSize)
         self.bounds = CGRect(origin: origin, size: CGSize(width: max(size.width, 20), height: max(size.height, 20)))
     }
 
@@ -657,7 +674,8 @@ final class TextAnnotation: Annotation {
         NSGraphicsContext.current = nsCtx
         let attrs = Self.attributes(color: color, fontSize: fontSize)
         ctx.withAnnotationShadow {
-            (text as NSString).draw(at: bounds.origin, withAttributes: attrs)
+            // The top line stays where it is when more lines are typed.
+            (text as NSString).draw(with: CGRect(origin: bounds.origin, size: Self.size(of: text, fontSize: fontSize)), options: .usesLineFragmentOrigin, attributes: attrs)
         }
     }
 
@@ -732,14 +750,23 @@ final class TextAnnotation: Annotation {
     }
 
     func updateSize() {
-        let attrs = Self.attributes(color: color, fontSize: fontSize)
-        let size = (text as NSString).size(withAttributes: attrs)
+        let size = Self.size(of: text, fontSize: fontSize)
         bounds.size = CGSize(width: max(size.width, 20), height: max(size.height, 20))
     }
 
+    /// The room for `text`. The empty line after a line break counts.
+    static func size(of text: String, fontSize: CGFloat) -> CGSize {
+        let whole = text.isEmpty || text.hasSuffix("\n") ? text + " " : text
+        let size = (whole as NSString).size(withAttributes: attributes(color: .black, fontSize: fontSize))
+        // Rounded up, or the last word can move to a line of its own.
+        return CGSize(width: size.width.rounded(.up) + 1, height: size.height)
+    }
+
+    static func font(ofSize size: CGFloat) -> NSFont { .systemFont(ofSize: size, weight: .medium) }
+
     private static func attributes(color: NSColor, fontSize: CGFloat) -> [NSAttributedString.Key: Any] {
         [
-            .font: NSFont.systemFont(ofSize: fontSize, weight: .medium),
+            .font: font(ofSize: fontSize),
             .foregroundColor: color,
         ]
     }
@@ -1082,10 +1109,9 @@ final class NumberAnnotation: Annotation {
 
     /// The click point is the TARGET: the balloon's pointer anchors there
     /// and the badge floats at `badgeCenter` (auto-placed by the canvas).
-    init(target: CGPoint, badgeCenter: CGPoint, number: Int, color: NSColor) {
+    init(target: CGPoint, badgeCenter: CGPoint, number: Int, color: NSColor, size: CGFloat = 28) {
         self.number = number
         self.color = color
-        let size: CGFloat = 28
         self.badgeBounds = CGRect(x: badgeCenter.x - size / 2, y: badgeCenter.y - size / 2, width: size, height: size)
         self.tailPoint = target
     }
@@ -1102,7 +1128,8 @@ final class NumberAnnotation: Annotation {
             target: tailPoint ?? CGPoint(x: badgeBounds.midX, y: badgeBounds.midY - 32),
             badgeCenter: CGPoint(x: badgeBounds.midX, y: badgeBounds.midY),
             number: number,
-            color: color
+            color: color,
+            size: badgeBounds.width
         )
         return copy
     }
@@ -1173,7 +1200,7 @@ final class NumberAnnotation: Annotation {
                         x: badgeCenter.x + ux * (radius - 2),
                         y: badgeCenter.y + uy * (radius - 2)
                     )
-                    let halfWidth: CGFloat = 5.5
+                    let halfWidth = radius * 5.5 / 14
                     ctx.setFillColor(color.cgColor)
                     ctx.move(to: CGPoint(x: base.x + px * halfWidth, y: base.y + py * halfWidth))
                     ctx.addLine(to: tail)
@@ -1190,7 +1217,7 @@ final class NumberAnnotation: Annotation {
         NSGraphicsContext.current = nsCtx
         let text = "\(number)"
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 16, weight: .bold),
+            .font: NSFont.systemFont(ofSize: badgeBounds.width * 16 / 28, weight: .bold),
             .foregroundColor: NSColor.white,
         ]
         let size = (text as NSString).size(withAttributes: attrs)
@@ -1215,6 +1242,18 @@ final class NumberAnnotation: Annotation {
 // MARK: - Utilities
 
 extension CGContext {
+    /// A dark line with a light one beside it: one of them can be seen on any
+    /// picture, and the other one does not get in the way.
+    func strokeThinFrame(_ rect: CGRect, radius: CGFloat, alpha: CGFloat, unit: CGFloat = 1) {
+        for (color, outset) in [(Design.hex(0x17181B, alpha), 0), (NSColor.white.withAlphaComponent(alpha + 0.2), 1)] as [(NSColor, CGFloat)] {
+            let line = rect.insetBy(dx: -outset * unit, dy: -outset * unit), radius = min(radius * unit, line.width / 2, line.height / 2)
+            addPath(CGPath(roundedRect: line, cornerWidth: radius, cornerHeight: radius, transform: nil))
+            setStrokeColor(color.cgColor)
+            setLineWidth(unit)
+            strokePath()
+        }
+    }
+
     /// Draws with a soft drop shadow so annotations read on any background.
     func withAnnotationShadow(_ body: () -> Void) {
         saveGState()
@@ -1228,7 +1267,7 @@ extension CGContext {
     }
 }
 
-private func distanceFromPointToLine(point: CGPoint, lineStart: CGPoint, lineEnd: CGPoint) -> CGFloat {
+func distanceFromPointToLine(point: CGPoint, lineStart: CGPoint, lineEnd: CGPoint) -> CGFloat {
     let dx = lineEnd.x - lineStart.x
     let dy = lineEnd.y - lineStart.y
     let lengthSq = dx * dx + dy * dy

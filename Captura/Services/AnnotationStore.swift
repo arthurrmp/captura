@@ -30,7 +30,7 @@ struct AnnotationDocument: Codable {
 /// interpreted per `kind`; unknown kinds are skipped on load.
 struct CodableAnnotation: Codable {
     enum Kind: String, Codable {
-        case arrow, line, rectangle, ellipse, text, blur, highlight, number
+        case arrow, line, rectangle, ellipse, pen, text, blur, highlight, number
     }
 
     var kind: Kind
@@ -48,6 +48,10 @@ struct CodableAnnotation: Codable {
     var text: String?
     var filled: Bool?
     var number: Int?
+    /// Width of the circle of a number. Nil in files of older versions.
+    var size: Double?
+    /// Of a line drawn by hand: x, y, x, y, ...
+    var points: [Double]?
 }
 
 enum AnnotationStore {
@@ -63,7 +67,7 @@ enum AnnotationStore {
         canvas.background = background(for: document.backgroundID)
         canvas.backgroundPadding = CGFloat(document.backgroundPadding)
         canvas.loadAnnotations(document.annotations.compactMap(decode))
-        if let crop = document.cropRect { canvas.restoreCrop(crop, cut: document.cut) }
+        if let crop = document.cropRect { canvas.restoreCrop(crop, cut: document.cut) } else if let cut = document.cut { canvas.restoreCut(cut) }
         return canvas.renderFinalImage()
     }
 
@@ -106,6 +110,12 @@ enum AnnotationStore {
                 kind: .ellipse, color: rgba(e.color), strokeWidth: Double(e.strokeWidth),
                 bounds: rect(e.bounds)
             )
+        case let p as PenAnnotation:
+            // A hundredth of a point is enough, and keeps the file small.
+            return CodableAnnotation(
+                kind: .pen, color: rgba(p.color), strokeWidth: Double(p.strokeWidth),
+                points: p.points.flatMap { point($0).map { ($0 * 100).rounded() / 100 } }
+            )
         case let t as TextAnnotation:
             return CodableAnnotation(
                 kind: .text, color: rgba(t.color),
@@ -125,7 +135,7 @@ enum AnnotationStore {
                 kind: .number, color: rgba(n.color),
                 target: n.tailPoint.map(point),
                 badgeCenter: point(CGPoint(x: n.badgeRect.midX, y: n.badgeRect.midY)),
-                number: n.number
+                number: n.number, size: Double(n.badgeRect.width)
             )
         default:
             return nil // translation patches and any future generated types
@@ -154,6 +164,10 @@ enum AnnotationStore {
         case .ellipse:
             guard let b = cgRect(item.bounds) else { return nil }
             return EllipseAnnotation(bounds: b, color: color(item.color), strokeWidth: stroke(item.strokeWidth))
+        case .pen:
+            guard let all = item.points, all.count >= 2 else { return nil }
+            let points = stride(from: 0, to: all.count - 1, by: 2).map { CGPoint(x: all[$0], y: all[$0 + 1]) }
+            return PenAnnotation(points: points, color: color(item.color), strokeWidth: stroke(item.strokeWidth))
         case .text:
             guard let b = cgRect(item.bounds), let text = item.text else { return nil }
             return TextAnnotation(origin: b.origin, text: text, color: color(item.color), fontSize: item.fontSize.map { CGFloat($0) } ?? 16)
@@ -166,7 +180,7 @@ enum AnnotationStore {
         case .number:
             let badge = cgPoint(item.badgeCenter) ?? CGPoint(x: 100, y: 100)
             let target = cgPoint(item.target) ?? CGPoint(x: badge.x, y: badge.y - 32)
-            return NumberAnnotation(target: target, badgeCenter: badge, number: item.number ?? 1, color: color(item.color))
+            return NumberAnnotation(target: target, badgeCenter: badge, number: item.number ?? 1, color: color(item.color), size: item.size.map { CGFloat($0) } ?? 28)
         }
     }
 

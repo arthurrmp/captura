@@ -117,6 +117,9 @@ final class EditorState: ObservableObject {
     struct Toast: Equatable {
         let icon: String
         let message: String
+
+        /// How far a message slides in. Only a fade for who wants less motion.
+        static func slide(reducesMotion: Bool = Design.reducesMotion) -> CGFloat { reducesMotion ? 0 : -48 }
     }
 
     private var toastTask: Task<Void, Never>?
@@ -124,9 +127,13 @@ final class EditorState: ObservableObject {
     /// `stays` until the next message, for work that can take a while.
     func showToast(icon: String, _ message: String, stays: Bool = false) {
         toastTask?.cancel()
-        withAnimation(.spring(duration: 0.35)) {
+        withAnimation(Design.reducesMotion ? .easeOut(duration: 0.25) : .spring(duration: 0.35)) {
             toast = Toast(icon: icon, message: message)
         }
+        // For VoiceOver: the message is only drawn.
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
+            .announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue,
+        ])
         guard !stays else { return }
         toastTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2.2))
@@ -185,7 +192,7 @@ struct EditorRootView: View {
             VStack {
                 if let toast = state.toast {
                     ToastView(toast: toast)
-                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .transition(.offset(y: EditorState.Toast.slide()).combined(with: .opacity))
                 }
                 Spacer()
             }
@@ -409,9 +416,10 @@ struct ColorSwatchPopover: View {
 }
 
 private extension Color {
-    /// A color that was saved is not the same value as the preset it came from.
+    /// A color that was saved is not the same value as the preset it came from:
+    /// the system's red is a little different in light and dark windows.
     func looksLike(_ other: Color) -> Bool {
-        zip(AnnotationStore.rgba(NSColor(self)), AnnotationStore.rgba(NSColor(other))).allSatisfy { abs($0 - $1) < 0.01 }
+        zip(AnnotationStore.rgba(NSColor(self)), AnnotationStore.rgba(NSColor(other))).allSatisfy { abs($0 - $1) < 0.06 }
     }
 }
 
@@ -788,6 +796,7 @@ struct CanvasHost: NSViewRepresentable {
         scrollView.drawsBackground = false
 
         scrollView.documentView = canvasView
+        scrollView.registerForDraggedTypes([.fileURL, .png, .tiff])
 
         // Re-fit whenever the live framing (background/padding) changes so the
         // padded card stays fully visible.
@@ -833,6 +842,34 @@ final class FittingScrollView: NSScrollView {
               canvas.image.size.width > 0
         else { return }
         fitContent()
+    }
+
+    // MARK: - A picture that is dropped
+
+    private var held: NSImage?
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        held = EditorWindowController.picture(on: sender.draggingPasteboard)
+        return draggingUpdated(sender)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard let held, let canvas = documentView as? EditorCanvasView else { return [] }
+        canvas.landing = (held.size, canvas.side(at: canvas.convert(sender.draggingLocation, from: nil)))
+        return .copy
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        held = nil
+        (documentView as? EditorCanvasView)?.landing = nil
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        defer { draggingExited(sender) }
+        guard let held, let canvas = documentView as? EditorCanvasView, let side = canvas.landing?.side,
+              let editor = window?.windowController as? EditorWindowController else { return false }
+        editor.join(held, at: side)
+        return true
     }
 
     /// Zooms and centers so the capture (plus any live background padding) fits
@@ -930,6 +967,7 @@ extension AnnotationTool {
         case .line: return "L"
         case .rectangle: return "R"
         case .ellipse: return "O"
+        case .pen: return "P"
         case .text: return "T"
         case .blur: return "B"
         case .highlight: return "H"
@@ -943,6 +981,7 @@ extension AnnotationTool {
         case "l": return .line
         case "r": return .rectangle
         case "o": return .ellipse
+        case "p": return .pen
         case "t": return .text
         case "b": return .blur
         case "h": return .highlight

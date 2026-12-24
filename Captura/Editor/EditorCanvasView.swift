@@ -15,7 +15,6 @@ final class EditorCanvasView: NSView {
     var currentArrowHeadLength: CGFloat = 18
     /// `.clear` blurs, any other color is a solid cover.
     var currentCoverColor: NSColor = .clear
-    var numberCounter = 1
 
     /// Export background drawn live around the capture, so the editor matches
     /// what a copy/save produces. `.none` keeps the classic edge-to-edge view.
@@ -46,6 +45,8 @@ final class EditorCanvasView: NSView {
     var onAnnotationsChanged: (() -> Void)?
     var onImageChanged: ((NSImage) -> Void)?
     var onSelectionChanged: (() -> Void)?
+    /// The dot under a mark was dragged: that is a choice for the next ones.
+    var onStrokeWidthChosen: ((Annotation) -> Void)?
     /// Fired when the user selects recognized text (already joined with newlines).
     var onTextSelected: ((String) -> Void)?
 
@@ -139,6 +140,7 @@ final class EditorCanvasView: NSView {
 
     var mode: EditorMode = .tool(.arrow) {
         didSet {
+            commitTextEditing()
             if case .tool = mode {
                 deselectAll()
             }
@@ -174,7 +176,10 @@ final class EditorCanvasView: NSView {
         }
         var cropIndices: [Int] = []
         for (index, entry) in undoActions.enumerated() {
-            if case .crop = entry { cropIndices.append(index) }
+            switch entry {
+            case .crop, .join: cropIndices.append(index)
+            default: break
+            }
         }
         let excess = cropIndices.count - Self.maxImageUndoDepth
         if excess > 0 {
@@ -191,12 +196,23 @@ final class EditorCanvasView: NSView {
     private var tempAnnotation: Annotation?
     /// Number badge being placed; dragging pulls out its leader-line tail.
     private var pendingNumber: NumberAnnotation?
+    /// The mark under a press that is not yet a click or a drag.
+    private var pressedMark: Annotation?
+    /// Where the pen went. With Shift the line is straight from `straightFrom` on.
+    private var penPoints: [CGPoint] = []
+    private var straightFrom: Int?
     private var pendingGeometryRestore: (() -> Void)?
     private var didDragSelection = false
 
     // Text editing
-    private var textField: NSTextField?
+    private var typingView: TypingView?
+    /// What is being typed, drawn like it will be, and where its top is.
+    private var typedText: TextAnnotation?
+    private var typedTop: CGFloat = 0
     private var editingTextAnnotation: TextAnnotation?
+
+    /// See `CanvasAccessibility`.
+    var markElements: [UUID: PaintedElement] = [:]
 
     // Blur
     private let ciContext = CIContext()
@@ -210,7 +226,10 @@ final class EditorCanvasView: NSView {
     /// Where the current image sits inside the original capture (points):
     /// moves with every crop, so the crop can be saved with the annotations.
     private(set) var frameOrigin = CGPoint.zero
-    private let fullSize: CGSize
+    /// The whole capture, as it is on the disk: without crops, but with a
+    /// picture that was joined to it.
+    private(set) var capture: NSImage
+    private var fullSize: CGSize { capture.size }
 
     /// Marks that a crop cut off, with where they were in the full capture,
     /// for the frame it left. They must not make the picture grow back; one
@@ -223,7 +242,7 @@ final class EditorCanvasView: NSView {
 
     init(image: NSImage) {
         self.image = image
-        self.fullSize = image.size
+        self.capture = image
         let margin = Self.contentMargin
         super.init(frame: NSRect(
             x: 0, y: 0,
@@ -239,6 +258,18 @@ final class EditorCanvasView: NSView {
     var imageRect: CGRect {
         CGRect(origin: .zero, size: image.size)
     }
+
+    /// One point of the screen, at the present zoom.
+    var screenPoint: CGFloat { 1 / max(enclosingScrollView?.magnification ?? 1, 0.01) }
+
+    /// Large pictures are seen from further away, so new marks are larger
+    /// there. Not wider than fits a long, narrow page.
+    var markScale: CGFloat {
+        let sides = [image.size.width, image.size.height]
+        return max(1, min(sides.max()! / 2000, sides.min()! / 400))
+    }
+    private static let thickest: CGFloat = 12
+    var strokeWidths: ClosedRange<CGFloat> { 1...Self.thickest * markScale }
 
     /// The rect the viewport should try to keep visible: the image, plus the
     /// live background padding when a background is active. Kept off the
@@ -317,7 +348,7 @@ final class EditorCanvasView: NSView {
     func expandedContentRect(includeTemp: Bool = false) -> CGRect {
         let picture = pictureRect, scale = pixelScale
         var rect = picture
-        for mark in annotations + (includeTemp ? [tempAnnotation].compactMap { $0 } : [])
+        for mark in annotations + (includeTemp ? [unfinished].compactMap { $0 } : [])
         where !mark.staysInPicture && !isCut(mark) {
             rect = rect.union(ink(of: mark))
         }
@@ -372,14 +403,15 @@ final class EditorCanvasView: NSView {
     }
 
     /// What the pointer can find: not the marks that a crop left outside.
-    private var reachable: [Annotation] {
+    var reachable: [Annotation] {
         guard !cutMarks.isEmpty else { return inDrawingOrder }
         let cut = cutMarks(in: frameInCapture)
         return inDrawingOrder.filter { !cut.contains($0.id) || ink(of: $0).intersects(imageRect) }
     }
 
     /// Dominant border color: histogram of a quantized 1-ring of edge pixels
-    /// from a downscaled copy; the mode wins, refined by averaging its bucket.
+    /// from a downscaled copy; the mode wins, and in it the most common color:
+    /// an average beside a white page would not be quite white.
     static func dominantEdgeColor(of image: NSImage) -> NSColor {
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return .white }
         let side = 64
@@ -393,16 +425,13 @@ final class EditorCanvasView: NSView {
         ctx.interpolationQuality = .low
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
 
-        var histogram: [UInt32: (count: Int, r: Int, g: Int, b: Int)] = [:]
+        var histogram: [UInt32: [UInt32: Int]] = [:]
         func sample(_ x: Int, _ y: Int) {
             let i = (y * side + x) * 4
-            let r = Int(buffer[i]), g = Int(buffer[i + 1]), b = Int(buffer[i + 2]), a = Int(buffer[i + 3])
+            let r = UInt32(buffer[i]), g = UInt32(buffer[i + 1]), b = UInt32(buffer[i + 2]), a = buffer[i + 3]
             guard a > 200 else { return }
             // 4 bits per channel buckets similar colors together.
-            let key = UInt32((r >> 4) << 8 | (g >> 4) << 4 | (b >> 4))
-            var entry = histogram[key] ?? (0, 0, 0, 0)
-            entry = (entry.count + 1, entry.r + r, entry.g + g, entry.b + b)
-            histogram[key] = entry
+            histogram[(r >> 4) << 8 | (g >> 4) << 4 | (b >> 4), default: [:]][r << 16 | g << 8 | b, default: 0] += 1
         }
         for x in 0..<side {
             sample(x, 0); sample(x, side - 1)
@@ -411,13 +440,10 @@ final class EditorCanvasView: NSView {
             sample(0, y); sample(side - 1, y)
         }
 
-        guard let best = histogram.values.max(by: { $0.count < $1.count }), best.count > 0 else { return .white }
-        return NSColor(
-            red: CGFloat(best.r) / CGFloat(best.count) / 255,
-            green: CGFloat(best.g) / CGFloat(best.count) / 255,
-            blue: CGFloat(best.b) / CGFloat(best.count) / 255,
-            alpha: 1
-        )
+        let best = histogram.values.max { $0.values.reduce(0, +) < $1.values.reduce(0, +) }
+        // The same picture always gives the same color.
+        guard let color = best?.max(by: { ($0.value, $0.key) < ($1.value, $1.key) })?.key else { return .white }
+        return Design.hex(Int(color))
     }
 
     @available(*, unavailable)
@@ -446,7 +472,7 @@ final class EditorCanvasView: NSView {
         if isPickingActive { return .pointingHand }
         if isTextSelectionActive { return .iBeam }
 
-        if let field = textField, field.frame.insetBy(dx: -2, dy: -2).contains(point) {
+        if let typingView, typingView.frame.insetBy(dx: -6, dy: -4).contains(point) {
             return .iBeam
         }
 
@@ -462,14 +488,14 @@ final class EditorCanvasView: NSView {
             return .crosshair
         }
 
-        // Grabbable geometry wins in every mode (click-through editing):
-        // handles show directional resize, bodies show a hand.
+        // Handles show how they resize, and a hand is for what a drag moves.
+        // Everywhere else a drag draws.
         for annotation in reachable.reversed() {
             if let handle = annotation.handleAtPoint(point) {
                 return handle.cursor
             }
         }
-        if reachable.contains(where: { $0.hitTest(point) }) {
+        if reachable.contains(where: { ($0.isSelected || !drawsByDragging) && $0.hitTest(point) }) {
             return .openHand
         }
 
@@ -575,7 +601,7 @@ final class EditorCanvasView: NSView {
         // images get a checkerboard instead, and no color fill.
         let content = expandedContentRect(includeTemp: true)
         if imageHasTransparency, background == .none { drawCheckerboard(in: content, ctx: ctx) }
-        paint(content, in: ctx, temp: tempAnnotation)
+        paint(content, in: ctx, temp: unfinished)
 
         // Arrow/line handles are always visible (dimmed until selected);
         // shape handles appear on selection. Hidden while cropping.
@@ -599,6 +625,11 @@ final class EditorCanvasView: NSView {
         if activeHandle == .strokeControl, let annotation = activeAnnotation {
             drawStrokeWidthLabel(for: annotation)
         }
+        if let typedText {
+            // Where the typing goes.
+            ctx.strokeThinFrame(typedText.bounds.insetBy(dx: -6 * screenPoint, dy: -4 * screenPoint), radius: 5, alpha: 0.6, unit: screenPoint)
+        }
+        if let landing { drawLanding(landing, in: ctx) }
 
         if isPickingActive {
             drawPickOverlay(in: ctx)
@@ -960,6 +991,7 @@ final class EditorCanvasView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        let wasTyping = isEditingText
         commitTextEditing()
 
         if isPickingActive {
@@ -993,7 +1025,7 @@ final class EditorCanvasView: NSView {
         case .select:
             handleSelectionMouseDown(at: point, clickCount: event.clickCount)
         case .tool(let tool):
-            handleToolMouseDown(tool: tool, at: point)
+            handleToolMouseDown(tool: tool, at: point, clickCount: event.clickCount, endsTyping: wasTyping)
         case .crop:
             if let buttons = cropButtonRects() {
                 if buttons.cancel.contains(point) {
@@ -1100,7 +1132,7 @@ final class EditorCanvasView: NSView {
 
     /// Grabs a handle or an annotation body at `point`, selecting it and
     /// starting a geometry edit. Returns false when nothing is there.
-    private func grabAnnotation(at point: CGPoint) -> Bool {
+    private func grabAnnotation(at point: CGPoint, onlySelected: Bool = false) -> Bool {
         // Handles win over bodies; topmost annotation wins.
         for annotation in reachable.reversed() {
             if let handle = annotation.handleAtPoint(point) {
@@ -1117,7 +1149,7 @@ final class EditorCanvasView: NSView {
             }
         }
 
-        if let hit = reachable.last(where: { $0.hitTest(point) }) {
+        if let hit = reachable.last(where: { ($0.isSelected || !onlySelected) && $0.hitTest(point) }) {
             deselectAll()
             hit.isSelected = true
             activeAnnotation = hit
@@ -1201,6 +1233,7 @@ final class EditorCanvasView: NSView {
 
             let delta = CGSize(width: target.x - start.x, height: target.y - start.y)
             annotation.applyResize(handle: handle, delta: delta)
+            if handle == .strokeControl { annotation.strokeWidth = min(annotation.strokeWidth, strokeWidths.upperBound) }
             // The handle is held a few points beside the edge.
             let inside = annotation.bounds.intersection(room)
             if annotation.staysInPicture, !inside.isNull { annotation.bounds = inside }
@@ -1240,6 +1273,7 @@ final class EditorCanvasView: NSView {
             onAnnotationsChanged?()
             // Stroke-dot edits become the default for the next annotations.
             if activeHandle == .strokeControl {
+                onStrokeWidthChosen?(annotation)
                 onSelectionChanged?()
             }
         }
@@ -1254,10 +1288,10 @@ final class EditorCanvasView: NSView {
     /// crowded or edge click still lands the badge in open space with a visible
     /// leader, instead of dropping it on the click point where it is useless.
     private func numberBadgeCenter(for target: CGPoint) -> CGPoint {
-        let radius: CGFloat = 14
+        let scale = markScale, radius = 14 * scale
         // Keep the badge at least this far from the target so the balloon
         // pointer always draws (it is suppressed below radius + 2).
-        let minGap = radius + 20
+        let minGap = radius + 20 * scale
         let others = annotations.compactMap { ($0 as? NumberAnnotation)?.badgeRect }
         let room = imageRect.insetBy(dx: radius + 6, dy: radius + 6) // with its shadow
 
@@ -1272,7 +1306,7 @@ final class EditorCanvasView: NSView {
         let angles: [CGFloat] = [45, 0, 90, -45, 135, -90, 180, -135].map { $0 * .pi / 180 }
         var fallback: CGPoint?
         var distance = minGap
-        while distance <= 240 {
+        while distance <= 240 * scale {
             for angle in angles {
                 let center = CGPoint(
                     x: target.x + cos(angle) * distance,
@@ -1283,7 +1317,7 @@ final class EditorCanvasView: NSView {
                 // First in-room-but-crowded spot: used only if nothing is clear.
                 if fallback == nil { fallback = center }
             }
-            distance += 22
+            distance += 22 * scale
         }
         if let fallback { return fallback }
         // Image too small for any offset: clamp a preferred up-right spot in,
@@ -1490,7 +1524,7 @@ final class EditorCanvasView: NSView {
     /// floated inside its bottom edge when there is no room, clamped to the
     /// canvas. Nil while dragging or when the selection is too small to act
     /// on (the chips only exist for settled, croppable boxes).
-    private func cropButtonRects() -> (cancel: CGRect, apply: CGRect)? {
+    func cropButtonRects() -> (cancel: CGRect, apply: CGRect)? {
         guard case .crop = mode, cropDrag == nil, let rect = cropRect,
               rect.width >= 4, rect.height >= 4 else { return nil }
         let height: CGFloat = 32
@@ -1667,6 +1701,7 @@ final class EditorCanvasView: NSView {
         image = newImage
         // Blur tiles were rendered from the old pixels.
         blurRenderCache.removeAll()
+        landing = nil
         windowPictureCache = nil
         shadowCache = nil
         pixelScale = Self.pixelScale(of: newImage)
@@ -1682,20 +1717,201 @@ final class EditorCanvasView: NSView {
         onImageChanged?(newImage)
     }
 
+    // MARK: - Joining a picture
+
+    enum Side { case left, right, top, bottom }
+
+    /// What is on the canvas apart from the zoom, before and after a join.
+    struct Page {
+        let image: NSImage, capture: NSImage, origin: CGPoint, shadowMargin: CGFloat
+        let marks: [Annotation]
+        fileprivate let cutMarks: [(frame: CGRect, places: [UUID: CGRect])]
+    }
+
+    struct Join {
+        let before: Page, after: Page
+        /// Marks that are on both pages, and how far they move with the picture.
+        let moving: [Annotation], shift: CGSize
+    }
+
+    private var page: Page {
+        Page(image: image, capture: capture, origin: frameOrigin, shadowMargin: shadowMargin, marks: annotations, cutMarks: cutMarks)
+    }
+
+    private func show(_ page: Page, moving join: Join, by shift: CGSize) {
+        for mark in join.moving { mark.move(by: shift) }
+        annotations = page.marks
+        capture = page.capture
+        frameOrigin = page.origin
+        shadowMargin = page.shadowMargin
+        cutMarks = page.cutMarks
+        replaceImage(with: page.image)
+        onFitRequested?()
+    }
+
+    /// Where `size` lands beside the picture, in the same points. Tops, or
+    /// left edges, are in line: that is where reading starts.
+    private func place(for size: CGSize, at side: Side) -> CGRect {
+        let gap: CGFloat = 16, own = image.size
+        switch side {
+        case .right: return CGRect(origin: CGPoint(x: own.width + gap, y: own.height - size.height), size: size)
+        case .left: return CGRect(origin: CGPoint(x: -gap - size.width, y: own.height - size.height), size: size)
+        case .top: return CGRect(origin: CGPoint(x: 0, y: own.height + gap), size: size)
+        case .bottom: return CGRect(origin: CGPoint(x: 0, y: -gap - size.height), size: size)
+        }
+    }
+
+    /// Puts `other` beside the picture and makes one flat picture of the two,
+    /// so crops and covers work on it like on any other. The marks stay marks.
+    /// One undo step. False when it would be too large.
+    func join(_ other: NSImage, at side: Side) -> Bool {
+        commitTextEditing()
+        deselectAll()
+        exitPicking()
+        exitTextSelection()
+        cropRect = nil
+
+        // The sharper of the two decides, so neither loses anything.
+        let scale = image.size == .zero ? 1 : max(pixelScale, min(3, Self.density(of: other))).rounded(.up)
+        func whole(_ value: CGFloat) -> CGFloat { max(1, (value * scale).rounded()) / scale }
+        let place = place(for: CGSize(width: whole(other.size.width), height: whole(other.size.height)), at: side)
+        let all = imageRect.union(place), width = Int((all.width * scale).rounded()), height = Int((all.height * scale).rounded())
+        guard max(width, height) <= 32_000, width * height <= 300_000_000, let ctx = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: ImageEncoder.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return false }
+        ctx.setFillColor(edgeFillColor.cgColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.translateBy(x: -all.minX, y: -all.minY)
+        ctx.interpolationQuality = .high
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        image.draw(in: imageRect)
+        other.draw(in: place)
+        NSGraphicsContext.restoreGraphicsState()
+        guard let joined = ctx.makeImage() else { return false }
+
+        // What a crop cut off is gone, it must not come back on top of the
+        // new picture. The same for the part of a cover beside the old one.
+        let before = page, seen = Set(reachable.map(\.id)), cut = cutMarks(in: frameInCapture)
+        let shift = CGSize(width: -all.minX, height: -all.minY)
+        var moving: [Annotation] = [], marks: [Annotation] = []
+        for mark in annotations where seen.contains(mark.id) {
+            if mark.staysInPicture, !imageRect.contains(mark.bounds) {
+                let part = mark.duplicated()
+                part.bounds = mark.bounds.intersection(imageRect).offsetBy(dx: shift.width, dy: shift.height)
+                marks.append(part)
+            } else {
+                moving.append(mark)
+                marks.append(mark)
+            }
+        }
+        let size = CGSize(width: CGFloat(width) / scale, height: CGFloat(height) / scale), picture = NSImage(cgImage: joined, size: size)
+        let places = marks.filter { cut.contains($0.id) }.map { ($0.id, $0.bounds.offsetBy(dx: shift.width, dy: shift.height)) }
+        let after = Page(
+            image: picture, capture: picture, origin: .zero, shadowMargin: 0, marks: marks,
+            cutMarks: places.isEmpty ? [] : [(CGRect(origin: .zero, size: size), Dictionary(uniqueKeysWithValues: places))]
+        )
+        let join = Join(before: before, after: after, moving: moving, shift: shift)
+        recordUndo(.join(join))
+        show(after, moving: join, by: shift)
+        onAnnotationsChanged?()
+        return true
+    }
+
+    /// Pixels per point, also for a photo that is stored on its side.
+    private static func density(of image: NSImage) -> CGFloat {
+        let pixels = image.representations.map { max($0.pixelsWide, $0.pixelsHigh) }.max() ?? 0
+        return max(1, CGFloat(pixels) / max(image.size.width, image.size.height, 1))
+    }
+
+    /// The marks that were cut off before the picture was joined.
+    func restoreCut(_ cut: [Int]) { rememberCut(cut.filter(annotations.indices.contains).map { annotations[$0] }) }
+
+    /// A picture that is held over the canvas, and the side it would go to.
+    var landing: (size: CGSize, side: Side)? {
+        didSet { if landing?.side != oldValue?.side { needsDisplay = true } }
+    }
+
+    /// The nearest edge, and in the middle the right side.
+    func side(at point: CGPoint) -> Side {
+        let x = point.x / max(image.size.width, 1), y = point.y / max(image.size.height, 1)
+        let nearest = [(Side.right, 1 - x), (.left, x), (.top, 1 - y), (.bottom, y)].min { $0.1 < $1.1 }!
+        return nearest.1 < 0.25 ? nearest.0 : .right
+    }
+
+    /// The frame that shows where a picture will land. There is often no room
+    /// beside the picture, so it is only as deep as fits, and lies over the
+    /// edge if it has to.
+    private func drawLanding(_ landing: (size: CGSize, side: Side), in ctx: CGContext) {
+        let unit = screenPoint, insets = enclosingScrollView?.safeAreaInsets ?? NSEdgeInsets()
+        var room = visibleRect.insetBy(dx: 14 * unit, dy: 14 * unit)
+        room.origin.y += insets.bottom * unit
+        room.size.height -= (insets.bottom + insets.top) * unit
+        var frame = place(for: landing.size, at: landing.side)
+        let least = 120 * unit
+        switch landing.side {
+        case .right:
+            frame.origin.x = min(frame.minX, room.maxX - least)
+            frame.size.width = min(frame.width, room.maxX - frame.minX)
+        case .left:
+            let end = max(frame.maxX, room.minX + least)
+            frame = CGRect(x: max(room.minX, end - frame.width), y: frame.minY, width: min(frame.width, end - room.minX), height: frame.height)
+        case .top:
+            frame.origin.y = min(frame.minY, room.maxY - least)
+            frame.size.height = min(frame.height, room.maxY - frame.minY)
+        case .bottom:
+            let end = max(frame.maxY, room.minY + least)
+            frame = CGRect(x: frame.minX, y: max(room.minY, end - frame.height), width: frame.width, height: min(frame.height, end - room.minY))
+        }
+        frame = frame.intersection(room)
+        guard !frame.isNull, frame.width > 0, frame.height > 0 else { return }
+
+        // The same size at every zoom.
+        let shown = CGRect(x: frame.minX / unit, y: frame.minY / unit, width: frame.width / unit, height: frame.height / unit)
+        ctx.saveGState()
+        ctx.scaleBy(x: unit, y: unit)
+        ctx.addPath(CGPath(roundedRect: shown, cornerWidth: min(10, shown.width / 2, shown.height / 2), cornerHeight: min(10, shown.width / 2, shown.height / 2), transform: nil))
+        ctx.setFillColor(Design.hex(0x17181B, 0.5).cgColor)
+        ctx.fillPath()
+        OverlayLabel.frame(around: shown)
+        if shown.width >= 100, shown.height >= 40 { OverlayLabel.draw([.text("Add here")], center: CGPoint(x: shown.midX, y: shown.midY)) }
+        ctx.restoreGState()
+    }
+
     // MARK: - Tool Mode
 
-    private func handleToolMouseDown(tool: AnnotationTool, at point: CGPoint) {
-        // Click-through: clicking an existing annotation (or one of its
-        // always-visible handles) edits it instead of drawing a new one on
-        // top, without leaving the current tool. Drawing over an annotation
-        // still works by starting the drag from empty space.
-        if grabAnnotation(at: point) {
+    /// Text is put down with a click, everything else can be drawn.
+    private var drawsByDragging: Bool {
+        if case .tool(let tool) = mode { return tool != .text }
+        return false
+    }
+
+    /// A drag always draws, also on top of other marks. A click selects the
+    /// mark under it, and what is selected can be moved and resized, like
+    /// everything that has a handle.
+    private func handleToolMouseDown(tool: AnnotationTool, at point: CGPoint, clickCount: Int, endsTyping: Bool) {
+        if clickCount == 2, let text = reachable.last(where: { $0.hitTest(point) }) as? TextAnnotation {
+            beginTextEditing(at: point, existing: text)
             return
         }
-        deselectAll()
+        if grabAnnotation(at: point, onlySelected: drawsByDragging) { return }
 
         dragStart = point
+        pressedMark = drawsByDragging ? reachable.last { ($0 as? PenAnnotation).map { $0.hitTest(point) && (tool != .pen || $0.isOnInk(point)) } ?? $0.hitTest(point) } : nil
+        // A drag shows which of the two it is.
+        guard pressedMark == nil else { return }
+        // This click was for ending something: no new text, and no dot.
+        if endsTyping, tool == .text { return }
+        if hasSelection, tool == .pen { isDotUnwanted = true }
+        deselectAll()
+        beginDrawing(tool, at: point)
+    }
 
+    private var isDotUnwanted = false
+
+    private func beginDrawing(_ tool: AnnotationTool, at point: CGPoint) {
         switch tool {
         case .text:
             beginTextEditing(at: point)
@@ -1703,13 +1919,18 @@ final class EditorCanvasView: NSView {
             let annotation = NumberAnnotation(
                 target: point,
                 badgeCenter: numberBadgeCenter(for: point),
-                number: numberCounter,
-                color: currentColor
+                number: nextNumber,
+                color: currentColor,
+                size: 28 * markScale
             )
-            numberCounter += 1
             addAnnotation(annotation)
             pendingNumber = annotation
             needsDisplay = true
+        case .pen:
+            penPoints = [point]
+            straightFrom = nil
+            // Every point of a hand counts, or a fast circle gets edges.
+            NSEvent.isMouseCoalescingEnabled = false
         default:
             break
         }
@@ -1717,8 +1938,15 @@ final class EditorCanvasView: NSView {
 
     private func handleToolMouseDrag(to rawPoint: CGPoint, modifiers: NSEvent.ModifierFlags = []) {
         guard let start = dragStart, case .tool(let tool) = mode else { return }
+        if pressedMark != nil {
+            guard hypot(rawPoint.x - start.x, rawPoint.y - start.y) >= 4 * screenPoint else { return }
+            pressedMark = nil
+            deselectAll()
+            beginDrawing(tool, at: start)
+        }
         let shift = modifiers.contains(.shift)
         var point = clamped(rawPoint, to: bounds)
+        if tool == .pen { return drawPen(to: point, straight: shift) }
 
         // Shift: 45-degree lock for line-based tools, squares for box tools.
         if shift {
@@ -1763,13 +1991,59 @@ final class EditorCanvasView: NSView {
             tempAnnotation = inside.isEmpty ? nil : HighlightAnnotation(bounds: inside, color: currentColor)
         case .number:
             pendingNumber?.moveBadge(to: point)
-        case .text:
+        case .text, .pen:
             break
         }
     }
 
+    private func drawPen(to point: CGPoint, straight: Bool) {
+        guard let start = penPoints.first else { return }
+        // The first small step is still a click.
+        guard tempAnnotation != nil || hypot(point.x - start.x, point.y - start.y) >= 3 * screenPoint else { return }
+        var points: [CGPoint]
+        if straight {
+            straightFrom = straightFrom ?? penPoints.count
+            penPoints = Array(penPoints.prefix(straightFrom!))
+            let from = penPoints.last!, end = clamped(Self.straightened(from: from, to: point), to: bounds)
+            points = penPoints
+            // Straight from the first point on, whatever was drawn before it.
+            let length = hypot(end.x - from.x, end.y - from.y), step = 4 * screenPoint
+            if points.count > 1, length > step * 2 {
+                points.append(CGPoint(x: from.x + (end.x - from.x) * step / length, y: from.y + (end.y - from.y) * step / length))
+            }
+            points.append(end)
+        } else {
+            straightFrom = nil
+            if let last = penPoints.last, hypot(point.x - last.x, point.y - last.y) >= 3 * screenPoint { penPoints.append(point) }
+            points = penPoints
+            if points.last != point { points.append(point) }
+        }
+        tempAnnotation = PenAnnotation(points: PenAnnotation.steadied(points, reach: 1.5 * screenPoint), color: currentColor, strokeWidth: currentStrokeWidth)
+    }
+
+    /// Any direction, but level, upright and 45 degrees are easy to hit.
+    static func straightened(from start: CGPoint, to point: CGPoint) -> CGPoint {
+        let exact = snapped45(from: start, to: point)
+        let length = hypot(point.x - start.x, point.y - start.y)
+        return hypot(point.x - exact.x, point.y - exact.y) < length * 0.07 ? exact : point
+    }
+
     private func handleToolMouseUp(tool: AnnotationTool, at point: CGPoint) {
         pendingNumber = nil
+        if let pressedMark {
+            self.pressedMark = nil
+            deselectAll()
+            select(pressedMark)
+            return
+        }
+        if tool == .pen {
+            NSEvent.isMouseCoalescingEnabled = true
+            if tempAnnotation == nil, let place = penPoints.first, !isDotUnwanted {
+                tempAnnotation = PenAnnotation(points: [place], color: currentColor, strokeWidth: currentStrokeWidth)
+            }
+            penPoints = []
+            isDotUnwanted = false
+        }
         guard let temp = tempAnnotation else { return }
         defer { tempAnnotation = nil }
 
@@ -1780,6 +2054,8 @@ final class EditorCanvasView: NSView {
             keep = hypot(arrow.endPoint.x - arrow.startPoint.x, arrow.endPoint.y - arrow.startPoint.y) > 8
         case let line as LineAnnotation:
             keep = hypot(line.endPoint.x - line.startPoint.x, line.endPoint.y - line.startPoint.y) > 8
+        case is PenAnnotation:
+            keep = true
         default:
             keep = temp.bounds.width > 3 || temp.bounds.height > 3
         }
@@ -1790,104 +2066,115 @@ final class EditorCanvasView: NSView {
 
     // MARK: - Text Editing
 
-    private func beginTextEditing(at point: CGPoint, existing: TextAnnotation? = nil) {
-        let fontSize = existing?.fontSize ?? 16
-        let fieldHeight = max(24, fontSize * 1.4)
-        let origin = existing?.bounds.origin ?? CGPoint(x: point.x, y: point.y - fieldHeight)
-        let width = max(200, (existing?.bounds.width ?? 0) + 40)
-        let field = NSTextField(frame: NSRect(x: origin.x, y: origin.y, width: width, height: fieldHeight))
-        field.isEditable = true
-        field.isBordered = false
-        field.drawsBackground = false
-        field.font = NSFont.systemFont(ofSize: fontSize, weight: .medium)
-        field.textColor = existing?.color ?? currentColor
-        field.stringValue = existing?.text ?? ""
-        field.focusRingType = .none
-        field.target = self
-        field.action = #selector(textFieldAction)
-        // A hairline accent frame marks the edit area without covering the image.
-        field.wantsLayer = true
-        field.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.7).cgColor
-        field.layer?.borderWidth = 1
-        field.layer?.cornerRadius = 4
-        addSubview(field)
-        field.becomeFirstResponder()
-        // The field editor would otherwise paint its own white background.
-        if let editor = field.currentEditor() as? NSTextView {
-            editor.drawsBackground = false
-            editor.insertionPointColor = existing?.color ?? currentColor
-        }
-        textField = field
+    /// What is drawn as if it was there already.
+    private var unfinished: Annotation? { tempAnnotation ?? typedText }
 
+    private func beginTextEditing(at point: CGPoint, existing: TextAnnotation? = nil) {
+        let typed = TextAnnotation(
+            origin: existing?.bounds.origin ?? point, text: existing?.text ?? "",
+            color: existing?.color ?? currentColor, fontSize: existing?.fontSize ?? 16 * markScale
+        )
+        let height = TextAnnotation.size(of: typed.text, fontSize: typed.fontSize).height
+        // A click puts the caret where the pointer is, not a line below it.
+        typedTop = existing == nil ? point.y + height / 2 : typed.bounds.minY + height
+        let view = TypingView(text: typed.text, fontSize: typed.fontSize, caret: typed.color)
+        view.onChange = { [weak self] in self?.showTyping() }
+        view.onFinish = { [weak self] in self?.commitTextEditing() }
+        typedText = typed
+        typingView = view
         if let existing {
+            deselectAll()
             editingTextAnnotation = existing
             // Lift the annotation out WITHOUT touching undo/redo history:
             // the commit records the whole re-edit as one step, and a
             // cancelled edit must leave both stacks exactly as they were.
             annotations.removeAll { $0.id == existing.id }
             onAnnotationsChanged?()
-            needsDisplay = true
         }
+        addSubview(view)
+        showTyping()
+        window?.makeFirstResponder(view)
+        view.setSelectedRange(NSRange(location: (typed.text as NSString).length, length: 0))
     }
 
-    @objc private func textFieldAction(_ sender: NSTextField) {
-        commitTextEditing()
+    /// The first line stays where it is, more lines go below it.
+    private func showTyping() {
+        guard let view = typingView, let typed = typedText else { return }
+        typed.text = view.string
+        place(typed)
+        let size = TextAnnotation.size(of: typed.text, fontSize: typed.fontSize)
+        // Room for the caret behind the last letter.
+        view.frame = CGRect(x: typed.bounds.minX, y: typed.bounds.minY, width: size.width + typed.fontSize, height: size.height)
+        needsDisplay = true
+    }
+
+    private func place(_ typed: TextAnnotation) {
+        typed.updateSize()
+        typed.bounds.origin.y = typedTop - TextAnnotation.size(of: typed.text, fontSize: typed.fontSize).height
+    }
+
+    /// The keys go back to the canvas.
+    private func endTyping() {
+        guard let view = typingView else { return }
+        typingView = nil
+        typedText = nil
+        editingTextAnnotation = nil
+        if window?.firstResponder === view { window?.makeFirstResponder(self) }
+        // It may be in the middle of telling us that it is done.
+        view.isHidden = true
+        DispatchQueue.main.async { view.removeFromSuperview() }
+        needsDisplay = true
     }
 
     func commitTextEditing() {
-        guard let field = textField else { return }
-        let text = field.stringValue
+        guard let view = typingView, let typed = typedText else { return }
         let editing = editingTextAnnotation
-        if !text.isEmpty {
-            let annotation = TextAnnotation(
-                origin: CGPoint(x: field.frame.origin.x, y: field.frame.origin.y),
-                text: text,
-                color: editing?.color ?? currentColor,
-                fontSize: editing?.fontSize ?? 16
-            )
-            if let editing {
-                // Re-edit is ONE undo step: revert swaps the new text back
-                // out for the original, instead of remove+add (which took
-                // two undos and exposed an empty intermediate state).
-                annotations.append(annotation)
-                recordUndo(.edit(
-                    revert: { [weak self] in
-                        self?.annotations.removeAll { $0.id == annotation.id }
-                        self?.annotations.append(editing)
-                    },
-                    reapply: { [weak self] in
-                        self?.annotations.removeAll { $0.id == editing.id }
-                        self?.annotations.append(annotation)
-                    }
-                ))
-                onAnnotationsChanged?()
-            } else {
-                addAnnotation(annotation)
-            }
+        // Empty lines at the end are not seen.
+        typed.text = view.string.replacingOccurrences(of: "\\n+$", with: "", options: .regularExpression)
+        place(typed)
+        let isEmpty = typed.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if let editing, typed.text == editing.text, typed.color == editing.color { return cancelTextEditing() }
+        endTyping()
+        if let editing, !isEmpty {
+            // Re-edit is ONE undo step: revert swaps the new text back
+            // out for the original, instead of remove+add (which took
+            // two undos and exposed an empty intermediate state).
+            annotations.append(typed)
+            recordUndo(.edit(
+                revert: { [weak self] in
+                    self?.annotations.removeAll { $0.id == typed.id }
+                    self?.annotations.append(editing)
+                },
+                reapply: { [weak self] in
+                    self?.annotations.removeAll { $0.id == editing.id }
+                    self?.annotations.append(typed)
+                }
+            ))
+            onAnnotationsChanged?()
         } else if let editing {
             // Text cleared: the edit IS the removal (the annotation was
             // already lifted out by beginTextEditing).
             recordUndo(.remove(editing))
             onAnnotationsChanged?()
+        } else if !isEmpty {
+            addAnnotation(typed)
         }
-        editingTextAnnotation = nil
-        field.removeFromSuperview()
-        textField = nil
-        needsDisplay = true
     }
 
     func cancelTextEditing() {
         // If we were re-editing an existing annotation, restore it untouched.
         // beginTextEditing left history alone, so there's nothing to unwind.
-        if let editing = editingTextAnnotation {
-            annotations.append(editing)
-            editingTextAnnotation = nil
-            onAnnotationsChanged?()
-        }
-        textField?.removeFromSuperview()
-        textField = nil
-        needsDisplay = true
+        let editing = editingTextAnnotation
+        endTyping()
+        guard let editing else { return }
+        annotations.append(editing)
+        onAnnotationsChanged?()
     }
+
+    #if DEBUG
+    var testTyping: TypingView? { typingView }
+    var testTypedText: TextAnnotation? { typedText }
+    #endif
 
     // MARK: - Annotation Management
 
@@ -1898,15 +2185,15 @@ final class EditorCanvasView: NSView {
         needsDisplay = true
     }
 
+    /// Counted from what is there, so it is right after undo, too.
+    private var nextNumber: Int { (annotations.compactMap { ($0 as? NumberAnnotation)?.number }.max() ?? 0) + 1 }
+
     /// Replaces the annotation set with restored ones (from a saved document),
-    /// as the editor's clean baseline: no undo entry, and the number counter is
-    /// advanced past the highest restored badge so new badges keep counting up.
+    /// as the editor's clean baseline, without an undo entry.
     func loadAnnotations(_ restored: [Annotation]) {
         annotations = restored
         undoActions.removeAll()
         redoActions.removeAll()
-        let highestBadge = restored.compactMap { ($0 as? NumberAnnotation)?.number }.max() ?? 0
-        numberCounter = highestBadge + 1
         onAnnotationsChanged?()
         needsDisplay = true
     }
@@ -1932,18 +2219,18 @@ final class EditorCanvasView: NSView {
         let removed = annotations.filter { ids.contains($0.id) }
         guard !removed.isEmpty else { return [] }
         let renumber = removed.contains { $0 is NumberAnnotation }
-        let (numbersBefore, counterBefore) = badgeNumberSnapshot()
+        let numbersBefore = badgeNumbers()
         annotations.removeAll { ids.contains($0.id) }
         if renumber { renumberBadges() }
-        let (numbersAfter, counterAfter) = badgeNumberSnapshot()
+        let numbersAfter = badgeNumbers()
         recordUndo(.edit(
             revert: { [weak self] in
                 self?.annotations.append(contentsOf: removed)
-                if renumber { self?.applyBadgeNumbers(numbersBefore, counter: counterBefore) }
+                if renumber { self?.applyBadgeNumbers(numbersBefore) }
             },
             reapply: { [weak self] in
                 self?.annotations.removeAll { ids.contains($0.id) }
-                if renumber { self?.applyBadgeNumbers(numbersAfter, counter: counterAfter) }
+                if renumber { self?.applyBadgeNumbers(numbersAfter) }
             }
         ))
         onAnnotationsChanged?()
@@ -1962,32 +2249,35 @@ final class EditorCanvasView: NSView {
         needsDisplay = true
     }
 
-    /// Reassigns number badges 1..N in their current draw order, and points the
-    /// counter at the next free value so new badges keep counting up.
+    /// Reassigns number badges 1..N in their current draw order.
     private func renumberBadges() {
         var next = 1
         for case let badge as NumberAnnotation in annotations {
             badge.number = next
             next += 1
         }
-        numberCounter = next
     }
 
-    /// Captures every badge's value (keyed by id) plus the counter, so a delete
-    /// can be undone/redone without the numbers drifting.
-    private func badgeNumberSnapshot() -> ([UUID: Int], Int) {
+    /// Captures every badge's value (keyed by id), so a delete can be
+    /// undone/redone without the numbers drifting.
+    private func badgeNumbers() -> [UUID: Int] {
         var map: [UUID: Int] = [:]
         for case let badge as NumberAnnotation in annotations {
             map[badge.id] = badge.number
         }
-        return (map, numberCounter)
+        return map
     }
 
-    private func applyBadgeNumbers(_ snapshot: [UUID: Int], counter: Int) {
+    private func applyBadgeNumbers(_ snapshot: [UUID: Int]) {
         for case let badge as NumberAnnotation in annotations {
             if let value = snapshot[badge.id] { badge.number = value }
         }
-        numberCounter = counter
+    }
+
+    func select(_ mark: Annotation) {
+        mark.isSelected = true
+        needsDisplay = true
+        onSelectionChanged?()
     }
 
     func deselectAll() {
@@ -2057,6 +2347,12 @@ final class EditorCanvasView: NSView {
     }
 
     func applyColorToSelection(_ color: NSColor) {
+        if let typedText {
+            typedText.color = color
+            typingView?.insertionPointColor = color
+            needsDisplay = true
+            return
+        }
         restyle("color", selectedAnnotations.filter { !($0 is BlurAnnotation) }, to: color,
                 get: { $0.color }, set: { $0.color = $1 })
     }
@@ -2084,12 +2380,12 @@ final class EditorCanvasView: NSView {
         let selected = selectedAnnotations
         guard !selected.isEmpty else { return }
         deselectAll()
-        var clones: [Annotation] = []
+        var clones: [Annotation] = [], number = nextNumber
         for annotation in selected {
             let clone = annotation.duplicated()
-            if let number = clone as? NumberAnnotation {
-                number.number = numberCounter
-                numberCounter += 1
+            if let badge = clone as? NumberAnnotation {
+                badge.number = number
+                number += 1
             }
             clone.move(by: clampedMoveDelta(CGSize(width: 16, height: -16), for: clone))
             clone.isSelected = true
@@ -2113,6 +2409,7 @@ final class EditorCanvasView: NSView {
     }
 
     func performUndo() {
+        commitTextEditing()
         guard let action = undoActions.popLast() else { return }
         lastStyleEdit = nil
         switch action {
@@ -2129,6 +2426,9 @@ final class EditorCanvasView: NSView {
             moveFrame(by: CGPoint(x: -origin.x, y: -origin.y))
             replaceImage(with: previous)
             redoActions.append(.crop(previous: previous, current: current, origin: origin))
+        case .join(let join):
+            show(join.before, moving: join, by: CGSize(width: -join.shift.width, height: -join.shift.height))
+            redoActions.append(.join(join))
         case .edit(let revert, let reapply):
             revert()
             redoActions.append(.edit(revert: revert, reapply: reapply))
@@ -2138,6 +2438,7 @@ final class EditorCanvasView: NSView {
     }
 
     func performRedo() {
+        commitTextEditing()
         guard let action = redoActions.popLast() else { return }
         lastStyleEdit = nil
         switch action {
@@ -2154,6 +2455,9 @@ final class EditorCanvasView: NSView {
             moveFrame(by: origin)
             replaceImage(with: current)
             undoActions.append(.crop(previous: previous, current: current, origin: origin))
+        case .join(let join):
+            show(join.after, moving: join, by: join.shift)
+            undoActions.append(.join(join))
         case .edit(let revert, let reapply):
             reapply()
             undoActions.append(.edit(revert: revert, reapply: reapply))
@@ -2180,7 +2484,7 @@ final class EditorCanvasView: NSView {
     }
 
     var isEditingText: Bool {
-        textField != nil
+        typingView != nil
     }
 
     func zoomIn() { zoom(by: 1.25) }
@@ -2243,5 +2547,6 @@ enum UndoAction {
     case add(Annotation)
     case remove(Annotation)
     case crop(previous: NSImage, current: NSImage, origin: CGPoint)
+    case join(EditorCanvasView.Join)
     case edit(revert: () -> Void, reapply: () -> Void)
 }

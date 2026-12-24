@@ -46,6 +46,7 @@ enum Gallery {
         }
         if wants("editor") { await editor(state) }
         if wants("covers") { await covers(state) }
+        if wants("marks") { await marks(state) }
         if wants("popovers") {
             let editorState = EditorState()
             editorState.backdropImage = SamplePicture.page
@@ -250,6 +251,81 @@ enum Gallery {
             try? ImageEncoder.losslessPNG(for: image, pointSize: file.size)?.write(to: folder.appendingPathComponent("window-file.png"))
         }
         framed.window?.close()
+    }
+
+    /// The pen, typing, selected marks, a tall page and a picture that is
+    /// held over the editor.
+    private static func marks(_ state: AppState) async {
+        func open(_ image: NSImage, _ size: NSSize = NSSize(width: 1080, height: 700)) async -> EditorWindowController {
+            let controller = EditorWindowController(image: image, ocrService: OCRService(), preferences: state.preferences, copiesOnOpen: false)
+            controller.window?.setContentSize(size)
+            controller.showWindow(nil)
+            await wait(0.8)
+            return controller
+        }
+        func picture(_ name: String, of controller: EditorWindowController) async {
+            await wait(0.6)
+            if let window = controller.window { await self.picture(name, around: window.frame.insetBy(dx: -40, dy: -40)) }
+        }
+        func draw(_ canvas: EditorCanvasView, _ points: [CGPoint]) {
+            func send(_ type: NSEvent.EventType, _ point: CGPoint, _ act: (NSEvent) -> Void) {
+                NSEvent.mouseEvent(
+                    with: type, location: canvas.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                    windowNumber: canvas.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                ).map(act)
+            }
+            send(.leftMouseDown, points[0], canvas.mouseDown)
+            for point in points.dropFirst() { send(.leftMouseDragged, point, canvas.mouseDragged) }
+            send(.leftMouseUp, points.last!, canvas.mouseUp)
+        }
+        let editor = await open(SamplePicture.page), canvas = editor.testCanvas
+        editor.testState.tool = .annotate(.pen)
+        // Around the price, a tick, and a shaky line under the title.
+        draw(canvas, (0...40).map { step in
+            let angle = CGFloat(step) / 40 * 2.15 * .pi + 2, wobble = 1 + 0.05 * sin(CGFloat(step))
+            return CGPoint(x: (411 + cos(angle) * 48 * wobble).rounded(), y: (162 + sin(angle) * 25 * wobble).rounded())
+        })
+        draw(canvas, [CGPoint(x: 262, y: 256), CGPoint(x: 268, y: 248), CGPoint(x: 274, y: 242), CGPoint(x: 281, y: 254), CGPoint(x: 294, y: 272), CGPoint(x: 304, y: 284)])
+        editor.testState.color = Color(nsColor: .systemBlue)
+        draw(canvas, stride(from: CGFloat(60), through: 210, by: 5).map { CGPoint(x: $0, y: 384 + (sin($0 / 9) * 3).rounded()) })
+        draw(canvas, [CGPoint(x: 216, y: 390)])
+        await picture("marks-pen", of: editor)
+        draw(canvas, [CGPoint(x: 135, y: 384)])
+        await picture("marks-pen-selected", of: editor)
+        editor.testState.tool = .annotate(.text)
+        draw(canvas, [CGPoint(x: 80, y: 180)])
+        canvas.testTyping?.insertText("Ask for the boat\nand a late check-out", replacementRange: NSRange(location: 0, length: 0))
+        await picture("marks-typing", of: editor)
+        canvas.commitTextEditing()
+        await picture("marks-typed", of: editor)
+        for side in [EditorCanvasView.Side.right, .left, .top, .bottom] {
+            canvas.landing = (CGSize(width: 640, height: 400), side)
+            await picture("marks-landing-\(side)", of: editor)
+        }
+        canvas.landing = nil
+        editor.join(SamplePicture.lake(.evening), at: .right)
+        await picture("marks-joined", of: editor)
+        editor.window?.setContentSize(editor.window!.contentMinSize)
+        await picture("marks-small", of: editor)
+        editor.window?.close()
+
+        // A long page: marks that can be read when all of it is seen.
+        let long = await open(SamplePicture.draw(NSSize(width: 1400, height: 4200)) { _ in
+            NSColor.white.setFill()
+            NSRect(x: 0, y: 0, width: 1400, height: 4200).fill()
+            for row in 0..<3 { SamplePicture.page.draw(in: NSRect(x: 100, y: 200 + row * 1300, width: 1200, height: 750)) }
+        })
+        long.testState.tool = .annotate(.number)
+        draw(long.testCanvas, [CGPoint(x: 800, y: 3300)])
+        draw(long.testCanvas, [CGPoint(x: 800, y: 2000)])
+        long.testState.tool = .annotate(.arrow)
+        draw(long.testCanvas, [CGPoint(x: 300, y: 1300), CGPoint(x: 700, y: 900)])
+        long.testState.tool = .annotate(.text)
+        draw(long.testCanvas, [CGPoint(x: 200, y: 1400)])
+        long.testCanvas.testTyping?.insertText("The same button again", replacementRange: NSRange(location: 0, length: 0))
+        await picture("marks-long", of: long)
+        long.window?.close()
+        await wait(0.3)
     }
 
     /// Every hint of a window: is it there, how large is the area, and one

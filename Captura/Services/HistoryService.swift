@@ -83,9 +83,9 @@ final class HistoryService: ObservableObject {
         let pointSize = image.size
         Task.detached(priority: .utility) { [weak self] in
             // Full quality here: edits always start from the original.
-            let saved = ImageEncoder.losslessPNG(for: cgImage, pointSize: pointSize)
-                .map { (try? $0.write(to: url, options: .atomic)) != nil } ?? false
-            if saved { Self.rememberShadowMargin(margin, of: url) }
+            let isNew = ImageEncoder.losslessPNG(for: cgImage, pointSize: pointSize).map { Self.writeNew($0, to: url) } ?? false
+            if isNew { Self.rememberShadowMargin(margin, of: url) }
+            let saved = isNew || FileManager.default.fileExists(atPath: url.path)
             await MainActor.run { [weak self] in
                 self?.unsaved[name] = nil
                 guard saved else {
@@ -93,9 +93,31 @@ final class HistoryService: ObservableObject {
                     HUD.show(icon: "externaldrive.badge.exclamationmark", "The capture could not be kept in Recents. Is the disk full?", duration: 4)
                     return
                 }
+                // Thrown away before its file was there.
+                if self?.items.contains(where: { $0.id == name }) == false { try? FileManager.default.removeItem(at: url) }
             }
         }
         return item
+    }
+
+    /// Never over a picture that the editor made meanwhile (`replacePicture`).
+    nonisolated private static func writeNew(_ data: Data, to url: URL) -> Bool {
+        let draft = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent)")
+        defer { try? FileManager.default.removeItem(at: draft) }
+        return (try? data.write(to: draft)) != nil && (try? FileManager.default.moveItem(at: draft, to: url)) != nil
+    }
+
+    /// In the editor another picture was joined to this one: `data` is the
+    /// capture now. It keeps its place in Recents, which goes by the date.
+    func replacePicture(of item: HistoryItem, with data: Data, shadowMargin: CGFloat) -> Bool {
+        let date = (try? FileManager.default.attributesOfItem(atPath: item.url.path))?[.modificationDate] as? Date ?? item.date
+        guard (try? data.write(to: item.url, options: .atomic)) != nil else { return false }
+        try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: item.url.path)
+        removexattr(item.url.path, Self.marginKey, 0)
+        Self.rememberShadowMargin(shadowMargin, of: item.url)
+        unsaved[item.id] = nil
+        try? FileManager.default.removeItem(at: exportFile(for: item))
+        return true
     }
 
     /// Sidecar path holding a capture's editable annotations (see
