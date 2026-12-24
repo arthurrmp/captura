@@ -59,6 +59,19 @@ extension RegressionTests {
         await same("split words", page(260, 260, [(long, CGRect(x: 20, y: 16, width: 170, height: 240))], hyphens: 1), long)
         let list = "Shopping for the weekend\n\u{2022} Two bottles of milk\n\u{2022} Bread from the corner bakery\n\u{2022} A dozen eggs\n\u{2022} Dark chocolate"
         await same("a list", page(420, 200, [(list, CGRect(x: 20, y: 16, width: 380, height: 180))]), list)
+        // About as long as each other, and nothing starts with a capital.
+        for (name, lines) in [
+            ("things to do", ["buy bread and some milk", "call the bank about the card", "send the contract to Anna", "book the train to Berlin"]),
+            ("messages of a program", ["fix the crash when a picture is gone", "add a check for the new text reader", "remove the old window and its button"]),
+            ("a chat", ["what time does the train leave?", "around nine in the morning", "okay see you at the station"]),
+            ("a chat with one capital", ["What time does the train leave?", "around nine in the morning", "okay see you at the station."]),
+            ("files", ["meeting notes from last week.docx", "holiday photos from the lake.zip", "budget for the new kitchen.xlsx", "letter to the landlord in May.pdf"]),
+            ("a poem", ["The evening settles on the lake", "And all the boats have gone to sleep", "The lights are burning by the shore", "For everyone who cannot sleep"]),
+        ] {
+            await same(name, page(420, 130, lines.enumerated().map { ($1, CGRect(x: 20, y: 14 + $0 * 24, width: 380, height: 24)) }, size: 15), lines.joined(separator: "\n"))
+        }
+        let warning = "Your changes could not be saved because the file is open in another app"
+        await same("one sentence", page(420, 80, [(warning, CGRect(x: 20, y: 16, width: 300, height: 60))]), warning)
         let rows = [["Name", "Amount", "Date"], ["Rent", "1,200.00", "1 March"], ["Groceries", "342.50", "4 March"], ["Internet", "59.00", "12 March"]]
         await same("a table", page(520, 160, rows.enumerated().flatMap { y, row in
             row.enumerated().map { x, cell in (cell, CGRect(x: 20 + x * 170, y: 14 + y * 30, width: 160, height: 24)) }
@@ -86,6 +99,10 @@ extension RegressionTests {
                 RecognizedTextBlock(text: line, bounds: CGRect(x: x, y: CGFloat(index) * step, width: CGFloat(line.count) * (index % 2 == 0 ? 13 : 13.6), height: 30), confidence: 1)
             })
         }
+        let chinese = ["今天要去超市买牛奶和面包", "明天早上给银行打个电话", "把合同寄给公司里的安娜"]
+        check("a Chinese list stays a list", text(chinese) == chinese.joined(separator: "\n"))
+        let korean = ["오늘 아침 항구는 아주 조용했고, 작은 배가", "등대를 지날 때까지 아무도 알아차리지 못했다"]
+        check("a Korean sentence is one line", text(korean) == korean.joined(separator: " "))
         let settings = ["General", "Appearance", "Privacy & Security", "Desktop & Dock", "Displays"]
         check("a menu stays a menu", text(settings) == settings.joined(separator: "\n"))
         let chat = ["Are you coming tonight?", "Yes, but a bit later", "I have to finish something first", "No problem, see you there"]

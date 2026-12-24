@@ -20,6 +20,13 @@ enum TextLayout {
         var order: Int
 
         var letterWidth: CGFloat { box.width / CGFloat(max(text.count, 1)) }
+        /// How the first word begins. Many scripts have no capitals.
+        enum Start { case small, big, other }
+        var start: Start {
+            guard let letter = text.first(where: { $0.isLetter || $0.isNumber }) else { return .big }
+            return letter.isLowercase ? .small : letter.isUppercase || letter.isNumber ? .big : .other
+        }
+        var isEnd: Bool { text.last.map { ".!?:;\u{3002}\u{FF01}\u{FF1F}\u{2026}".contains($0) } == true }
         var isWide: Bool { text.last.map(TextLayout.isWithoutSpaces) == true || text.first.map(TextLayout.isWithoutSpaces) == true }
     }
 
@@ -74,16 +81,24 @@ enum TextLayout {
 
     private static func joined(_ run: [Line]) -> [Piece] {
         guard !isTyped(run) else { return run.map { Piece(text: $0.text, lines: [$0]) } }
-        var pieces = [Piece(text: run[0].text, lines: [run[0]])]
+        // Lines that could be one paragraph, as far as their places tell.
+        var parts = [[run[0]]]
         for index in run.indices.dropFirst() {
-            if continues(run, index) {
-                pieces[pieces.count - 1].text = glued(pieces[pieces.count - 1].text, run[index].text)
-                pieces[pieces.count - 1].lines.append(run[index])
-            } else {
-                pieces.append(Piece(text: run[index].text, lines: [run[index]]))
-            }
+            if isFull(run, index) { parts[parts.count - 1].append(run[index]) } else { parts.append([run[index]]) }
         }
-        return pieces
+        return parts.flatMap { part -> [Piece] in
+            let isProven = isParagraph(part)
+            var pieces = [Piece(text: part[0].text, lines: [part[0]])]
+            for index in part.indices.dropFirst() {
+                if isHyphenated(part[index - 1].text, part[index].text) || isProven && continues(part, index) {
+                    pieces[pieces.count - 1].text = glued(pieces[pieces.count - 1].text, part[index].text)
+                    pieces[pieces.count - 1].lines.append(part[index])
+                } else {
+                    pieces.append(Piece(text: part[index].text, lines: [part[index]]))
+                }
+            }
+            return pieces
+        }
     }
 
     /// Every letter is as wide as the next one: a terminal, or code.
@@ -93,28 +108,51 @@ enum TextLayout {
         return widest - narrowest < widest * 0.01
     }
 
-    /// Whether the line at `index` goes on with the sentence before it.
-    private static func continues(_ run: [Line], _ index: Int) -> Bool {
+    /// Whether the line before the one at `index` ended because the next word
+    /// had no room any more. Otherwise somebody ended it on purpose.
+    private static func isFull(_ run: [Line], _ index: Int) -> Bool {
         let line = run[index - 1], next = run[index]
         guard !isExact(line.text), !isExact(next.text), !isItem(next.text) else { return false }
-        // The next word had no room any more. Otherwise somebody ended the
-        // line on purpose.
         let edge = run.map(\.box.maxX).max()!
         let word = next.isWide ? 2.2 : CGFloat(next.text.prefix { !$0.isWhitespace }.count) + 1.5
         guard line.box.maxX + word * next.letterWidth > edge else { return false }
-        let isSplit = isHyphenated(line.text, next.text)
-        guard line.text.count >= (line.isWide ? 10 : isSplit ? 6 : line.text.hasSuffix(",") ? 12 : 20) else { return false }
+        let least = line.isWide ? 10 : isHyphenated(line.text, next.text) ? 6 : line.text.hasSuffix(",") ? 12 : 20
+        // "Are you coming? / not today" is two people.
+        let isAnswered = line.isEnd && !line.isWide && next.start == .small && !run.contains { hasSentences($0.text) }
+        return line.text.count >= least && !isAnswered
+    }
 
-        // A line that starts small goes on. After a full stop or with a capital
-        // it can also be a list of sentences, so other lines have to show that
-        // this is a paragraph: one as long as this, and one that starts small.
-        let isEnd = line.text.last.map { ".!?:;\u{3002}\u{FF01}\u{FF1F}\u{2026}".contains($0) } == true
-        let start = next.text.first { $0.isLetter || $0.isNumber }
-        let isPlain = start.map { $0.isLetter && !$0.isUppercase } == true
-        if isPlain, isSplit || !isEnd || !next.isWide { return true }
-        let width = edge - run.map(\.box.minX).min()!
-        let hasTwin = run.indices.contains { $0 != index - 1 && run[$0].box.maxX > edge - width * 0.12 }
-        return hasTwin && (next.isWide || !line.text.hasSuffix(":") && run.contains { $0.text.first { $0.isLetter }?.isLowercase == true })
+    /// Short lines of a list or a chat are often about as long as each other,
+    /// so the places alone prove nothing: the words have to show it too.
+    private static func isParagraph(_ part: [Line]) -> Bool {
+        if part.count < 2 { return false }
+        if part.contains(where: { hasSentences($0.text) }) || part.indices.dropFirst().contains(where: { isHyphenated(part[$0 - 1].text, part[$0].text) }) { return true }
+        // No capitals to go by, but nobody puts a comma in every short line.
+        if part.contains(where: { $0.start == .other }) { return part.contains { hasBreak($0.text) } }
+        // One sentence: it starts big, goes on small, and ends, or is long.
+        return (part[0].start != .small || isItem(part[0].text)) && part.dropFirst().contains { $0.start == .small }
+            && (part.last!.isEnd || part.map(\.text.count).max()! >= 40)
+    }
+
+    /// Whether the line at `index` of a paragraph goes on with the line before.
+    private static func continues(_ part: [Line], _ index: Int) -> Bool {
+        let line = part[index - 1], next = part[index]
+        if next.start == .small || next.start == .other && !line.isEnd { return true }
+        // After a full stop or with a capital it can also be a list of
+        // sentences, so other lines have to show that this is a paragraph:
+        // one as long as this, and one that starts small.
+        let edge = part.map(\.box.maxX).max()!, width = edge - part.map(\.box.minX).min()!
+        let hasTwin = part.indices.contains { $0 != index - 1 && part[$0].box.maxX > edge - width * 0.12 }
+        return hasTwin && (next.isWide || next.start == .other || !line.text.hasSuffix(":") && part.contains { $0.start == .small })
+    }
+
+    /// A sentence ends in the middle of the line, and the next one starts.
+    private static func hasSentences(_ text: String) -> Bool {
+        text.range(of: #"[\p{Ll}\d]{3,}[.!?…]["'”’»)]*\s+["'“‘«¿¡(]*\p{Lu}"#, options: .regularExpression) != nil
+    }
+
+    private static func hasBreak(_ text: String) -> Bool {
+        text.range(of: #"[，。、！？；]|[,.!?;،؟؛।]\s"#, options: .regularExpression) != nil
     }
 
     private static func glued(_ text: String, _ next: String) -> String {

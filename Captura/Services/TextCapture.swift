@@ -8,6 +8,8 @@ extension AppState {
     func copyText(in image: NSImage, to pasteboard: NSPasteboard = .general) async -> Result<String, ShortcutProblem> {
         let slow = Task {
             try await Task.sleep(for: .seconds(1))
+            // The answer can come while this waits for its turn.
+            try Task.checkCancellation()
             HUD.show(icon: "text.viewfinder", "Reading text", duration: 180)
         }
         let found = try? await ocrService.find(in: image)
