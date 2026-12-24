@@ -787,6 +787,10 @@ final class AppState: ObservableObject {
             Task { await Gallery.run(self, folder: folder); exit(0) }
             return
         }
+        if let index = arguments.firstIndex(of: "--test-speed") {
+            Task { await SpeedTests.run(self, only: arguments.dropFirst(index + 1).first); exit(0) }
+            return
+        }
         if let index = arguments.firstIndex(of: "--test-flow"), index + 1 < arguments.count {
             let folder = URL(fileURLWithPath: arguments[index + 1])
             Task { exit(await RegressionTests.runFlow(self, folder: folder) ? 0 : 1) }

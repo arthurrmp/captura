@@ -2594,7 +2594,7 @@ enum Gallery {
 
     // MARK: - Staying out of the way
 
-    private static func keepWindowsBehindTheDesktop() {
+    static func keepWindowsBehindTheDesktop() {
         func swap(_ type: AnyClass, _ original: Selector, _ replacement: Selector) {
             guard let a = class_getInstanceMethod(type, original), let b = class_getInstanceMethod(type, replacement) else {
                 print("cannot replace \(original)"); return
