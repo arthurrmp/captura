@@ -21,7 +21,7 @@ enum OpenedFiles {
 
     /// Pictures that were opened in this run, by file and date. Opening the
     /// same one again goes on where the person was.
-    fileprivate static var known: [String: HistoryItem.ID] = [:]
+    fileprivate static var known: [String: HistoryItem] = [:]
     fileprivate static let mostAtOnce = 10
 }
 
@@ -84,7 +84,7 @@ extension AppState {
         for file in files.prefix(OpenedFiles.mostAtOnce) {
             let changed = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
             let key = "\(file.standardizedFileURL.path) \(changed?.timeIntervalSince1970 ?? 0)"
-            var item = OpenedFiles.known[key].flatMap { id in historyService.items.first { $0.id == id } }
+            var item = OpenedFiles.known[key].flatMap { known in historyService.items.first { $0.id == known.id && $0.date == known.date } }
             if item == nil {
                 switch await Task.detached(priority: .userInitiated, operation: { Result { try PictureFile.read(file) } }).value {
                 case .success(let image): item = keep(image, title: file.deletingPathExtension().lastPathComponent)
@@ -92,7 +92,7 @@ extension AppState {
                 }
             }
             guard let item else { continue }
-            OpenedFiles.known[key] = item.id
+            OpenedFiles.known[key] = item
             openFromHistory(item)
             // Next to each other, not exactly on top.
             if let window = EditorWindowController.window(documentURL: historyService.documentURL(for: item)) {

@@ -56,6 +56,7 @@ struct StopRecordingIntent: AppIntent {
 
 enum ShortcutProblem: String, Error, CustomLocalizedStringResourceConvertible {
     case canceled = "You canceled the capture, so there is nothing to give back."
+    case other = "You chose something else, so there is nothing to give back."
     case busy = "Captura is busy with another capture. Finish that one and try again."
     case failed = "The capture did not work. Please try again."
     case noPermission = "Captura may not see the screen yet. Allow it in the window of Captura and try again."
@@ -96,12 +97,14 @@ extension AppState {
             case .same: repeatLastCapture()
             }
         }
-        guard case .picture(let item) = answer, let file = historyService.exportURL(for: item) else { throw ShortcutProblem.failed }
+        // The bar also offers the other kinds.
+        guard case .picture(let item) = answer else { throw ShortcutProblem.other }
+        guard let file = historyService.exportURL(for: item) else { throw ShortcutProblem.failed }
         return file
     }
 
     func screenText(to pasteboard: NSPasteboard = .general) async throws -> String {
-        guard case .text(let text) = try await ask({ startOCRCapture(to: pasteboard) }) else { throw ShortcutProblem.failed }
+        guard case .text(let text) = try await ask({ startOCRCapture(to: pasteboard) }) else { throw ShortcutProblem.other }
         return text
     }
 
@@ -119,7 +122,8 @@ extension AppState {
     func beginRecording() async throws {
         guard !RecordingController.isRecording else { throw ShortcutProblem.recording }
         guard RecordingController.active == nil else { throw ShortcutProblem.busy }
-        _ = try await ask({ self.startRecording() }, isBusy: { self.captureUIBusy || RecordingController.active != nil }, isDone: { RecordingController.isRecording })
+        let answer = try await ask({ self.startRecording() }, isBusy: { self.captureUIBusy || RecordingController.active != nil }, isDone: { RecordingController.isRecording })
+        if answer != nil { throw ShortcutProblem.other }
     }
 
     /// Starts a capture and waits until the person is done with it. There are

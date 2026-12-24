@@ -32,6 +32,8 @@ final class CaptureCard {
     static let room: CGFloat = 40
 
     let model: CaptureCardModel
+    /// The picture in Recents.
+    var item: HistoryItem.ID?
     private let actions: Actions
     private let panel: CardPanel
     private var life: Task<Void, Never>?
@@ -47,6 +49,7 @@ final class CaptureCard {
     static var testPointer: NSPoint?
     static var testVoiceOver = false
     var testPanel: NSPanel { panel }
+    func testCopy() { copy() }
     #endif
     private static var pointer: NSPoint {
         #if DEBUG

@@ -483,6 +483,26 @@ enum Gallery {
         check("Edit opens this picture", editors().count == 1 && EditorWindowController.focus(documentURL: history.documentURL(for: item)) && CaptureCard.current == nil)
         editors().forEach { $0.close() }
         await wait(0.3)
+        // Covered from Recents while its card still waits.
+        let board = NSPasteboard.general.changeCount
+        state.handleCapture(Capture(image: SamplePicture.page, source: "Lake"))
+        if let covered = history.items.first {
+            let cover = AnnotationStore.makeDocument(annotations: [BlurAnnotation(bounds: CGRect(x: 0, y: 0, width: 700, height: 440), blurRadius: 24)], background: .none, padding: 0)
+            try? Data("broken".utf8).write(to: history.documentURL(for: covered))
+            CaptureCard.current?.testCopy()
+            check("Copy never takes the picture without its edits", HUD.message == "The picture could not be made ready" && NSPasteboard.general.changeCount == board)
+            try? JSONEncoder().encode(cover).write(to: history.documentURL(for: covered))
+            state.handleCapture(Capture(image: SamplePicture.page, source: "Lake"))
+            state.openFromHistory(covered)
+            check("the card of another picture stays", CaptureCard.current != nil)
+            if let newest = history.items.first { state.openFromHistory(newest) }
+            check("the card leaves when its picture opens", CaptureCard.current == nil)
+            editors().forEach { $0.close() }
+            await wait(0.3)
+            for made in history.items.prefix(2) { history.delete(made) }
+            await RunningWrites.finish()
+            check("their files are gone too", files().count == 1)
+        }
         // The next screenshot of a set: the old card leaves, both are kept.
         state.handleCapture(Capture(image: SamplePicture.page, source: "Lake"))
         let second = history.items.first
@@ -616,6 +636,16 @@ enum Gallery {
         await drag(from: NSPoint(x: pin.frame.width - room - 8, y: pin.frame.height - room - 8), by: CGSize(width: -2_000, height: -2_000))
         check("it never gets too small", min(pin.glass.width, pin.glass.height) == 48 + 16, "\(pin.glass.size)")
 
+        // The corner is for resizing, right up to the cross.
+        await wait(0.3)
+        for step in [8.0, 10, 13, 16, 19] {
+            let point = NSPoint(x: room + step, y: pin.frame.height - room - step)
+            let isFree = pin.contentView?.hitTest(point) is PinHandleView
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { await mouse(pin, type, point) }
+            check("a press in the corner does not close it, \(step)", isFree && PinnedPicture.all.count == 1)
+        }
+        check("and the cross is next to it", !(pin.contentView?.hitTest(NSPoint(x: room + 24, y: pin.frame.height - room - 24)) is PinHandleView))
+
         state.keepOnTop(item)
         check("the same picture only once", PinnedPicture.all.count == 1)
         await wait(0.3)
@@ -643,6 +673,21 @@ enum Gallery {
         state.keepOnTop(small)
         await wait(0.6)
         await picture("pinned-two", around: NSRect(x: screen.frame.maxX - 700, y: screen.frame.minY, width: 700, height: 640))
+        // Pulled larger than it really is, and then edited.
+        if let tiny = history.record(Capture(image: SamplePicture.hills(NSSize(width: 200, height: 100)), source: "Lake")) {
+            state.keepOnTop(tiny)
+            await wait(0.4)
+            if let window = PinnedPicture.all.last {
+                let start = window.glass
+                window.testZoom(2.5)
+                let large = window.glass.size
+                history.updateThumbnail(forCaptureAt: tiny.url, from: SamplePicture.hills(NSSize(width: 200, height: 100)))
+                check("an edit keeps the size the person chose", large.width > start.width * 2 && window.glass.size == large, "\(start.size) \(large) \(window.glass.size)")
+                history.updateThumbnail(forCaptureAt: tiny.url, from: SamplePicture.hills(NSSize(width: 40, height: 40)))
+                check("a small crop is not blown up", window.glass.width < large.width / 2, "\(window.glass.size)")
+            }
+            history.delete(tiny)
+        }
         history.delete(item)
         history.delete(small)
         check("a deleted picture leaves", PinnedPicture.all.isEmpty)
@@ -768,6 +813,14 @@ enum Gallery {
         check("a link", HUD.message == "Link copied" && board.string(forType: .string) == "https://example.com/menu", HUD.message)
         await wait(0.4)
         await picture("text-link", around: bottomStrip(width: 520))
+        // The answer arrives just before the second is over, and the app is busy.
+        reader(slow: 0.95) { [line("Hello")] }
+        let close = Task { await state.copyText(in: image, to: board) }
+        await wait(0.9)
+        Thread.sleep(forTimeInterval: 0.25)
+        _ = await close.value
+        await wait(0.5)
+        check("Reading text never covers the answer", HUD.message == "Copied 5 characters", HUD.message)
         reader(codes: ["WIFI:S:Lake;T:WPA;P:boat;;"]) { [] }
         await state.copyText(in: image, to: board)
         check("another code", HUD.message == "Code copied", HUD.message)
@@ -806,6 +859,8 @@ enum Gallery {
             return
         }
 
+        history.clear()
+        await RunningWrites.finish()
         let lake = file("The lake.jpg", SamplePicture.hills(NSSize(width: 900, height: 600))), before = try? Data(contentsOf: lake)
         await send([lake])
         check("Open With opens the editor", editors().count == 1, "\(editors().count)")
@@ -877,6 +932,8 @@ enum Gallery {
             do { try await work(); return nil } catch { return error as? ShortcutProblem }
         }
 
+        state.historyService.clear()
+        await RunningWrites.finish()
         state.captureService.lastRegion = nil
         check("no earlier area", await problem { _ = try await state.screenshot(of: .same) } == .noArea)
         check("nothing to stop", await problem { _ = try await state.endRecording() } == .notRecording)
@@ -894,6 +951,27 @@ enum Gallery {
         CaptureCard.close()
         let again = try? await state.screenshot(of: .same)
         check("the same area again needs no choice", again != nil && again != file && state.historyService.items.count == 2)
+        CaptureCard.close()
+
+        // The bar offers the other kinds too. As a click there does it, but
+        // with this clipboard.
+        state.ocrService.reader = TextReader(codes: { _ in [] }, fast: nil, accurate: { _ in
+            [RecognizedTextBlock(text: "Hello", bounds: CGRect(x: 0, y: 0, width: 90, height: 30), confidence: 1)]
+        }, prepare: {})
+        let changed = Task { await problem { _ = try await state.screenshot(of: .area) } }
+        for _ in 0..<30 where overlay == nil { await wait(0.1) }
+        state.captureService.dismissSelectionUI()
+        state.startOCRCapture(to: board)
+        await wait(0.3)
+        await drag()
+        check("choosing Text instead is not a failure", await changed.value == .other, String(localized: ShortcutProblem.other.localizedStringResource))
+        let filmed = Task { await problem { try await state.beginRecording() } }
+        for _ in 0..<30 where overlay == nil { await wait(0.1) }
+        state.captureService.dismissSelectionUI()
+        state.startPhoto()
+        await wait(0.3)
+        await drag()
+        check("a photo is not a recording", await filmed.value == .other)
         CaptureCard.close()
 
         let canceled = Task { await problem { _ = try await state.screenshot(of: .window) } }
@@ -933,12 +1011,16 @@ enum Gallery {
         state.openFromHistory(item)
         let editor = NSApp.windows.compactMap { $0.windowController as? EditorWindowController }.first
         editor?.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 0, y: 0, width: 200, height: 100)))
+        // Saved in the editor just before.
+        let file = TestRun.folder.appendingPathComponent("Saved.png")
+        editor?.write(to: file, options: .init(format: .png))
         let large = history.record(Capture(image: SamplePicture.hills(NSSize(width: 1_500, height: 1_000)), source: "Lake"))
         let start = Date()
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
             MainActor.assumeIsolated {
                 func isThere(_ url: URL?) -> Bool { url.map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
                 print("\(isThere(large?.url) ? "PASS" : "FAIL") quit: the last picture is kept")
+                print("\(isThere(file) ? "PASS" : "FAIL") quit: what was saved in the editor is kept")
                 print("\(isThere(history.documentURL(for: item)) ? "PASS" : "FAIL") quit: the marks are kept")
                 let seconds = Date().timeIntervalSince(start)
                 print("\(seconds < (isStuck ? 9 : 4) ? "PASS" : "FAIL") quit: \(isStuck ? "never waits for ever" : "at once when all is written") (\(seconds) s)")

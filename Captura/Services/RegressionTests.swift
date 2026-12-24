@@ -31,6 +31,7 @@ enum RegressionTests {
         keys()
         await isolation(preferences)
         await recents(preferences)
+        await editsWithoutMarks(preferences)
         await lifetime(preferences)
         await recordingsAway()
         await textAndFiles(preferences)
@@ -156,6 +157,100 @@ enum RegressionTests {
         func names(_ url: URL) -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted() }
         /// What is left of a picture, its marks and its shared copy.
         var left: [String] { names(directory).filter { $0 != "Exports" } + names(directory.appendingPathComponent("Exports")) }
+    }
+
+    /// A translation or a removed background is not in the marks, so only a
+    /// ready picture has it.
+    private static func editsWithoutMarks(_ preferences: Preferences) async {
+        let grey = NSImage(cgImage: canvas(400, 200) { $0.setFillColor(CGColor(gray: 0.5, alpha: 1)); $0.fill(CGRect(x: 0, y: 0, width: 400, height: 200)) }, size: NSSize(width: 400, height: 200))
+        let all = CGRect(x: 0, y: 0, width: 400, height: 200)
+        func translate(_ editor: EditorWindowController) {
+            let typography = ParagraphTypography(
+                pointSize: 20, weight: .regular, design: .default, isItalic: false, textColor: .black, alignment: .left, linePitch: 24, firstBaselineY: nil,
+                eraseStrips: [EraseStrip(rect: all, top: .gray, bottom: .gray, patchRect: all, patch: grey.cgImage(forProposedRect: nil, context: nil, hints: nil))]
+            )
+            editor.testCanvas.addAnnotation(TranslationPatchAnnotation(bounds: all, text: "", typography: typography))
+        }
+        func crop(_ editor: EditorWindowController) {
+            editor.testCanvas.mode = .crop
+            editor.testCanvas.setCropSelection(CGRect(x: 40, y: 20, width: 300, height: 160))
+            editor.testCanvas.applyCrop()
+        }
+        let edits: [(String, (EditorWindowController) -> Void)] = [
+            ("a translation", translate),
+            ("a removed background", { $0.testRemoveBackground(grey) }),
+            ("a crop after that", { $0.testRemoveBackground(grey); crop($0) }),
+        ]
+        for (name, edit) in edits {
+            let box = RecentsBox(), history = box.history, item = history.record(Capture(image: RecentsBox.secret, source: "Bank"))!
+            let saved = await box.save(item)
+            func open() -> EditorWindowController {
+                let editor = EditorWindowController(image: RecentsBox.secret, ocrService: OCRService(), preferences: preferences, documentURL: history.documentURL(for: item), copiesOnOpen: false)
+                editor.onExportPreview = { history.updateThumbnail(forCaptureAt: item.url, from: $0) }
+                return editor
+            }
+            func change(_ work: (EditorWindowController) -> Void) async {
+                let editor = open()
+                work(editor)
+                editor.window?.close()
+                await RunningWrites.finish()
+            }
+            func isCovered() -> Bool { RecentsBox.isReadable(history.finished(item)) == false && RecentsBox.isReadable(history.exportURL(for: item)) == false }
+            await change(edit)
+            check("\(name) is in everything that leaves", isCovered() && RecentsBox.isReadable(saved) == false)
+            history.exportOptions.format = history.exportOptions.format == .png ? .jpg : .png
+            check("\(name) stays when the file format changes", isCovered())
+            await history.clean()
+            check("\(name) stays after cleaning up", isCovered())
+            if name == "a translation" {
+                await change { translate($0); $0.testCanvas.performUndo() }
+                check("without it the picture is the first one again", RecentsBox.isReadable(history.finished(item)) == true && box.left.count == 2, "\(box.left)")
+                await change(edit)
+            }
+            // Only the marks are left of it.
+            let whole = item.url.deletingPathExtension().appendingPathExtension("finished"), hidden = box.folder.appendingPathComponent("hidden")
+            try? FileManager.default.removeItem(at: box.directory.appendingPathComponent("Exports"))
+            try? FileManager.default.moveItem(at: whole, to: hidden)
+            check("\(name): when it is lost, nothing leaves", history.finished(item) == nil && history.exportURL(for: item) == nil)
+            try? FileManager.default.moveItem(at: hidden, to: whole)
+            if name == "a translation" { history.delete(item) } else {
+                history.keepsDays = 1
+                history.now = { Date().addingTimeInterval(3 * 86_400) }
+                await history.clean()
+            }
+            await RunningWrites.finish()
+            check("\(name) goes to the Trash as it was seen", !box.trash.isEmpty && box.trash.allSatisfy { RecentsBox.isReadable($0) == false } && box.left.isEmpty, "\(box.trash.count) \(box.left)")
+        }
+
+        // Deleted while it is open, and the same name again.
+        let box = RecentsBox(), history = box.history
+        func lake() -> HistoryItem { history.record(Capture(image: RecentsBox.secret, title: "Lake", isScreenshot: false))! }
+        let first = lake()
+        let editor = EditorWindowController(image: RecentsBox.secret, ocrService: OCRService(), preferences: preferences, documentURL: history.documentURL(for: first), copiesOnOpen: false)
+        editor.onExportPreview = { history.updateThumbnail(forCaptureAt: first.url, from: $0) }
+        editor.showWindow(nil)
+        editor.testCanvas.addAnnotation(BlurAnnotation(bounds: all, blurRadius: 20))
+        history.delete(first)
+        check("deleting closes the editor of the picture", editor.window?.isVisible == false)
+        await RunningWrites.finish()
+        check("with the last change in the Trash", box.trash.count == 1 && RecentsBox.isReadable(box.trash.first) == false && box.left.isEmpty, "\(box.left)")
+        box.cover(first)
+        let second = lake()
+        await RunningWrites.finish()
+        check("a new picture does not get old marks", second.id == first.id && RecentsBox.isReadable(history.finished(second)) == true, "\(first.id) \(second.id) \(box.left)")
+
+        // A large picture that was edited, and Captura starts again.
+        let large = history.record(Capture(image: NSImage(cgImage: interface(5_120, 2_880), size: NSSize(width: 2_560, height: 1_440)), source: "Lake"))!
+        box.cover(large)
+        await RunningWrites.finish()
+        _ = history.exportURL(for: large)
+        let later = HistoryService(folder: box.folder)
+        for _ in 0..<100 where later.items.isEmpty { try? await Task.sleep(for: .milliseconds(20)) }
+        // The work itself, however busy the Mac is.
+        let before = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+        if let item = later.items.first(where: { $0.id == large.id }) { await later.loadThumbnail(of: item) }
+        let work = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - before) / 1_000_000_000
+        check("the menu does not wait for small pictures", later.items.first { $0.id == large.id }?.thumbnail != nil && work < 0.05, "\(work) s")
     }
 
     private static func recents(_ preferences: Preferences) async {

@@ -429,11 +429,7 @@ final class AppState: ObservableObject {
             image, isCopied: isCopied, isSaving: saving != nil, folder: preferences.saveDirectory.lastPathComponent,
             actions: .init(
                 edit: { [weak self] in self?.openFromHistory(item) },
-                copy: { [weak self] in
-                    guard let self else { return }
-                    Clipboard.copy(image, options: preferences.clipboardOptions)
-                    HUD.show(icon: "doc.on.doc.fill", "Picture copied")
-                },
+                copy: { [weak self] in self?.copy(item) },
                 save: { [weak self] in await self?.saveToFolder(item) },
                 prepare: { [weak self] in self?.historyService.prepareExport(item) },
                 file: { [weak self] in self?.historyService.exportURL(for: item) },
@@ -441,6 +437,7 @@ final class AppState: ObservableObject {
                 delete: { [weak self] in self?.historyService.delete(item) }
             )
         )
+        card.item = item.id
         guard let saving else { return }
         Task {
             card.model.saved = await saving.value
@@ -728,6 +725,8 @@ final class AppState: ObservableObject {
             openRecording(item.url)
             return
         }
+        // Its card would go on showing the picture without the new edits.
+        if CaptureCard.current?.item == item.id { CaptureCard.close() }
         let document = historyService.documentURL(for: item)
         // One editor per capture: two would overwrite each other's edits.
         if EditorWindowController.focus(documentURL: document) { return }

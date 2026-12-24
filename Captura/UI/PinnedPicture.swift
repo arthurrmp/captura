@@ -89,10 +89,11 @@ final class PinnedPicture: NSPanel, ShownInPictures {
         }
     }
 
-    /// The frame around a picture whose longer side is at most `longest`.
-    static func size(for picture: CGSize, longest: CGFloat) -> CGSize {
+    /// The frame around a picture whose longer side is at most `longest`, and
+    /// at most `zoom` times its real size.
+    static func size(for picture: CGSize, longest: CGFloat, zoom: CGFloat = 1) -> CGSize {
         let width = max(picture.width, 1), height = max(picture.height, 1)
-        let factor = min(max(1, shortest / min(width, height)), longest / max(width, height))
+        let factor = min(max(zoom, shortest / min(width, height)), longest / max(width, height))
         return CGSize(width: max(width * factor, shortest).rounded() + 2 * rim, height: max(height * factor, shortest).rounded() + 2 * rim)
     }
 
@@ -111,9 +112,18 @@ final class PinnedPicture: NSPanel, ShownInPictures {
         )
     }
 
+    #if DEBUG
+    func testZoom(_ factor: CGFloat) {
+        let size = model.image.size
+        glass.size = CGSize(width: size.width * factor + 2 * Self.rim, height: size.height * factor + 2 * Self.rim)
+    }
+    #endif
+
     private func replace(_ image: NSImage) {
+        // As large as the person made it.
+        let longest = max(glass.width, glass.height) - 2 * Self.rim, zoom = longest / max(model.image.size.width, model.image.size.height, 1)
         model.show(image)
-        let size = Self.size(for: image.size, longest: max(glass.width, glass.height) - 2 * Self.rim)
+        let size = Self.size(for: image.size, longest: longest, zoom: max(zoom, 1))
         glass = NSRect(x: glass.minX, y: glass.maxY - size.height, width: size.width, height: size.height)
     }
 
@@ -171,8 +181,9 @@ private struct PinnedPictureView: View {
             .padding(CaptureCardModel.rim)
             .overlay { PinHandle(menu: menu, open: edit, isHovered: $model.isHovered) }
             .overlay(alignment: .topLeading) {
-                CardButton(icon: "xmark", label: "Close", size: 26, reach: 8, isOnPicture: true, action: close)
-                    .padding(CaptureCardModel.rim)
+                // Next to the corner, which is for resizing.
+                CardButton(icon: "xmark", label: "Close", size: 26, isOnPicture: true, action: close)
+                    .padding(PinHandleView.reach)
                     .opacity(model.isHovered ? 1 : 0)
                     .allowsHitTesting(model.isHovered)
             }
@@ -203,7 +214,7 @@ private struct PinHandle: NSViewRepresentable {
 final class PinHandleView: NSView {
     /// 1 is right or top, -1 is left or bottom.
     typealias Corner = (x: CGFloat, y: CGFloat)
-    private static let reach: CGFloat = 20
+    fileprivate static let reach: CGFloat = 20
 
     fileprivate var items: [(String, () -> Void)] = []
     fileprivate var open: () -> Void = {}

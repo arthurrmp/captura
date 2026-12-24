@@ -19,6 +19,10 @@ final class EditorWindowController: NSWindowController {
     /// gating the Recents thumbnail refresh on close.
     private var didEdit = false
     private let originalSize: CGSize
+    /// Every picture shown so far, and whether it lost its background: a crop
+    /// of such a picture lost it too.
+    private let cutouts = NSMapTable<NSImage, NSNumber>.weakToStrongObjects()
+    private weak var shownImage: NSImage?
 
     /// Receives the edited render (annotations + framing) so the Recents
     /// thumbnail can be refreshed. Set by the opener that owns the history item.
@@ -30,6 +34,10 @@ final class EditorWindowController: NSWindowController {
 
     #if DEBUG
     var testCanvas: EditorCanvasView { canvasView }
+    func testRemoveBackground(_ result: NSImage) {
+        cutouts.setObject(true, forKey: result)
+        canvasView.applyImageTransition(to: result, shiftingAnnotationsBy: .zero)
+    }
     #endif
 
     /// Brings an already open editor for this capture forward.
@@ -130,8 +138,12 @@ final class EditorWindowController: NSWindowController {
             state.canRedo = !canvasView.redoActions.isEmpty
             scheduleDocumentSave()
         }
+        shownImage = canvasView.image
+        cutouts.setObject(false, forKey: canvasView.image)
         canvasView.onImageChanged = { [weak self] image in
             guard let self else { return }
+            if cutouts.object(forKey: image) == nil { cutouts.setObject(shownImage.flatMap(cutouts.object) ?? false, forKey: image) }
+            shownImage = image
             // The blurred backdrop echo looks glitchy when built from a
             // transparent image (after subject lift); keep the last opaque one.
             if !canvasView.imageHasTransparency {
@@ -326,12 +338,13 @@ final class EditorWindowController: NSWindowController {
             moved.move(by: CGSize(width: trim.x, height: trim.y))
             return moved
         }
-        let document = AnnotationStore.makeDocument(
+        var document = AnnotationStore.makeDocument(
             annotations: annotations,
             background: state.background,
             padding: state.backgroundPadding,
             crop: crop == CGRect(origin: .zero, size: originalSize) ? nil : crop
         )
+        if cutouts.object(forKey: canvasView.image) == true || annotations.contains(where: { AnnotationStore.encode($0) == nil }) { document.isIncomplete = true }
         if document.isEmpty {
             try? FileManager.default.removeItem(at: documentURL)
             return
@@ -922,6 +935,7 @@ final class EditorWindowController: NSWindowController {
             liftSession?.lifted = image
             liftSession?.trimOrigin = origin
             liftSession?.chosen = chosen
+            cutouts.setObject(true, forKey: image)
             canvasView.applyImageTransition(to: image, shiftingAnnotationsBy: origin)
             Haptics.tap()
             state.showToast(icon: "person.and.background.dotted", "Background removed. U restores")
@@ -1104,20 +1118,25 @@ final class EditorWindowController: NSWindowController {
         }
     }
 
-    private func write(to url: URL, options: ImageEncoder.Options) {
+    func write(to url: URL, options: ImageEncoder.Options) {
         let image = finalImage()
         guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
         let pointSize = image.size
-        Task { [state, isScreenshot] in
-            let result = await Task.detached(priority: .userInitiated) { () -> Result<Int, Error> in
-                Result {
-                    guard let data = ImageEncoder.data(for: source, pointSize: pointSize, options: options) else {
-                        throw CocoaError(.fileWriteUnknown)
-                    }
-                    try ScreenshotMark.write(data, to: url, isScreenshot: isScreenshot)
-                    return data.count
+        // People save and quit right after. Started here and not in the task
+        // below, which cannot start any more when Captura is quitting.
+        RunningWrites.count += 1
+        let writing = Task.detached(priority: .userInitiated) { [isScreenshot] () -> Result<Int, Error> in
+            Result {
+                guard let data = ImageEncoder.data(for: source, pointSize: pointSize, options: options) else {
+                    throw CocoaError(.fileWriteUnknown)
                 }
-            }.value
+                try ScreenshotMark.write(data, to: url, isScreenshot: isScreenshot)
+                return data.count
+            }
+        }
+        Task { [state] in
+            let result = await writing.value
+            RunningWrites.count -= 1
             switch result {
             case .success(let bytes):
                 let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
