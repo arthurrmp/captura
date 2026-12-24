@@ -360,10 +360,11 @@ private struct ScreenshotsPage: View {
 
 private struct RecordingPage: View {
     @ObservedObject var preferences: Preferences
+    @State private var isAtZoom = false
 
     var body: some View {
         SettingsScroll {
-            RecordingStage(preferences: preferences)
+            RecordingStage(preferences: preferences, showsZoom: isAtZoom)
         } content: {
             SettingsGroup(title: "Video") {
                 SettingsRow(title: "Quality", detail: quality) {
@@ -381,6 +382,14 @@ private struct RecordingPage: View {
                 SwitchRow(title: "Show the pointer", isOn: $preferences.recordCursor)
                 SwitchRow(title: "Highlight clicks", isOn: $preferences.recordClicks)
                     .disabled(!preferences.recordCursor)
+                SwitchRow(
+                    title: "Zoom in on clicks",
+                    detail: "The video moves closer where you click. You can still change it for each video.",
+                    isOn: $preferences.recordZoom
+                )
+                .onHover { isAtZoom = $0 }
+                // From here on the picture shows the switch, not the pointer.
+                .onChange(of: preferences.recordZoom) { isAtZoom = false }
             }
             SettingsGroup(title: "Sound") {
                 SwitchRow(title: "Microphone", detail: "Your voice.", isOn: $preferences.recordMicrophone)

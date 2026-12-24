@@ -16,6 +16,8 @@ struct HistoryItem: Identifiable, Equatable {
     /// Length in seconds; set for screen recordings, nil for captures.
     var duration: TimeInterval?
     var isRecording: Bool { duration != nil }
+    /// What `ZoomStore` knows about a recording.
+    var zoom: String?
     /// False for a picture that was opened from Finder or the clipboard.
     var isScreenshot = true
 
@@ -325,7 +327,7 @@ final class HistoryService: ObservableObject {
 
     // MARK: - Recordings
 
-    private struct SavedRecording: Codable { var path: String; var date: Date; var duration: TimeInterval }
+    private struct SavedRecording: Codable { var path: String; var date: Date; var duration: TimeInterval; var zoom: String? }
 
     /// Recordings that are not listed: their disk is not connected, or nobody
     /// has looked yet.
@@ -335,25 +337,33 @@ final class HistoryService: ObservableObject {
 
     /// Adds a recording. The file belongs to the user and stays where it is:
     /// falling off the end of Recents never deletes a video.
-    func addRecording(_ url: URL) async {
-        guard let item = await Self.recordingItem(url, date: Date()) else { return }
+    func addRecording(_ url: URL, zoom: String? = nil) async {
+        guard let item = await Self.recordingItem(url, date: Date(), zoom: zoom) else { return }
         items.removeAll { $0.url == url }
         items.insert(item, at: 0)
         saveRecordings()
     }
 
-    /// The file at `url` was trimmed, moved or deleted.
-    func refreshRecording(_ url: URL) async {
+    /// The file at `url` was trimmed, moved or deleted. A trimmed one has a
+    /// new `zoom`.
+    func refreshRecording(_ url: URL, zoom: String? = nil, onlyListed: Bool = false) async {
+        func isListed() -> Bool { items.contains { $0.url == url } }
+        guard !onlyListed || isListed() else { return }
         let candidates = [url, url.deletingPathExtension().appendingPathExtension("mp4")]
         let old = items.first { $0.url == url }
-        items.removeAll { $0.url == url }
         if let found = candidates.first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
-            if let item = await Self.recordingItem(found, date: old?.date ?? Date()) {
+            let item = await Self.recordingItem(found, date: old?.date ?? Date(), zoom: zoom ?? old?.zoom)
+            guard !onlyListed || isListed() else { return }
+            items.removeAll { $0.url == url || $0.url == found }
+            if let item {
                 items.append(item)
                 items.sort { $0.date > $1.date }
             }
-        } else if let old, !isConnected(url.path) {
-            away.append(Self.saved(old))
+        } else {
+            items.removeAll { $0.url == url }
+            if let old {
+                if !isConnected(url.path) { away.append(Self.saved(old)) } else if let zoom = old.zoom { ZoomStore.shared.forget(zoom) }
+            }
         }
         saveRecordings()
     }
@@ -372,10 +382,15 @@ final class HistoryService: ObservableObject {
         let checked = Set(list.map(\.path))
         away.removeAll { checked.contains($0.path) }
         away += list.filter { waiting.contains($0.path) }
+        let kept = Set(away.compactMap(\.zoom))
+        for item in items where item.isRecording && checked.contains(item.id) && !there.contains(item.id) {
+            // Deleted in Finder: the film without the zoom goes too.
+            if let zoom = item.zoom, !kept.contains(zoom) { ZoomStore.shared.forget(zoom) }
+        }
         items.removeAll { $0.isRecording && checked.contains($0.id) && !there.contains($0.id) }
         let shown = Set(items.map(\.id))
         items += list.filter { there.contains($0.path) && !shown.contains($0.path) }.map {
-            HistoryItem(id: $0.path, url: URL(fileURLWithPath: $0.path), date: $0.date, duration: $0.duration)
+            HistoryItem(id: $0.path, url: URL(fileURLWithPath: $0.path), date: $0.date, duration: $0.duration, zoom: $0.zoom)
         }
         items.sort { $0.date > $1.date }
         saveRecordings()
@@ -392,7 +407,7 @@ final class HistoryService: ObservableObject {
     }
 
     private static func saved(_ item: HistoryItem) -> SavedRecording {
-        SavedRecording(path: item.url.path, date: item.date, duration: item.duration ?? 0)
+        SavedRecording(path: item.url.path, date: item.date, duration: item.duration ?? 0, zoom: item.zoom)
     }
 
     private func saveRecordings() {
@@ -401,9 +416,9 @@ final class HistoryService: ObservableObject {
         UserDefaults.captura.set(try? JSONEncoder().encode(items.filter(\.isRecording).map(Self.saved) + away), forKey: "recordings")
     }
 
-    nonisolated private static func recordingItem(_ url: URL, date: Date) async -> HistoryItem? {
+    nonisolated private static func recordingItem(_ url: URL, date: Date, zoom: String?) async -> HistoryItem? {
         guard let duration = try? await AVURLAsset(url: url).load(.duration), let frame = await frame(of: url, duration: duration.seconds) else { return nil }
-        return HistoryItem(id: url.path, url: url, date: date, thumbnail: frame, duration: duration.seconds)
+        return HistoryItem(id: url.path, url: url, date: date, thumbnail: frame, duration: duration.seconds, zoom: zoom)
     }
 
     nonisolated private static func frame(of url: URL, duration: TimeInterval) async -> NSImage? {
@@ -574,7 +589,10 @@ final class HistoryService: ObservableObject {
     // MARK: - Deleting
 
     /// Tests have their own.
-    var moveToTrash: (URL) async -> Bool = { url in
+    var moveToTrash: (URL) async -> Bool = { await HistoryService.recycle($0) }
+
+    /// A test run has a Trash of its own.
+    static func recycle(_ url: URL) async -> Bool {
         guard TestRun.isActive else { return (try? await NSWorkspace.shared.recycle([url])) != nil }
         let trash = TestRun.folder.appendingPathComponent("Trash", isDirectory: true)
         try? FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
@@ -589,8 +607,11 @@ final class HistoryService: ObservableObject {
         items.removeAll { $0.id == item.id }
         saveRecordings()
         inOrder(item.id) { [self] in
+            if let zoom = item.zoom { await ZoomStore.shared.cancel(zoom) }
             let isGone = await moveToTrash(item.url)
-            if !isGone, FileManager.default.fileExists(atPath: item.url.path) { bringBack(item) } else { HUD.show(icon: "trash", "Moved to the Trash") }
+            guard isGone || !FileManager.default.fileExists(atPath: item.url.path) else { return bringBack(item) }
+            if let zoom = item.zoom { ZoomStore.shared.forget(zoom) }
+            HUD.show(icon: "trash", "Moved to the Trash")
         }
     }
 
@@ -608,6 +629,7 @@ final class HistoryService: ObservableObject {
     /// videos: they are only forgotten.
     func clear() {
         for item in items where !item.isRecording { throwAway(item, withSavedFiles: false) }
+        (items.compactMap(\.zoom) + away.compactMap(\.zoom)).forEach(ZoomStore.shared.leave)
         items.removeAll()
         away.removeAll()
         saveRecordings()
@@ -675,6 +697,7 @@ final class HistoryService: ObservableObject {
         nextClean = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }
+            await self?.checkRecordings()
             await self?.clean()
         }
     }
@@ -710,9 +733,11 @@ final class HistoryService: ObservableObject {
             }
         }
         if items.contains(where: { $0.isRecording && isOld($0) }) {
+            items.filter { $0.isRecording && isOld($0) }.compactMap(\.zoom).forEach(ZoomStore.shared.leave)
             items.removeAll { $0.isRecording && isOld($0) }
             saveRecordings()
         }
+        ZoomStore.shared.clean(keeping: Set(items.compactMap(\.zoom) + away.compactMap(\.zoom)))
 
         let known = Set((files.keys.filter { $0.lowercased().hasSuffix(".png") } + items.map(\.id)).map { ($0 as NSString).deletingPathExtension })
         func isLeft(_ name: String) -> Bool { !known.contains((name as NSString).deletingPathExtension) }
@@ -728,7 +753,7 @@ final class HistoryService: ObservableObject {
         let directory = directory, exportDirectory = exportDirectory
         return await Task.detached(priority: .utility) {
             Self.sizes(in: directory).values.reduce(0, +) + Self.sizes(in: exportDirectory).values.reduce(0, +)
-        }.value
+        }.value + ZoomStore.shared.usedBytes()
     }
 
     nonisolated private static func sizes(in folder: URL) -> [String: Int] {

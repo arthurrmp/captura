@@ -297,6 +297,10 @@ struct ScreenshotsStage: View {
 /// What the video will show.
 struct RecordingStage: View {
     @ObservedObject var preferences: Preferences
+    /// The row about it is pointed at.
+    var showsZoom = false
+
+    private var isClose: Bool { preferences.recordZoom || showsZoom }
 
     var body: some View {
         SettingsStage(time: .morning) {
@@ -305,7 +309,11 @@ struct RecordingStage: View {
                     SampleWindow(width: 208, shadow: false)
                         .overlay(alignment: .bottomTrailing) { pointer.offset(x: -14, y: -26) }
                         .padding(8)
+                        // The frame is the edge of the video: only what is in it moves.
+                        .scaleEffect(isClose ? 1.6 : 1, anchor: UnitPoint(x: 1, y: 0.8))
+                        .clipShape(RoundedRectangle(cornerRadius: Viewfinder.radius))
                         .overlay { AreaFrame(color: Design.live, hasEdge: false).padding(-3) }
+                        .animation(Design.reducesMotion ? nil : .smooth(duration: 1), value: isClose)
                     HStack(spacing: 7) {
                         chip("Microphone", "mic", preferences.recordMicrophone)
                         chip("Mac sound", "speaker", preferences.recordSystemAudio)

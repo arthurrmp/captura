@@ -79,6 +79,19 @@ Never put squarish corners on a one-row glass bar.
   so Done never moves.
 - **The microphone icon fills with the voice.** No separate meter.
 
+## The zoom on clicks
+
+- **It moves rarely.** Only clicks move it, never the pointer alone. Clicks that fit
+  into one view share it, and it only goes back when the whole picture then has a
+  quiet moment. When unsure, it stays where it is (`ZoomCamera`).
+- **There before the click, softly.** 1.2 seconds in, 1.5 out, 1.6 between two far
+  places, never faster. At most 1.75 times, and never so close that text gets soft.
+- **One switch.** It says Zoom and nothing else; being lit is the answer. No
+  strength, no speed, no timeline.
+- **The player shows the result at once, the file follows.** The line under the name
+  says "Saving 40%", for every kind of work. Copy never waits for the person: it is
+  remembered and done when the file is ready.
+
 ## The editor
 
 - **A drag draws, a click selects.** Only what is selected, and the small handles,
@@ -106,6 +119,12 @@ Never put squarish corners on a one-row glass bar.
   text" when it failed. A message about waiting comes only after a second.
 - **News that somebody may miss** uses `HUD.show(..., untilSeen: true)`, and names a
   cause only when it is certain.
+- **The video in the folder is what the player shows.** The film without the zoom
+  belongs to its entry in Recents and goes with it. Trimming cuts it too, and the
+  Trash takes it away (`ZoomStore`). A file that was deleted or changed by somebody
+  else is never brought back.
+- **Of the keyboard only that somebody types**, never which keys, and only after a
+  click while recording.
 - **Any keys can be a shortcut, and one press starts one thing.** The field takes
   keys of macOS and other apps too (`KeyGrab`). A refusal says why, in the field.
 - **When unsure, keep the line break** in copied text.

@@ -1,5 +1,6 @@
 import AppKit
 import AVKit
+import Combine
 import SwiftUI
 
 /// Plays a finished recording and offers what people do next with it: trim,
@@ -15,11 +16,19 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
     private let model = RecordingWindowModel()
     private var keyMonitor: Any?
     private var gifTask: Task<Void, Never>?
+    /// What `ZoomStore` knows about this recording; nil when it has no clicks
+    /// to offer, as with older ones.
+    private var zoom: String?
+    private var camera = ZoomCamera()
+    /// The recording without the zoom. This is what plays: the zoom is only
+    /// drawn over it, so switching it never interrupts anything.
+    private var film: URL
+    private var jobs: AnyCancellable?
     /// The file moved, changed or went away; keeps Recents in step.
-    var onChange: ((URL) -> Void)?
+    var onChange: ((URL, String?) -> Void)?
 
     /// `takesKeyboard` is off when nobody asked for the window right now.
-    static func show(_ url: URL, takesKeyboard: Bool = true, onChange: @escaping (URL) -> Void) {
+    static func show(_ url: URL, zoom: String? = nil, takesKeyboard: Bool = true, onChange: @escaping (URL, String?) -> Void) {
         if let open = controllers.first(where: { $0.url == url }) {
             open.window?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -32,7 +41,7 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
                let natural = try? await track.load(.naturalSize), natural.width > 0 {
                 size = natural
             }
-            let controller = RecordingWindowController(url: url, videoSize: size)
+            let controller = RecordingWindowController(url: url, zoom: zoom, videoSize: size)
             controller.onChange = onChange
             controllers.append(controller)
             AppPresence.opened(controller, takesKeyboard: takesKeyboard)
@@ -41,13 +50,15 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    private init(url: URL, videoSize: CGSize) {
+    private init(url: URL, zoom: String?, videoSize: CGSize) {
         self.url = url
+        self.zoom = zoom
+        film = url
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
         let factor = min(1, screen.width * 0.7 / videoSize.width, screen.height * 0.7 / videoSize.height)
         self.videoSize = CGSize(width: videoSize.width * factor, height: videoSize.height * factor)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: max(760, videoSize.width * factor), height: max(420, videoSize.height * factor)),
+            contentRect: NSRect(x: 0, y: 0, width: max(RecordingRoot.smallest.width, videoSize.width * factor), height: max(RecordingRoot.smallest.height, videoSize.height * factor)),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false
         )
@@ -67,6 +78,7 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
         let hosting = NSHostingView(rootView: RecordingRoot(
             playerView: playerView,
             model: model,
+            zoom: { [weak self] in self?.setZoom($0) },
             trim: { [weak self] in self?.trim() },
             copy: { [weak self] in self?.copyFile() },
             gif: { [weak self] in self?.makeGIF() },
@@ -79,6 +91,7 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
         hosting.sizingOptions = .minSize
         hosting.frame = window.contentView!.bounds
         window.contentView = hosting
+        jobs = ZoomStore.shared.$jobs.sink { [weak self] jobs in self?.follow(jobs) }
         load()
 
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -102,13 +115,93 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func load() {
-        playerView.player = AVPlayer(url: url)
+        // The window can be closed while a cut is made.
+        guard jobs != nil else { return }
+        let store = ZoomStore.shared
+        let entry = zoom.flatMap { store.look($0, file: url) }
+        if entry == nil, let zoom {
+            store.open.remove(zoom)
+            self.zoom = nil
+        }
+        camera = entry?.camera ?? ZoomCamera()
+        model.hasZoom = entry != nil
+        model.whyNoZoom = !camera.steps.isEmpty ? nil : entry?.isTooSmall == true ? "This video is too small to zoom in" : "Nothing to zoom in on here"
+        model.isZoomed = !camera.steps.isEmpty && zoom.flatMap { store.jobs[$0]?.isOn } ?? entry?.isOn ?? false
+        film = url
+        if let zoom {
+            store.open.insert(zoom)
+            film = store.film(zoom, of: url)
+        }
+        let item = AVPlayerItem(url: film)
+        playerView.player = AVPlayer(playerItem: item)
+        showZoom()
+        describe()
         window?.title = url.deletingPathExtension().lastPathComponent
         window?.representedURL = url
-        let folder = url.deletingLastPathComponent().lastPathComponent
+    }
+
+    /// The line under the name: what the file is, or that it is being made.
+    private func describe() {
+        let url = url
+        if let job = zoom.flatMap({ ZoomStore.shared.jobs[$0] }) {
+            window?.subtitle = job.percent.map { "Saving \($0)%" } ?? "Saving\u{2026}"
+            return
+        }
         Task {
-            window?.subtitle = (await Self.describe(url)) + ", saved in \(folder)"
+            let words = await Self.describe(url) + ", saved in \(url.deletingLastPathComponent().lastPathComponent)"
+            guard self.url == url, zoom.flatMap({ ZoomStore.shared.jobs[$0] }) == nil else { return }
+            window?.subtitle = words
             model.isTooLongForGIF = ((try? await AVURLAsset(url: url).load(.duration))?.seconds ?? 0) > GIFExporter.longestSeconds
+        }
+    }
+
+    // MARK: - Zoom
+
+    /// The published list arrives before it is stored.
+    private func follow(_ jobs: [String: ZoomStore.Job]) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let zoom else { return }
+            let job = ZoomStore.shared.jobs[zoom], isSaving = job != nil
+            if !isSaving, !model.isBusy {
+                // It did not work: show what the file really is.
+                let isOn = ZoomStore.shared.entry(zoom)?.isOn ?? model.isZoomed
+                if isOn != model.isZoomed {
+                    model.isZoomed = isOn
+                    showZoom()
+                }
+            }
+            if model.isSaving != isSaving { model.isSaving = isSaving }
+            if !model.isBusy { describe() }
+        }
+    }
+
+    private func setZoom(_ isOn: Bool) {
+        guard let zoom, isOn != model.isZoomed, !camera.steps.isEmpty, !model.isTrimming, !model.isBusy else { return }
+        let store = ZoomStore.shared
+        guard store.jobs[zoom] != nil || store.entry(zoom)?.file.fits(url) == true else {
+            return HUD.show(icon: "questionmark.folder", "The video was moved or changed", duration: 3)
+        }
+        model.isZoomed = isOn
+        store.set(isOn, zoom, file: url)
+        showZoom()
+        guard isOn, let player = playerView.player, player.rate == 0 else { return }
+        // Nothing would seem to happen on a picture where the zoom is not:
+        // go to the next one. A moment inside a zoom only comes closer.
+        let now = player.currentTime().seconds
+        guard camera.view(at: now) == ZoomCamera.whole,
+              let next = camera.steps.first(where: { $0.time > now && $0.view != ZoomCamera.whole }) ?? camera.steps.first else { return }
+        player.seek(to: CMTime(seconds: max(0, next.time - 1), preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+            Task { @MainActor in player.play() }
+        }
+    }
+
+    private func showZoom() {
+        guard let item = playerView.player?.currentItem else { return }
+        guard model.isZoomed, let zoom, let entry = ZoomStore.shared.entry(zoom) else { return item.videoComposition = nil }
+        let camera = camera
+        Task { [weak self] in
+            let composition = try? await ZoomPreview.composition(for: item.asset, camera: camera, size: entry.size)
+            if self?.model.isZoomed == true { item.videoComposition = composition }
         }
     }
 
@@ -130,7 +223,7 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
 
     private func handleKey(_ event: NSEvent) -> Bool {
         guard !model.isTrimming, model.gifProgress == nil else { return false }
-        switch Self.action(event.modifierFlags, event.charactersIgnoringModifiers, isBusy: model.isBusy) {
+        switch Self.action(event.modifierFlags, event.charactersIgnoringModifiers, isBusy: model.isBusy, isSaving: model.isSaving) {
         case .copy: copyFile()
         case .save: saveAs()
         case .trim: trim()
@@ -145,8 +238,9 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
     enum KeyAction { case copy, save, trim, delete, close, wait }
 
     /// While a cut is being made the file is still the uncut one: sending or
-    /// saving it then would give away what is being cut.
-    static func action(_ modifiers: NSEvent.ModifierFlags, _ key: String?, isBusy: Bool) -> KeyAction? {
+    /// saving it then would give away what is being cut. While the zoom is
+    /// being saved, copying waits by itself (`ZoomStore.copy`).
+    static func action(_ modifiers: NSEvent.ModifierFlags, _ key: String?, isBusy: Bool, isSaving: Bool = false) -> KeyAction? {
         let action: KeyAction? = switch (modifiers.intersection([.command, .option, .control, .shift]), key?.lowercased()) {
         case (.command, "c"): .copy
         case (.command, "s"): .save
@@ -155,15 +249,14 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
         case (.command, "w"), (.command, "q"), ([], "\u{1B}"): .close
         default: nil
         }
+        if isSaving, action == .save { return .wait }
         return isBusy && action != nil && action != .close ? .wait : action
     }
 
     // MARK: - Actions
 
     private func copyFile() {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.writeObjects([url as NSURL])
-        HUD.show(icon: "doc.on.doc.fill", "Video copied, paste it anywhere")
+        ZoomStore.shared.copy(url, zoom)
     }
 
     private func trim() {
@@ -184,28 +277,49 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
     private func applyTrim(_ range: CMTimeRange) {
         guard range.duration.seconds > 0.1 else { return }
         model.isBusy = true
-        let source = url
+        let source = url, zoom = zoom, isZoomed = model.isZoomed, store = ZoomStore.shared
         Task {
             defer { model.isBusy = false; model.trimPercent = 0 }
             let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
+            let waiting = zoom.flatMap { store.holdCopy($0) }
             do {
-                try await VideoTrimmer.trim(AVURLAsset(url: source), to: range, into: temporary) { [weak model] value in
+                if let zoom { await store.cancel(zoom) }
+                // The one without the zoom is cut, and gets the zoom again. Asked
+                // only now: until a moment ago it could still be the file itself.
+                let film = zoom.map { store.film($0, of: source) } ?? source
+                try await VideoTrimmer.trim(AVURLAsset(url: film), to: range, into: temporary) { [weak model] value in
                     let percent = Int(value * 100)
                     Task { @MainActor in if let model, model.isBusy, model.trimPercent != percent { model.trimPercent = percent } }
                 }
                 playerView.player = nil
+                let entry = zoom.flatMap { store.entry($0) }
                 // Trimming replaces the file, but the full version goes to
                 // the Trash: a wrong cut must not cost the recording.
-                try await NSWorkspace.shared.recycle([source])
+                guard await HistoryService.recycle(source) else { throw CocoaError(.fileWriteNoPermission) }
+                // There, and nowhere else.
+                if let zoom { store.forget(zoom); store.open.remove(zoom) }
+                self.zoom = nil
                 let result = source.deletingPathExtension().appendingPathExtension("mp4")
                 try FileManager.default.moveItem(at: temporary, to: result)
                 url = result
-                onChange?(source)
+                if let entry {
+                    let activity = entry.activity.cut(to: range.start.seconds...range.end.seconds)
+                    let id = await store.add(result, activity: activity, size: entry.size, quality: RecordingQuality(rawValue: entry.quality) ?? .balanced)
+                    self.zoom = id
+                    if let id, isZoomed || entry.film != entry.size { store.set(isZoomed, id, file: result) }
+                }
+                store.goOn(waiting, result, self.zoom)
+                onChange?(source, self.zoom)
                 load()
                 HUD.show(icon: "scissors", "Trimmed. The full version is in the Trash")
             } catch {
                 try? FileManager.default.removeItem(at: temporary)
-                if FileManager.default.fileExists(atPath: source.path) { load() } else { onChange?(source) }
+                if FileManager.default.fileExists(atPath: source.path) {
+                    // The work that was stopped for this goes on.
+                    if let zoom, let entry = store.entry(zoom), entry.isOn != isZoomed { store.set(isZoomed, zoom, file: source) }
+                    store.goOn(waiting, source, zoom)
+                    load()
+                } else { onChange?(source, nil) }
                 HUD.show(icon: "exclamationmark.triangle", "Trimming failed: \(error.localizedDescription)", duration: 4)
             }
         }
@@ -280,22 +394,36 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
         playerView.player = nil
         let source = url
         Task {
-            do {
-                try await NSWorkspace.shared.recycle([source])
-                onChange?(source)
-                HUD.show(icon: "trash", "Moved to the Trash")
-                window?.close()
-            } catch {
+            if let zoom { await ZoomStore.shared.cancel(zoom) }
+            guard await HistoryService.recycle(source) else {
                 load()
-                HUD.show(icon: "exclamationmark.triangle", error.localizedDescription, duration: 4)
+                return HUD.show(icon: "exclamationmark.triangle", "The video could not be moved to the Trash", duration: 4)
             }
+            if let zoom { ZoomStore.shared.forget(zoom) }
+            onChange?(source, nil)
+            HUD.show(icon: "trash", "Moved to the Trash")
+            window?.close()
         }
     }
+
+    #if DEBUG
+    private static func test(_ url: URL) -> RecordingWindowController? { controllers.first { $0.url == url } }
+    static func testPlayer(_ url: URL) -> AVPlayer? { test(url)?.playerView.player }
+    static func testZoom(_ url: URL, _ isOn: Bool) { test(url)?.setZoom(isOn) }
+    static func testTrim(_ url: URL, from start: Double, to end: Double) {
+        test(url)?.applyTrim(CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 600), end: CMTime(seconds: end, preferredTimescale: 600)))
+    }
+    #endif
 
     func windowWillClose(_ notification: Notification) {
         gifTask?.cancel()
         playerView.player?.pause()
         playerView.player = nil
+        jobs = nil
+        if let zoom {
+            ZoomStore.shared.open.remove(zoom)
+            ZoomStore.shared.tidy(zoom)
+        }
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
         AppPresence.closed(self)
@@ -308,6 +436,12 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
 private final class RecordingWindowModel: ObservableObject {
     @Published var isTrimming = false
     @Published var isBusy = false
+    @Published var hasZoom = false
+    @Published var isZoomed = false
+    /// In words, when there is nothing to zoom in on.
+    @Published var whyNoZoom: String?
+    /// The file is being made with the zoom, or without it again.
+    @Published var isSaving = false
     /// Stays at 0 when the cut needs no encoding.
     @Published var trimPercent = 0
     @Published var isTooLongForGIF = false
@@ -317,6 +451,7 @@ private final class RecordingWindowModel: ObservableObject {
 private struct RecordingRoot: View {
     let playerView: AVPlayerView
     @ObservedObject var model: RecordingWindowModel
+    let zoom: (Bool) -> Void
     let trim: () -> Void
     let copy: () -> Void
     let gif: () -> Void
@@ -327,13 +462,28 @@ private struct RecordingRoot: View {
 
     @State private var shareAnchor: NSView?
     private var isLocked: Bool { model.isTrimming || model.isBusy }
+    /// Everything in the toolbar has to fit, Copy most of all.
+    static let smallest = CGSize(width: 880, height: 420)
 
     var body: some View {
-        Player(view: playerView).frame(minWidth: 760, minHeight: 420).toolbar { toolbar }
+        Player(view: playerView).frame(minWidth: Self.smallest.width, minHeight: Self.smallest.height).toolbar { toolbar }
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarSpacer(.flexible, placement: .primaryAction)
+        if model.hasZoom {
+            ToolbarItem(placement: .primaryAction) {
+                Toggle(isOn: Binding(get: { model.isZoomed }, set: { zoom($0) })) {
+                    Label("Zoom", systemImage: "cursorarrow.click").labelStyle(.titleAndIcon)
+                        .foregroundStyle(isLocked || model.whyNoZoom != nil ? AnyShapeStyle(.tertiary) : model.isZoomed ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                }
+                // Lit, not filled: the filled one is Copy.
+                .tint(.white.opacity(0.24))
+                .disabled(isLocked || model.whyNoZoom != nil)
+                .hint(model.whyNoZoom ?? "Zoom in on clicks")
+            }
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+        }
         ToolbarItemGroup(placement: .primaryAction) {
             // Words, because nobody expects these two behind an icon.
             Button(action: trim) {
@@ -348,8 +498,8 @@ private struct RecordingRoot: View {
                     .labelStyle(.titleAndIcon)
                     .monospacedDigit()
             }
-            .disabled(isLocked || model.gifProgress != nil || model.isTooLongForGIF)
-            .hint(model.isTooLongForGIF ? "GIFs can be up to 1 minute. Trim first." : "Save a GIF next to the video and copy it")
+            .disabled(isLocked || model.isSaving || model.gifProgress != nil || model.isTooLongForGIF)
+            .hint(model.isSaving ? Self.later : model.isTooLongForGIF ? "GIFs can be up to 1 minute. Trim first." : "Save a GIF next to the video and copy it")
         }
         ToolbarSpacer(.fixed, placement: .primaryAction)
         ToolbarItemGroup(placement: .primaryAction) {
@@ -360,11 +510,11 @@ private struct RecordingRoot: View {
                 .disabled(isLocked)
                 .hint("Show in Finder")
             Button(action: save) { Label("Save a copy\u{2026}", systemImage: "square.and.arrow.down") }
-                .disabled(isLocked)
-                .hint("Save a copy somewhere else", "\u{2318}S")
+                .disabled(isLocked || model.isSaving)
+                .hint(model.isSaving ? Self.later : "Save a copy somewhere else", model.isSaving ? nil : "\u{2318}S")
             Button { share(shareAnchor) } label: { Label("Share", systemImage: "square.and.arrow.up") }
-                .disabled(isLocked)
-                .hint("Share")
+                .disabled(isLocked || model.isSaving)
+                .hint(model.isSaving ? Self.later : "Share")
                 .background(AnchorProvider(view: $shareAnchor))
         }
         ToolbarSpacer(.fixed, placement: .primaryAction)
@@ -372,6 +522,8 @@ private struct RecordingRoot: View {
             CopyButton(hint: "Copy the video file", action: copy).disabled(isLocked)
         }
     }
+
+    private static let later = "Ready when the video is saved"
 
     private struct Player: NSViewRepresentable {
         let view: AVPlayerView

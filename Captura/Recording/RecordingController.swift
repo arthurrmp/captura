@@ -37,6 +37,7 @@ final class RecordingController {
     private var border: NSPanel?
     private var statusItem: NSStatusItem?
     private var recorder: ScreenRecorder?
+    private var clicks: ClickListener?
     private var timer: Timer?
     private var keyMonitor: Any?
     private var activity: NSObjectProtocol?
@@ -51,7 +52,8 @@ final class RecordingController {
 
     /// The finished file, and whether the recording ended by itself: then the
     /// person may be in the middle of something else.
-    typealias Finish = (_ file: URL, _ endedByItself: Bool) async -> Void
+    /// `zoom` is what `ZoomStore` knows about it.
+    typealias Finish = (_ file: URL, _ zoom: String?, _ endedByItself: Bool) async -> Void
 
     private var holdsEscape = false
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -173,7 +175,8 @@ final class RecordingController {
             microphoneID: microphoneID,
             showsCursor: preferences.recordCursor,
             showsClicks: preferences.recordClicks,
-            hidesDesktopFiles: preferences.hidesDesktopFiles
+            hidesDesktopFiles: preferences.hidesDesktopFiles,
+            zooms: preferences.recordZoom
         ))
         recorder.onInterrupted = { [weak self] error in MainActor.assumeIsolated { self?.interrupted(error) } }
         recorder.onLevel = { [weak self] level, soundAt in
@@ -205,6 +208,8 @@ final class RecordingController {
             MainActor.assumeIsolated { self?.noticeWindows() }
         }))
         Haptics.tap()
+        // A test must not hear what the person at this Mac does.
+        if !TestRun.isActive || ClickListener.isForReal { clicks = ClickListener(target, recorder: recorder) }
         model.hasMicrophone = preferences.recordMicrophone
         model.start()
         model.phase = .recording
@@ -286,12 +291,20 @@ final class RecordingController {
         timer?.invalidate()
         hideBorder()
         removeStatusItem()
-        let folder = preferences.saveDirectory
+        let folder = preferences.saveDirectory, zooms = preferences.recordZoom
         Task {
-            var saved: URL?
+            var saved: URL?, zoom: String?
             do {
-                _ = try await recorder.stop()
-                saved = try await RecordingFiles.finish(raw: recorder.rawURL, in: folder, source: source)
+                let filmed = try await recorder.stop()
+                let file = try await RecordingFiles.finish(raw: recorder.rawURL, in: folder, source: source)
+                saved = file
+                // The last click is often the one that ends it, such as closing
+                // the recorded window.
+                let activity = recorder.finishedActivity.cut(to: 0...max(0, filmed - 1.2))
+                zoom = await ZoomStore.shared.add(file, activity: activity, size: recorder.fileSize, quality: recorder.settings.quality)
+                // The video is safe; the zoom comes on top. A film that was made
+                // for it still needs its chosen size when it was switched off.
+                if zooms || recorder.settings.zooms, let zoom { ZoomStore.shared.set(zooms, zoom, file: file) }
             } catch {
                 AppState.debugLog("finishing the recording failed: \(error)")
                 // Whatever reached the disk can still be opened.
@@ -307,7 +320,7 @@ final class RecordingController {
                 let length = (try? await AVURLAsset(url: saved).load(.duration).seconds) ?? model.elapsed
                 let savedFolder = saved.deletingLastPathComponent()
                 let isElsewhere = savedFolder.standardizedFileURL != folder.standardizedFileURL
-                await onFinish(saved, reason.map { $0 != .person } ?? false)
+                await onFinish(saved, zoom, reason.map { $0 != .person } ?? false)
                 if let message = reason?.message(saved: length, elsewhere: isElsewhere ? savedFolder.lastPathComponent : nil) {
                     HUD.show(icon: "stop.circle", message, duration: 6, untilSeen: true)
                 } else if isElsewhere {
@@ -375,6 +388,8 @@ final class RecordingController {
         observers.removeAll()
         timer?.invalidate()
         timer = nil
+        clicks?.stop()
+        clicks = nil
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
         bar?.orderOut(nil)
@@ -658,6 +673,8 @@ final class RecordingController {
     static func testDiscard() { active?.discard() }
     static func testClose() { active?.close() }
     static func testPause() { active?.togglePause() }
+    /// `point` is in points over all displays, from the top left.
+    static func testClick(at point: CGPoint) { active?.recorder?.noteClick(at: point, ago: 0) }
     /// Looks like a running recording without recording, for the gallery.
     static func galleryRunning(line: String? = nil) {
         guard let model = active?.model else { return }
@@ -803,6 +820,7 @@ private struct RecordingBar: View {
             Toggle("Show the pointer", isOn: $preferences.recordCursor)
             Toggle("Highlight clicks", isOn: $preferences.recordClicks)
                 .disabled(!preferences.recordCursor)
+            Toggle("Zoom in on clicks", isOn: $preferences.recordZoom)
         }
         .menuStyle(.borderlessButton)
         .font(.system(size: 12, weight: .medium))

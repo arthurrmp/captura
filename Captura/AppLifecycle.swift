@@ -14,6 +14,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         EditorWindowController.closeAll()
         // The page so far goes to Recents, as with Escape.
         ScrollCaptureController.active?.cancel()
+        // The video is safe without its zoom.
+        if !ZoomStore.shared.jobs.isEmpty {
+            RunningWrites.count += 1
+            Task {
+                await ZoomStore.shared.cancelAll()
+                RunningWrites.count -= 1
+            }
+        }
         guard RecordingController.active != nil || ScrollCaptureController.active != nil || RunningWrites.count > 0 else { return .terminateNow }
         Task { @MainActor in await RecordingController.finishBeforeQuit() }
         var end: Date?

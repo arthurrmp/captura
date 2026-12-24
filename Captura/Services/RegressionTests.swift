@@ -2253,6 +2253,7 @@ enum RegressionTests {
                     check("most of it is there", length > 6, String(format: "%.1f of 13 s", length))
                 }
                 check("cancel deletes the file", !FileManager.default.fileExists(atPath: recorder.rawURL.path))
+            case "zoom": failures += await ZoomTests.run()
             case "look": failures += try await RecordingTests.look(made(folder))
             case "privacy": failures += try await RecordingTests.privacy(made(folder))
             default:
@@ -2292,7 +2293,7 @@ enum RegressionTests {
         func wait(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
 
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        RecordingController.begin(target: .region(region), preferences: state.preferences) { url, _ in saved = url }
+        RecordingController.begin(target: .region(region), preferences: state.preferences) { url, _, _ in saved = url }
         await wait(0.8); await picture("1-bar")
         check("captures wait while the bar is up", RecordingController.isPreparing)
         RecordingController.testRecord()
@@ -2317,7 +2318,7 @@ enum RegressionTests {
         check("deleting moves it to the Trash", !FileManager.default.fileExists(atPath: saved.path))
         state.showPreferences()
         await wait(0.8); await picture("6-settings")
-        RecordingController.begin(target: .screen(screen.displayID), preferences: preferencesWithoutCountdown(state.preferences)) { _, _ in }
+        RecordingController.begin(target: .screen(screen.displayID), preferences: preferencesWithoutCountdown(state.preferences)) { _, _, _ in }
         RecordingController.testRecord()
         await wait(1.5)
         RecordingController.testDiscard()

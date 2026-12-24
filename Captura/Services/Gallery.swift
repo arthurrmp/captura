@@ -28,6 +28,7 @@ enum Gallery {
             only = Set(arguments[index + 1].split(separator: ",").map(String.init))
         }
         if only.contains("real-keys") { return await realKeys(state) }
+        if only.contains("real-clicks") { return await realClicks(state) }
         keepWindowsBehindTheDesktop()
         showBackdrop()
         // The overlay must not bring the real screen into the pictures.
@@ -108,6 +109,7 @@ enum Gallery {
         if only.contains("shortcuts") { await shortcuts(state) }
         if only.contains("quit") || only.contains("quit-stuck") { await quit(state) }
         if wants("record") { await record(state) }
+        if wants("zoom") { await zoom(state) }
         if only.contains("record-use") { await recordingUse(state) }
         if wants("scroll") { await scroll() }
         if wants("player") { await player() }
@@ -233,6 +235,51 @@ enum Gallery {
 
     /// `--only real-keys`: the real thing, with the settings of this Mac. It
     /// takes the front for a moment and presses real keys, so only by name.
+    /// Presses the real mouse button in the window of another app called
+    /// "target" (900 x 620, never in front) while it is recorded. Only by name,
+    /// and not while somebody uses the Mac.
+    private static func realClicks(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") real clicks: \(name) \(detail)") }
+        let anything = CGEventType(rawValue: ~0)!, preferences = state.preferences
+        guard CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anything) >= 5 else { return print("SKIP real clicks: someone is using the Mac") }
+        let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        guard let info = list.first(where: { $0[kCGWindowOwnerName as String] as? String == "target" }), let id = info[kCGWindowNumber as String] as? CGWindowID,
+              let frame = CGRect(dictionaryRepresentation: info[kCGWindowBounds as String] as! CFDictionary), let screen = NSScreen.main else { return check("a window to click", false) }
+        ClickListener.isForReal = true
+        preferences.recordCountdown = false
+        preferences.saveDirectory = TestRun.folder.appendingPathComponent("real-clicks", isDirectory: true)
+        let area = SelectedRegion(localRect: NSRect(x: frame.minX, y: screen.frame.height - frame.maxY, width: frame.width, height: frame.height), on: screen)
+        for (name, target) in [("a window", CaptureTarget.window(id)), ("an area", .region(area))] {
+            var zoom: String?
+            RecordingController.begin(target: target, preferences: preferences) { _, id, _ in zoom = id }
+            RecordingController.testRecord()
+            for _ in 0..<100 where !RecordingController.isRecording { await wait(0.05) }
+            await wait(0.8)
+            let before = CGEvent(source: nil)?.location ?? .zero
+            func press(_ x: Double, _ y: Double, dragTo end: CGPoint? = nil) async {
+                func post(_ type: CGEventType, _ x: Double, _ y: Double) async {
+                    CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: CGPoint(x: frame.minX + frame.width * x, y: frame.minY + frame.height * y), mouseButton: .left)?.post(tap: .cghidEventTap)
+                    await wait(0.08)
+                }
+                await post(.mouseMoved, x, y)
+                await post(.leftMouseDown, x, y)
+                if let end { await post(.leftMouseDragged, end.x, end.y) }
+                await post(.leftMouseUp, end.map { Double($0.x) } ?? x, end.map { Double($0.y) } ?? y)
+            }
+            await press(0.25, 0.3)
+            await wait(0.4)
+            await press(0.5, 0.6, dragTo: CGPoint(x: 0.7, y: 0.7))
+            CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: before, mouseButton: .left)?.post(tap: .cghidEventTap)
+            await wait(1.6)
+            RecordingController.shortcutPressed()
+            for _ in 0..<200 where RecordingController.active != nil { await wait(0.05) }
+            let items = zoom.flatMap(ZoomStore.shared.entry)?.activity.items ?? []
+            func near(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 0.01 }
+            check("\(name) knows a click and a drag", items.count == 2 && near(items[0].box.minX, 0.25) && near(items[0].box.minY, 0.3) && items[0].box.width < 0.01
+                && near(items[1].box.minX, 0.5) && near(items[1].box.maxX, 0.7) && near(items[1].box.maxY, 0.7), items.map { String(format: "%.2f to %.2f s, %.2f %.2f to %.2f %.2f", $0.start, $0.end, $0.box.minX, $0.box.minY, $0.box.maxX, $0.box.maxY) }.joined(separator: "; "))
+        }
+    }
+
     private static func realKeys(_ state: AppState) async {
         func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") real keys: \(name) \(detail)") }
         SystemShortcuts.test = nil
@@ -1718,14 +1765,14 @@ enum Gallery {
         let screen = NSScreen.main!
         let around = NSRect(x: screen.frame.minX + 250, y: screen.frame.minY + 250, width: 860, height: 580)
         // The hardest place to read the bar: over a white page.
-        RecordingController.begin(target: .region(SelectedRegion(localRect: NSRect(x: 330, y: 580, width: 700, height: 200), on: screen)), preferences: state.preferences) { _, _ in }
+        RecordingController.begin(target: .region(SelectedRegion(localRect: NSRect(x: 330, y: 580, width: 700, height: 200), on: screen)), preferences: state.preferences) { _, _, _ in }
         await wait(0.8)
         await picture("record-white", around: around)
         RecordingController.testDiscard()
         await wait(0.5)
         let region = SelectedRegion(localRect: NSRect(x: 330, y: 360, width: 700, height: 420), on: screen)
         state.preferences.recordMicrophone = true
-        RecordingController.begin(target: .region(region), preferences: state.preferences) { _, _ in }
+        RecordingController.begin(target: .region(region), preferences: state.preferences) { _, _, _ in }
         await wait(0.8)
         await picture("record-ready", around: around)
         if let bar = NSApp.windows.first(where: { $0 is KeyableOverlayWindow && $0.isVisible }) { await hints(bar, "record") }
@@ -1764,7 +1811,7 @@ enum Gallery {
         let preferences = state.preferences, folder = TestRun.folder.appendingPathComponent("captura-record-use", isDirectory: true)
         preferences.saveDirectory = folder
         for (name, cancel) in [("Escape", { EscapeKey.pressed() }), ("the shortcut", { RecordingController.shortcutPressed() })] {
-            RecordingController.begin(target: .region(region), preferences: preferences) { _, _ in }
+            RecordingController.begin(target: .region(region), preferences: preferences) { _, _, _ in }
             let before = EscapeKey.isTaken
             RecordingController.testRecord()
             for _ in 0..<100 where !RecordingController.testIsCounting { await wait(0.01) }
@@ -1773,7 +1820,7 @@ enum Gallery {
             check("\(name) cancels the countdown", !before && during && RecordingController.active == nil && !EscapeKey.isTaken)
         }
         preferences.recordCountdown = false
-        RecordingController.begin(target: .window(.max), preferences: preferences) { _, _ in }
+        RecordingController.begin(target: .window(.max), preferences: preferences) { _, _, _ in }
         RecordingController.testRecord()
         for _ in 0..<100 where RecordingController.active != nil { await wait(0.05) }
         check("Escape is given back when it cannot start", RecordingController.active == nil && !EscapeKey.isTaken)
@@ -1781,7 +1828,7 @@ enum Gallery {
         let stage = RecordingTests.stage(NSSize(width: 500, height: 320))
         await wait(0.5)
         var saved: (url: URL, endedByItself: Bool)?
-        RecordingController.begin(target: .window(CGWindowID(stage.window.windowNumber)), preferences: preferences) { saved = ($0, $1) }
+        RecordingController.begin(target: .window(CGWindowID(stage.window.windowNumber)), preferences: preferences) { url, _, byItself in saved = (url, byItself) }
         RecordingController.testRecord()
         for _ in 0..<100 where !RecordingController.isRecording { await wait(0.05) }
         check("Escape is given back when recording begins", RecordingController.isRecording && !EscapeKey.isTaken)
@@ -1804,6 +1851,65 @@ enum Gallery {
         NotificationCenter.default.removeObserver(watch)
         window?.close()
         await wait(0.3)
+        await recordingZoom(state)
+    }
+
+    /// A real recording with the zoom: clicks in a window that moves meanwhile,
+    /// changes its size and has a pause.
+    private static func recordingZoom(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") recording: \(name)\(detail.isEmpty ? "" : " (\(detail))")") }
+        let preferences = state.preferences, stage = RecordingTests.stage(NSSize(width: 1000, height: 640)), window = stage.window
+        preferences.recordZoom = true
+        preferences.recordQuality = .small
+        await wait(0.5)
+        var saved: (url: URL, zoom: String?)?
+        RecordingController.begin(target: .window(CGWindowID(window.windowNumber)), preferences: preferences) { url, zoom, _ in saved = (url, zoom) }
+        RecordingController.testRecord()
+        for _ in 0..<100 where !RecordingController.isRecording { await wait(0.05) }
+        let top = NSScreen.screens[0].frame.maxY
+        func click(_ x: Double, _ y: Double) {
+            RecordingController.testClick(at: CGPoint(x: window.frame.minX + window.frame.width * x, y: top - window.frame.maxY + window.frame.height * y))
+        }
+        await wait(1.5)
+        click(0.25, 0.5)
+        await wait(0.5)
+        window.setFrameOrigin(NSPoint(x: window.frame.minX + 180, y: window.frame.minY + 90))
+        await wait(1.5)
+        click(0.25, 0.5)
+        RecordingController.testPause()
+        await wait(1)
+        click(0.9, 0.9)
+        RecordingController.testPause()
+        window.setFrame(NSRect(origin: window.frame.origin, size: NSSize(width: 800, height: 640)), display: true)
+        await wait(1)
+        click(1, 0.5)
+        await wait(1.5)
+        RecordingController.shortcutPressed()
+        for _ in 0..<200 where RecordingController.active != nil { await wait(0.05) }
+        stage.timer.invalidate()
+        window.close()
+        preferences.recordZoom = false
+        preferences.recordQuality = .balanced
+        // Once as it ends, once when the zoom is saved: it is listed one time.
+        if let saved { await state.historyService.addRecording(saved.url, zoom: saved.zoom) }
+        guard let saved, let id = saved.zoom else { return check("it knows its clicks", false) }
+        await ZoomStore.shared.finish(id)
+        guard let entry = ZoomStore.shared.entry(id) else { return check("it knows its clicks", false) }
+        let places = entry.activity.items.map { String(format: "%.1f s: %.3f %.3f", $0.start, $0.box.midX, $0.box.midY) }.joined(separator: ", ")
+        // 800 wide in a picture that was 1000 wide: the right edge is at 0.8.
+        let wanted = [0.25, 0.25, 0.8]
+        check("clicks stay on their place in a window that moves", entry.activity.items.count == 3 && zip(entry.activity.items, wanted).allSatisfy { abs($0.box.midX - $1) < 0.01 && abs($0.box.midY - 0.5) < 0.01 }, places)
+        let times = entry.activity.items.map(\.start)
+        check("a pause is not counted", times.count == 3 && abs(times[1] - times[0] - 2) < 0.4 && abs(times[2] - times[1] - 1) < 0.5, times.map { String(format: "%.2f", $0) }.joined(separator: ", "))
+        let size = (try? await AVURLAsset(url: saved.url).loadTracks(withMediaType: .video).first?.load(.naturalSize)) ?? .zero
+        check("filmed sharper, saved as chosen", entry.film.width > entry.size.width * 1.5 && size == entry.size && entry.isOn, "\(entry.film) to \(size)")
+        await wait(0.5)
+        check("it is in Recents once", state.historyService.items.filter { $0.url == saved.url }.count == 1)
+        ZoomStore.shared.set(false, id, file: saved.url)
+        state.historyService.clear()
+        await ZoomStore.shared.finish(id)
+        await wait(0.5)
+        check("cleared, it does not come back, and nothing is kept", state.historyService.items.isEmpty && ZoomStore.shared.entry(id) == nil && FileManager.default.fileExists(atPath: saved.url.path))
     }
 
     private static func scroll() async {
@@ -1862,11 +1968,92 @@ enum Gallery {
         for window in NSApp.windows where window !== backdrop { window.orderOut(nil) }
     }
 
+    /// The switch in the player, with a film of somebody at work. The film with
+    /// and without the zoom stays in the folder, to look at.
+    private static func zoom(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") zoom: \(name)\(detail.isEmpty ? "" : " (\(detail))")") }
+        for isClose in [false, true] {
+            let view = NSHostingView(rootView: RecordingStage(preferences: state.preferences, showsZoom: isClose).environment(\.stageBleed, 0).frame(width: 574))
+            let stage = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 574, height: 212), styleMask: .borderless, backing: .buffered, defer: false)
+            stage.contentView = view
+            await self.window("zoom-stage-\(isClose ? "on" : "off")", stage, settle: 1.2)
+        }
+        let file = folder.appendingPathComponent("Notes 2026-12-24 at 10.30.12.mp4"), plain = folder.appendingPathComponent("plain.mp4"), store = ZoomStore.shared
+        for old in [file, plain] { try? FileManager.default.removeItem(at: old) }
+        guard let activity = try? await ZoomTests.demo(file) else { return check("there is a film", false) }
+        try? FileManager.default.copyItem(at: file, to: plain)
+        let size = CGSize(width: 2520, height: 1636)
+        guard let id = await store.add(file, activity: activity, size: size, quality: .balanced) else { return check("its clicks are known", false) }
+        await state.historyService.addRecording(file, zoom: id)
+        state.openRecording(file, zoom: id, takesKeyboard: false)
+        await wait(1.6)
+        guard let window = NSApp.windows.first(where: { $0.representedURL == file }) else { return check("the player opens", false) }
+        func look(_ name: String) async { await picture(name, around: window.frame.insetBy(dx: -40, dy: -40)) }
+        await look("zoom-off")
+        await hints(window, "zoom")
+        let player = RecordingWindowController.testPlayer(file)
+        let began = Date()
+        RecordingWindowController.testZoom(file, true)
+        await wait(0.12)
+        await look("zoom-saving")
+        await store.finish(id)
+        let took = Date().timeIntervalSince(began)
+        await wait(2.2)
+        check("switching it on plays the first zoom", (player?.currentTime().seconds ?? 0) > 2, String(format: "at %.1f s, saved in %.1f s", player?.currentTime().seconds ?? 0, took))
+        player?.pause()
+        await player?.seek(to: CMTime(seconds: 6.5, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        await wait(0.8)
+        await look("zoom-on")
+        window.setContentSize(NSSize(width: 100, height: 100))
+        await wait(0.6)
+        await look("zoom-smallest")
+        RecordingWindowController.testZoom(file, false)
+        await store.finish(id)
+        await wait(0.4)
+        check("switched off, the file is the old one", (try? Data(contentsOf: file)) == (try? Data(contentsOf: plain)))
+        RecordingWindowController.testZoom(file, true)
+        await store.finish(id)
+        check("the film for the eyes is there", store.entry(id)?.isOn == true)
+        try? FileManager.default.copyItem(at: file, to: folder.appendingPathComponent("zoomed.mp4"))
+
+        // Trimmed in the middle of a zoom, through the real player.
+        RecordingWindowController.testTrim(file, from: 4, to: 20)
+        func known() -> String? { state.historyService.items.first { $0.url == file }?.zoom }
+        for _ in 0..<200 where known() == nil || known() == id { await wait(0.05) }
+        let after = known()
+        if let after { await store.finish(after) }
+        await wait(0.6)
+        let entry = after.flatMap(store.entry), length = (try? await AVURLAsset(url: file).load(.duration).seconds) ?? 0
+        check("trimmed, it has the zoom again", after != nil && after != id && entry?.isOn == true && abs(length - 16) < 0.1, String(format: "%.2f s", length))
+        check("and nothing of the uncut one is left", store.entry(id) == nil && store.film(id, of: file) == file)
+        let film = after.map { store.film($0, of: file) }, filmLength = (try? await AVURLAsset(url: film ?? file).load(.duration).seconds) ?? 0
+        check("the film without the zoom is cut too", film != file && abs(filmLength - 16) < 0.1, String(format: "%.2f s", filmLength))
+        // In the middle of a zoom: the kept one must not have it, the file once.
+        let keptIsPlain = (try? await ZoomTests.difference(film ?? file, at: 2.5, plain, at: 6.5)) ?? 255
+        let fileIsZoomed = (try? await ZoomTests.difference(file, at: 2.5, plain, at: 6.5)) ?? 0
+        check("and it has no zoom in it", keptIsPlain < 3 && fileIsZoomed > 10, String(format: "%.1f and %.1f away from the original", keptIsPlain, fileIsZoomed))
+        try? await ZoomTests.same(file, film: film ?? file, entry)
+        await look("zoom-trimmed")
+        window.close()
+        await wait(0.3)
+
+        // A recording in which nobody clicked.
+        try? FileManager.default.removeItem(at: file)
+        try? FileManager.default.copyItem(at: plain, to: file)
+        let none = await store.add(file, activity: RecordingActivity(points: activity.points), size: size, quality: .balanced)
+        state.openRecording(file, zoom: none, takesKeyboard: false)
+        await wait(1.4)
+        if let window = NSApp.windows.first(where: { $0.representedURL == file && $0.isVisible }) {
+            await picture("zoom-none", around: window.frame.insetBy(dx: -40, dy: -40))
+            window.close()
+        }
+    }
+
     private static func player() async {
         let url = folder.appendingPathComponent("Safari 2026-12-24 at 10.30.12.mp4")
         try? FileManager.default.removeItem(at: url)
         guard await GalleryVideo.write(SamplePicture.page, to: url) else { return }
-        RecordingWindowController.show(url) { _ in }
+        RecordingWindowController.show(url) { _, _ in }
         await wait(1.8)
         if let window = NSApp.windows.first(where: { $0.representedURL == url }) {
             await picture("player", around: window.frame.insetBy(dx: -40, dy: -40))

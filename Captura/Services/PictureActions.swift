@@ -9,9 +9,7 @@ extension AppState {
 
     func copy(_ item: HistoryItem, to pasteboard: NSPasteboard = .general) {
         if item.isRecording {
-            pasteboard.clearContents()
-            pasteboard.writeObjects([item.url as NSURL])
-            return HUD.show(icon: "doc.on.doc.fill", "Video copied")
+            return ZoomStore.shared.copy(item.url, item.zoom, to: pasteboard)
         }
         guard let image = finished(item) else { return }
         Clipboard.copy(image, of: historyService.documentURL(for: item), options: preferences.clipboardOptions, to: pasteboard)

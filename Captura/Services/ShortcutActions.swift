@@ -115,6 +115,7 @@ extension AppState {
         while RecordingController.active != nil { try await Task.sleep(for: .milliseconds(100)) }
         // It is in Recents before the recording lets go.
         guard let video = historyService.items.first(where: { $0.isRecording && !before.contains($0.id) }) else { throw ShortcutProblem.failed }
+        if let zoom = video.zoom { await ZoomStore.shared.finish(zoom) }
         return video.url
     }
 

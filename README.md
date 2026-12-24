@@ -40,10 +40,11 @@
 - **Record an area, a window, or a whole screen**: choose Video in the bar, then drag, click a window, or press Whole screen
 - **Microphone and Mac sound**, mixed into one track so every app plays both. The microphone icon moves with your voice, and the bar says so when it hears nothing. Choose the microphone in Options
 - **Private**: notifications never appear in a recording, and trimming really removes what you cut
+- **Zoom in on clicks**: the video moves closer where you click, softly, and stays while you type or click nearby. It is added afterwards, so you can switch it on or off for each video, also later. Switch it on in Settings and new recordings are filmed sharper for it
 - **Pause and resume**, click highlights, optional countdown, 30 or 60 fps
 - **Light files**: three quality levels, H.264 MP4 that plays everywhere
 - **Trim**, **Make GIF**, copy, share or drag out from the player that opens afterwards. The GIF only stores what changed between frames
-- **Hard to lose**: the file is written in pieces, so a recording cut short by a crash is recovered on the next launch, and a full disk stops and saves it. Recordings go to your save folder and are never deleted by Captura
+- **Hard to lose**: the file is written in pieces, so a recording cut short by a crash is recovered on the next launch, and a full disk stops and saves it. Recordings go to your save folder and are never deleted by Captura. A video with the zoom also has its original in Captura, for as long as it is in Recents
 - When a recording ends by itself, Captura says why and how much was saved
 - Screenshots keep working while a recording runs, and Captura's own controls never show in the video
 

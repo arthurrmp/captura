@@ -137,6 +137,10 @@ final class Preferences: ObservableObject {
     @Published var recordClicks: Bool {
         didSet { save() }
     }
+    /// New recordings start with the zoom on clicks.
+    @Published var recordZoom: Bool {
+        didSet { save() }
+    }
     @Published var recordCountdown: Bool {
         didSet { save() }
     }
@@ -274,6 +278,7 @@ final class Preferences: ObservableObject {
         self.recordSystemAudio = defaults.bool(forKey: "recordSystemAudio")
         self.recordCursor = defaults.object(forKey: "recordCursor") as? Bool ?? true
         self.recordClicks = defaults.object(forKey: "recordClicks") as? Bool ?? true
+        self.recordZoom = defaults.bool(forKey: "recordZoom")
         self.recordCountdown = defaults.object(forKey: "recordCountdown") as? Bool ?? true
 
         if let path = defaults.string(forKey: "saveDirectory"),
@@ -346,6 +351,7 @@ final class Preferences: ObservableObject {
         defaults.set(recordSystemAudio, forKey: "recordSystemAudio")
         defaults.set(recordCursor, forKey: "recordCursor")
         defaults.set(recordClicks, forKey: "recordClicks")
+        defaults.set(recordZoom, forKey: "recordZoom")
         defaults.set(recordCountdown, forKey: "recordCountdown")
         defaults.set(true, forKey: "hasCoreHotkeys")
         defaults.set(true, forKey: "hasNewToolHotkeys")

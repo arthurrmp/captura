@@ -183,6 +183,8 @@ enum RecordingTests {
         func action(_ key: String, isBusy: Bool) -> RecordingWindowController.KeyAction? { RecordingWindowController.action(.command, key, isBusy: isBusy) }
         let all = ["c", "s", "t", "\u{7F}"]
         check("the keys of the player", all.map { action($0, isBusy: false) } == [.copy, .save, .trim, .delete] && RecordingWindowController.action([], "\u{1B}", isBusy: false) == .close)
+        check("while the zoom is saved, copying works and saving waits", RecordingWindowController.action(.command, "s", isBusy: false, isSaving: true) == .wait
+            && ["c", "t", "\u{7F}"].map { RecordingWindowController.action(.command, $0, isBusy: false, isSaving: true) } == [.copy, .trim, .delete])
         check("during a cut only closing is left", all.allSatisfy { action($0, isBusy: true) == .wait } && action("w", isBusy: true) == .close
             && RecordingWindowController.action([], "\u{1B}", isBusy: true) == .close && action("h", isBusy: true) == nil)
     }

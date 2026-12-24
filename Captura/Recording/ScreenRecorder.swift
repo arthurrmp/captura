@@ -66,6 +66,9 @@ struct RecordingSettings {
     var showsCursor = true
     var showsClicks = true
     var hidesDesktopFiles = false
+    /// The film is made as sharp as possible, because parts of it will be
+    /// shown larger. `quality` is then for the file that is made from it.
+    var zooms = false
 }
 
 enum RecordingError: LocalizedError {
@@ -87,7 +90,7 @@ enum RecordingError: LocalizedError {
 /// All mutable state lives on `queue`; the capture callbacks arrive there too.
 final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     let rawURL: URL
-    private let settings: RecordingSettings
+    let settings: RecordingSettings
     private let queue = DispatchQueue(label: "dev.arthurmachado.Captura.recorder", qos: .userInitiated)
 
     private var stream: SCStream?
@@ -97,6 +100,9 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
     private var systemAudio: AVAssetWriterInput?
     private var microphone: AVAssetWriterInput?
+
+    /// How large the finished file should be, in pixels. The film can be larger.
+    private(set) var fileSize = CGSize.zero
 
     /// Capture time of the first frame: zero in the file.
     private var origin: CMTime?
@@ -115,6 +121,14 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     private var hearsNothing = false
     private var ended = false
     private var heartbeat: DispatchSourceTimer?
+    /// What the person did, for the zoom.
+    private var activity = RecordingActivity(points: .zero)
+    /// Where the picture is from (points, top left): on its display, and for a
+    /// window over all displays. And the part of the picture it fills: a window
+    /// that gets another shape leaves an edge empty.
+    private var place: (screen: CGRect, picture: CGRect)?
+    private var pointerTimer: DispatchSourceTimer?
+    private var isPressed = false
     /// Sound buffers thrown away, for the tests.
     private(set) var droppedSounds = 0
 
@@ -161,7 +175,13 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             config.sourceRect = region.rect
         }
 
-        let size = settings.quality.pixelSize(points: points, scale: CGFloat(filter.pointPixelScale))
+        fileSize = settings.quality.pixelSize(points: points, scale: CGFloat(filter.pointPixelScale))
+        var size = fileSize, quality = settings.quality
+        if settings.zooms {
+            let best = RecordingQuality.high.pixelSize(points: points, scale: CGFloat(filter.pointPixelScale))
+            // Not for something so small that there is nothing to zoom in on.
+            if ZoomCamera.most(points: points, film: best, file: fileSize) >= ZoomCamera.least { (size, quality) = (best, .high) }
+        }
         config.width = Int(size.width)
         config.height = Int(size.height)
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(settings.fps))
@@ -185,10 +205,13 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         config.captureMicrophone = settings.microphone
         config.microphoneCaptureDeviceID = settings.microphoneID
         self.config = config
-        if case .region(let region) = target { displayID = region.displayID }
-        if case .screen(let id) = target { displayID = id }
+        var area: CGRect?
+        if case .region(let region) = target { displayID = region.displayID; area = region.rect }
+        if case .screen(let id) = target { displayID = id; area = CGRect(origin: .zero, size: points) }
+        place = area.map { ($0, CGRect(x: 0, y: 0, width: 1, height: 1)) }
+        activity.points = points
 
-        try prepareWriter(size: size)
+        try prepareWriter(size: size, quality: quality)
 
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
@@ -196,6 +219,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         if settings.microphone { try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: queue) }
         self.stream = stream
         startHeartbeat()
+        startPointer()
         queue.async { [self] in meter.restart(at: CACurrentMediaTime()) }
         do {
             try await stream.startCapture()
@@ -253,6 +277,66 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         heartbeat = timer
     }
 
+    /// Looks thirty times a second where a pressed pointer goes and whether
+    /// somebody types. That costs next to nothing.
+    private func startPointer() {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: 1.0 / 30, leeway: .milliseconds(4))
+        timer.setEventHandler { [weak self] in self?.lookAtPointer() }
+        timer.resume()
+        pointerTimer = timer
+    }
+
+    private func lookAtPointer() {
+        if isPressed {
+            isPressed = CGEventSource.buttonState(.combinedSessionState, button: .left)
+            if isPressed, let point = CGEvent(source: nil)?.location, let (time, spot) = spot(point, ago: 0) { activity.drag(to: spot, time: time) }
+        }
+        // macOS says when some key was pressed, not which one.
+        let ago = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+        if ago < 0.1, let time = position(ago: ago) { activity.type(time: time) }
+    }
+
+    /// `point` is in points over all displays, from the top left.
+    func noteClick(at point: CGPoint, ago: Double) {
+        queue.async { [self] in
+            guard let (time, spot) = spot(point, ago: ago), CGRect(x: 0, y: 0, width: 1, height: 1).contains(spot) else { return }
+            activity.press(at: spot, time: time)
+            isPressed = true
+        }
+    }
+
+    /// The time in the file; nil before the first picture and in a pause.
+    private func position(ago: Double) -> Double? {
+        guard !ended, pausedAt == nil, let origin else { return nil }
+        let time = now - CMTime(seconds: ago, preferredTimescale: 1_000_000)
+        if let resumedAt, time < resumedAt { return nil }
+        let position = (time - origin - pausedTotal).seconds
+        return position >= 0 ? position : nil
+    }
+
+    private func spot(_ point: CGPoint, ago: Double) -> (Double, CGPoint)? {
+        guard let time = position(ago: ago), let place, place.screen.width > 0, place.screen.height > 0 else { return nil }
+        // Asked each time: another display can be connected meanwhile.
+        let corner = displayID.map { CGDisplayBounds($0).origin } ?? .zero, screen = place.screen.offsetBy(dx: corner.x, dy: corner.y)
+        return (time, CGPoint(
+            x: place.picture.minX + (point.x - screen.minX) / screen.width * place.picture.width,
+            y: place.picture.minY + (point.y - screen.minY) / screen.height * place.picture.height
+        ))
+    }
+
+    /// Windows move and change size while they are recorded.
+    private func follow(_ info: [SCStreamFrameInfo: Any], _ frame: CVPixelBuffer) {
+        func rect(_ key: SCStreamFrameInfo) -> CGRect? { info[key].flatMap { CGRect(dictionaryRepresentation: $0 as! CFDictionary) } }
+        guard displayID == nil, let screen = rect(.screenRect), let content = rect(.contentRect), let factor = info[.scaleFactor] as? Double else { return }
+        // A popover that sticks out makes everything smaller, and macOS does not
+        // say where the window is then. Better no zoom than one in a wrong place.
+        let scale = info[.contentScale] as? Double ?? 1
+        guard abs(content.width - screen.width * scale) < 1.5, abs(content.height - screen.height * scale) < 1.5 else { return place = nil }
+        let width = Double(CVPixelBufferGetWidth(frame)) / factor, height = Double(CVPixelBufferGetHeight(frame)) / factor
+        place = (screen, CGRect(x: content.minX / width, y: content.minY / height, width: content.width / width, height: content.height / height))
+    }
+
     func pause() {
         queue.async { [self] in
             guard pausedAt == nil, !ended else { return }
@@ -274,6 +358,9 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         }
     }
 
+    /// What the person did, once the recording has ended.
+    var finishedActivity: RecordingActivity { queue.sync { activity } }
+
     /// Ends the capture and closes the file. Returns its length in seconds.
     func stop() async throws -> TimeInterval {
         let end = queue.sync { () -> CMTime in pausedAt ?? now }
@@ -281,6 +368,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         let length = try queue.sync { () throws -> CMTime in
             ended = true
             heartbeat?.cancel()
+            pointerTimer?.cancel()
             guard let origin, let writer else { throw RecordingError.noFrames }
             guard writer.status == .writing else { throw RecordingError.writer(writer.error) }
             pausedAt = nil
@@ -301,7 +389,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     }
 
     func cancel() async {
-        queue.sync { ended = true; lastFrame = nil; heartbeat?.cancel() }
+        queue.sync { ended = true; lastFrame = nil; heartbeat?.cancel(); pointerTimer?.cancel() }
         try? await stream?.stopCapture()
         writer?.cancelWriting()
         try? FileManager.default.removeItem(at: rawURL)
@@ -325,7 +413,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         ]
     }
 
-    private func prepareWriter(size: CGSize) throws {
+    private func prepareWriter(size: CGSize, quality: RecordingQuality) throws {
         let writer = try AVAssetWriter(outputURL: rawURL, fileType: .mov)
         writer.movieFragmentInterval = CMTime(seconds: 5, preferredTimescale: 600)
 
@@ -334,7 +422,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             AVVideoWidthKey: Int(size.width),
             AVVideoHeightKey: Int(size.height),
             AVVideoColorPropertiesKey: Self.colors,
-            AVVideoCompressionPropertiesKey: Self.compression(size: size, quality: settings.quality, fps: settings.fps),
+            AVVideoCompressionPropertiesKey: Self.compression(size: size, quality: quality, fps: settings.fps),
         ])
         video.expectsMediaDataInRealTime = true
         writer.add(video)
@@ -369,6 +457,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             guard let info = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
                   let raw = info.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
                   let frame = sample.imageBuffer else { return }
+            follow(info[0], frame)
             receive(frame, at: sample.presentationTimeStamp)
         case .audio:
             append(sample, to: systemAudio)
@@ -428,7 +517,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     #if DEBUG
     /// A recording of made-up pictures and sounds, with nothing of the Mac.
     func testStart(size: CGSize) throws {
-        try prepareWriter(size: size)
+        try prepareWriter(size: size, quality: settings.quality)
         startHeartbeat()
     }
     func testFrame(_ frame: CVPixelBuffer) { queue.sync { receive(frame, at: now) } }

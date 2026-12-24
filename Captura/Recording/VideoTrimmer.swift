@@ -16,8 +16,23 @@ enum VideoTrimmer {
         if start == .zero, try await canCopy(picture, isEndCut: end < length) {
             try await RecordingFiles.export(asset, range: CMTimeRange(start: start, end: end), to: destination)
         } else {
-            try await encode(asset, picture, start: start, end: end, to: destination, progress: progress)
+            try await encode(asset, picture, start: start, end: end, zoom: nil, to: destination, progress: progress)
         }
+    }
+
+    /// The whole recording as `camera` shows it.
+    struct Zoom: Sendable {
+        var camera: ZoomCamera
+        var size: CGSize
+        var bitRate: Int
+        var painter: ZoomPainter
+        /// Asked now and then: returns when the work may go on.
+        var pause: @Sendable () async -> Void = {}
+    }
+
+    static func zoom(_ asset: AVAsset, _ zoom: Zoom, into destination: URL, progress: (@Sendable (Double) -> Void)? = nil) async throws {
+        guard let picture = try await asset.loadTracks(withMediaType: .video).first else { throw RecordingError.noFrames }
+        try await encode(asset, picture, start: .zero, end: try await asset.load(.duration), zoom: zoom, to: destination, progress: progress)
     }
 
     /// With the start kept, a copy is safe when the file hides nothing already
@@ -46,8 +61,8 @@ enum VideoTrimmer {
 
     // MARK: - Encoding
 
-    private static func encode(_ asset: AVAsset, _ picture: AVAssetTrack, start: CMTime, end: CMTime, to destination: URL, progress: (@Sendable (Double) -> Void)?) async throws {
-        let size = try await picture.load(.naturalSize)
+    private static func encode(_ asset: AVAsset, _ picture: AVAssetTrack, start: CMTime, end: CMTime, zoom: Zoom?, to destination: URL, progress: (@Sendable (Double) -> Void)?) async throws {
+        let natural = try await picture.load(.naturalSize), size = zoom?.size ?? natural
         let frameRate = try await picture.load(.nominalFrameRate)
         let writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
         writer.shouldOptimizeForNetworkUse = true
@@ -56,27 +71,34 @@ enum VideoTrimmer {
         let first = max(try await cursor(picture, at: start)?.shownAt ?? .zero, .zero)
         let pictures = try AVAssetReader(asset: asset)
         pictures.timeRange = CMTimeRange(start: min(first, start), end: end)
-        let videoOut = AVAssetReaderTrackOutput(track: picture, outputSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-        ])
+        let videoOut = AVAssetReaderTrackOutput(track: picture, outputSettings: ZoomPainter.attributes)
         videoOut.alwaysCopiesSampleData = false
         pictures.add(videoOut)
+        let bits: Int
+        if let zoom { bits = zoom.bitRate } else { bits = try await bitRate(picture, size: size, start: start, end: end) }
         let videoIn = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: Int(size.width),
             AVVideoHeightKey: Int(size.height),
             AVVideoColorPropertiesKey: ScreenRecorder.colors,
             AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: try await bitRate(picture, size: size, start: start, end: end),
+                AVVideoAverageBitRateKey: bits,
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
                 AVVideoH264EntropyModeKey: AVVideoH264EntropyModeCABAC,
-                AVVideoExpectedSourceFrameRateKey: max(1, Int(frameRate.rounded())),
+                AVVideoExpectedSourceFrameRateKey: zoom == nil ? max(1, Int(frameRate.rounded())) : 60,
                 AVVideoMaxKeyFrameIntervalDurationKey: 4,
                 AVVideoAllowFrameReorderingKey: false,
             ] as [String: Any],
         ])
         videoIn.expectsMediaDataInRealTime = false
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: videoIn, sourcePixelBufferAttributes: nil)
+        // The zoom is drawn into pictures of its own.
+        var drawn: [String: Any]?
+        if zoom != nil {
+            drawn = ZoomPainter.attributes
+            drawn?[kCVPixelBufferWidthKey as String] = Int(size.width)
+            drawn?[kCVPixelBufferHeightKey as String] = Int(size.height)
+        }
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: videoIn, sourcePixelBufferAttributes: drawn)
         writer.add(videoIn)
 
         // Sound can be cut anywhere, so it gets a reader with the exact ends.
@@ -84,7 +106,17 @@ enum VideoTrimmer {
         sounds.timeRange = CMTimeRange(start: start, end: end)
         var pumps: [RecordingFiles.Pump] = []
         for track in try await asset.loadTracks(withMediaType: .audio) {
-            let channels = try await track.load(.formatDescriptions).first?.audioStreamBasicDescription?.mChannelsPerFrame ?? 1
+            let format = try await track.load(.formatDescriptions).first, channels = format?.audioStreamBasicDescription?.mChannelsPerFrame ?? 1
+            if zoom != nil {
+                // Nothing is cut, so the sound stays exactly as it is.
+                let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+                let input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: format)
+                input.expectsMediaDataInRealTime = false
+                sounds.add(output)
+                writer.add(input)
+                pumps.append(.init(output: output, input: input, writer: writer))
+                continue
+            }
             let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
                 AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: channels,
                 AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
@@ -103,10 +135,14 @@ enum VideoTrimmer {
         if !pumps.isEmpty { guard sounds.startReading() else { throw RecordingError.writer(sounds.error) } }
         guard writer.startWriting() else { throw RecordingError.writer(writer.error) }
         writer.startSession(atSourceTime: start)
-        let frames = Frames(output: videoOut, input: videoIn, adaptor: adaptor, writer: writer, start: start, end: end, progress: progress)
+        let frames = Frames(output: videoOut, input: videoIn, adaptor: adaptor, writer: writer, start: start, end: end, zoom: zoom, progress: progress)
         await withTaskGroup(of: Void.self) { group in
             group.addTask { await frames.run() }
             for pump in pumps { group.addTask { await pump.run() } }
+        }
+        if Task.isCancelled {
+            writer.cancelWriting()
+            throw CancellationError()
         }
         if let failed = [pictures, sounds].first(where: { $0.status == .failed }) {
             writer.cancelWriting()
@@ -126,25 +162,50 @@ enum VideoTrimmer {
         let adaptor: AVAssetWriterInputPixelBufferAdaptor
         let writer: AVAssetWriter
         let start: CMTime, end: CMTime
+        let zoom: Zoom?
         let progress: (@Sendable (Double) -> Void)?
 
         func run() async {
-            var waiting: (frame: CVPixelBuffer, time: CMTime)?
-            while writer.status == .writing, let sample = output.copyNextSampleBuffer() {
+            var waiting: (frame: CVPixelBuffer, time: CMTime)?, count = 0, said = 0
+            while writer.status == .writing, !Task.isCancelled, let sample = output.copyNextSampleBuffer() {
                 guard let frame = sample.imageBuffer, sample.presentationTimeStamp < end else { continue }
+                if count % 30 == 0 { await zoom?.pause() }
+                count += 1
                 let time = max(sample.presentationTimeStamp, start)
-                if let ready = waiting, time > ready.time { await append(ready) }
+                if let ready = waiting, time > ready.time { await show(ready, until: time) }
                 waiting = (frame, time)
-                progress?((time - start).seconds / (end - start).seconds)
+                let percent = Int((time - start).seconds / (end - start).seconds * 100)
+                if percent != said { progress?(Double(percent) / 100); said = percent }
             }
-            if let waiting { await append(waiting) }
+            if let waiting { await show(waiting, until: end) }
             if writer.status == .writing { input.markAsFinished() }
+        }
+
+        /// A film has a new picture only when something changes, but the camera
+        /// also moves over a still one: then sixty times a second.
+        private func show(_ item: (frame: CVPixelBuffer, time: CMTime), until next: CMTime) async {
+            guard let camera = zoom?.camera else { return await append(item) }
+            let step = CMTime(value: 1, timescale: 60)
+            // Whole numbers: 4.15 seconds times sixty is a little more than 249.
+            var time = CMTimeConvertScale(item.time, timescale: 60, method: .roundTowardPositiveInfinity)
+            if item.time == start || !camera.isMoving(at: item.time.seconds) {
+                await append(item)
+                if time <= item.time { time = time + step }
+            }
+            while time < next, !Task.isCancelled {
+                if camera.isMoving(at: time.seconds) || camera.isMoving(at: (time - step).seconds) { await append((item.frame, time)) }
+                time = time + step
+            }
         }
 
         private func append(_ item: (frame: CVPixelBuffer, time: CMTime)) async {
             while writer.status == .writing, !input.isReadyForMoreMediaData { try? await Task.sleep(for: .microseconds(500)) }
             guard writer.status == .writing else { return }
-            adaptor.append(item.frame, withPresentationTime: item.time)
+            guard let zoom else { adaptor.append(item.frame, withPresentationTime: item.time); return }
+            var buffer: CVPixelBuffer?
+            if let pool = adaptor.pixelBufferPool { CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) }
+            guard let buffer, zoom.painter.draw(item.frame, view: zoom.camera.view(at: item.time.seconds), into: buffer) else { return writer.cancelWriting() }
+            adaptor.append(buffer, withPresentationTime: item.time)
         }
     }
 

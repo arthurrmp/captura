@@ -94,6 +94,10 @@ final class AppState: ObservableObject {
 
         AppPresence.staysOutOfDock = isPreview
 
+        ZoomStore.shared.onChange = { [weak self] file, zoom in
+            Task { await self?.historyService.refreshRecording(file, zoom: zoom, onlyListed: true) }
+        }
+
         hotkeyService.onAreaCapture = { [weak self] in self?.photoHotkey(\.areaHotkey) }
         hotkeyService.onWindowCapture = { [weak self] in self?.photoHotkey(\.windowHotkey) }
         hotkeyService.onFullscreenCapture = { [weak self] in self?.fullscreenHotkey() }
@@ -656,11 +660,11 @@ final class AppState: ObservableObject {
                 RecordingController.begin(
                     target: target, preferences: preferences,
                     onChangeTarget: { [weak self] in self?.startRecording() }
-                ) { [weak self] url, endedByItself in
+                ) { [weak self] url, zoom, endedByItself in
                     guard let self else { return }
                     // Nor from somebody who is choosing the next picture.
-                    openRecording(url, takesKeyboard: !endedByItself && !captureUIBusy)
-                    await historyService.addRecording(url)
+                    openRecording(url, zoom: zoom, takesKeyboard: !endedByItself && !captureUIBusy)
+                    await historyService.addRecording(url, zoom: zoom)
                 }
             }
             showModePicker(current: .video)
@@ -675,9 +679,9 @@ final class AppState: ObservableObject {
         RecordingController.active == nil ? hotkeyCapture(.video) : RecordingController.shortcutPressed()
     }
 
-    func openRecording(_ url: URL, takesKeyboard: Bool = true) {
-        RecordingWindowController.show(url, takesKeyboard: takesKeyboard) { [weak self] changed in
-            Task { await self?.historyService.refreshRecording(changed) }
+    func openRecording(_ url: URL, zoom: String? = nil, takesKeyboard: Bool = true) {
+        RecordingWindowController.show(url, zoom: zoom, takesKeyboard: takesKeyboard) { [weak self] changed, zoom in
+            Task { await self?.historyService.refreshRecording(changed, zoom: zoom) }
         }
     }
 
@@ -718,7 +722,7 @@ final class AppState: ObservableObject {
                 Task { await historyService.refreshRecording(item.url) }
                 return
             }
-            openRecording(item.url)
+            openRecording(item.url, zoom: item.zoom)
             return
         }
         // Its card would go on showing the picture without the new edits.
