@@ -16,6 +16,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if waitsForVideo(sender) { return .terminateCancel }
         // The page so far goes to Recents, as with Escape.
         ScrollCaptureController.active?.cancel()
+        if let history = AppState.current?.historyService, history.hasUnstored {
+            RunningWrites.count += 1
+            Task {
+                await history.storeHeld()
+                RunningWrites.count -= 1
+            }
+        }
         // The video is safe without its zoom, and Captura goes on with it at the
         // next start.
         if !ZoomStore.shared.jobs.isEmpty {

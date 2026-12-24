@@ -57,6 +57,17 @@ extension RegressionTests {
         await same("two columns", page(760, 220, [(harbour, CGRect(x: 20, y: 16, width: 330, height: 200)), (town, CGRect(x: 400, y: 16, width: 330, height: 200))]), "\(harbour)\n\(town)")
         let long = "The international organization published extraordinary recommendations concerning transportation infrastructure and environmental responsibilities."
         await same("split words", page(260, 260, [(long, CGRect(x: 20, y: 16, width: 170, height: 240))], hyphens: 1), long)
+        func cell(_ text: String, _ column: CGFloat, _ row: CGFloat) -> RecognizedTextBlock { RecognizedTextBlock(text: text, bounds: CGRect(x: column * 340, y: row * 60, width: CGFloat(text.count) * 14, height: 30), confidence: 1) }
+        let bank = [["Rent", "- 1200", "March"], ["Salary", "+ 3400", "March"], ["Food", "- 300", "April"]], towns = [["1. Lisbon", "4.80", "12 March"], ["2. Porto", "4.65", "14 March"], ["3. Braga", "4.40", "19 March"]]
+        for (name, rows) in [("amounts", bank), ("numbered rows", towns)] {
+            let text = OCRService.text(from: rows.enumerated().flatMap { y, row in row.enumerated().map { cell($1, CGFloat($0), CGFloat(y)) } })
+            check("a table with \(name) stays one", text == rows.map { $0.joined(separator: "\t") }.joined(separator: "\n"), text)
+        }
+        let lists = OCRService.text(from: [cell("1. Milk", 0, 0), cell("2. Bread", 0, 1), cell("1. Rope", 1, 0), cell("2. Nails", 1, 1)])
+        check("two lists beside each other do not", !lists.contains("\t"), lists)
+        let columns = (0..<3).flatMap { [cell("The harbour was quiet that", 0, CGFloat($0) * 0.6)] } + (0..<3).flatMap { [cell("By noon the whole town", 1.5, CGFloat($0) * 0.6)] }
+        let translated = EditorWindowController.groupIntoParagraphs(columns, imageSize: CGSize(width: 1000, height: 300), pixelSize: CGSize(width: 1000, height: 300))
+        check("columns are translated one after the other", translated.map(\.lines.count) == [3, 3] && translated[0].text.hasPrefix("The harbour"), "\(translated.map(\.text))")
         let list = "Shopping for the weekend\n\u{2022} Two bottles of milk\n\u{2022} Bread from the corner bakery\n\u{2022} A dozen eggs\n\u{2022} Dark chocolate"
         await same("a list", page(420, 200, [(list, CGRect(x: 20, y: 16, width: 380, height: 180))]), list)
         // About as long as each other, and nothing starts with a capital.
@@ -135,7 +146,11 @@ extension RegressionTests {
             fast: (@Sendable (CGImage) throws -> [RecognizedTextBlock])?, codes: [String] = [], slow: Double = 0, accurate: @escaping @Sendable () throws -> [RecognizedTextBlock]
         ) -> OCRService {
             let service = OCRService()
-            service.reader = TextReader(codes: { _ in codes }, fast: fast, accurate: { _ in try accurate() }, prepare: { try? await Task.sleep(for: .seconds(slow)) })
+            let quick = fast
+            service.reader = TextReader(codes: { _ in codes }, fast: quick.map { fast in { try fast($0.picture) } }, accurate: { _ in
+                try await Task.sleep(for: .seconds(slow))
+                return try accurate()
+            }, isHealthy: { true }, repair: { true })
             return service
         }
         func find(_ service: OCRService) async -> (OCRService.Found?, Double) {
@@ -172,7 +187,7 @@ extension RegressionTests {
     }
 
     private static func codes() async {
-        check("another process can prepare the reader", await TextPreparation.inAnotherProcess(.userInitiated))
+        check("another process can read a page", await TextHelper.isHealthy())
         let picture = code("https://example.com/menu")
         let found = try? await OCRService().find(in: NSImage(cgImage: picture, size: NSSize(width: 190, height: 210)))
         check("a QR code is read", found == .codes(["https://example.com/menu"]), "\(String(describing: found))")

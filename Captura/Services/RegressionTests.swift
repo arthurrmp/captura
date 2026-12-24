@@ -1,4 +1,5 @@
 #if DEBUG
+import Translation
 import AppKit
 import AVFoundation
 import Carbon
@@ -18,6 +19,21 @@ enum RegressionTests {
 
     static func run(preferences: Preferences) async -> Bool {
         failures = 0
+        // Only the part that is being worked on.
+        switch CommandLine.arguments.last {
+        case "hiding":
+            await hidingInSteps(preferences)
+            await privateDetails(preferences)
+            return failures == 0
+        case "ways-out":
+            secondDisplay()
+            await waysOut(preferences)
+            await copyOnClose(preferences)
+            await together(preferences)
+            await editsWithoutMarks(preferences)
+            return failures == 0
+        default: break
+        }
         await textRecognition()
         encoder()
         clipboard()
@@ -26,8 +42,11 @@ enum RegressionTests {
         await covers(preferences)
         await editorEdges(preferences)
         await copyOnClose(preferences)
+        await waysOut(preferences)
+        secondDisplay()
         backgrounds()
         await privateDetails(preferences)
+        await hidingInSteps(preferences)
         await marks(preferences)
         await joining(preferences)
         gifWriter()
@@ -1354,6 +1373,188 @@ enum RegressionTests {
         check("never over another picture", board.changeCount == count)
     }
 
+    /// The same window, app and disk, but something is in the way.
+    private static func waysOut(_ preferences: Preferences) async {
+        let all = CGRect(x: 0, y: 0, width: 400, height: 200)
+        let previous = Clipboard.pasteboard, board = NSPasteboard(name: .init("captura-test-\(UUID().uuidString)"))
+        Clipboard.pasteboard = board
+        defer { Clipboard.pasteboard = previous; board.releaseGlobally() }
+        func open(_ box: RecentsBox, _ item: HistoryItem) -> EditorWindowController {
+            let editor = EditorWindowController(
+                image: RecentsBox.secret, ocrService: OCRService(), preferences: preferences, documentURL: box.history.documentURL(for: item), copiesOnOpen: false
+            )
+            box.history.follow(editor, of: item)
+            return editor
+        }
+        func cover(_ editor: EditorWindowController) { editor.testCanvas.addAnnotation(BlurAnnotation(bounds: all, blurRadius: 20)) }
+        func pasted() -> NSImage? { board.data(forType: .png).flatMap { NSImage(data: $0) } }
+        func lock(_ isLocked: Bool, _ folder: URL) { try? FileManager.default.setAttributes([.posixPermissions: isLocked ? 0o555 : 0o755], ofItemAtPath: folder.path) }
+
+        // Covered, and then straight to a chat to paste, with the editor still open.
+        var box = RecentsBox(), item = box.history.record(Capture(image: RecentsBox.secret, source: "Bank"))!
+        var saved = await box.save(item)
+        Clipboard.copy(RecentsBox.secret, of: box.history.documentURL(for: item), options: .init())
+        var editor = open(box, item)
+        cover(editor)
+        check("before that the old picture is there", RecentsBox.isReadable(pasted()) == true)
+        editor.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
+        check("going to another app takes the cover along", RecentsBox.isReadable(pasted()) == false)
+        await RunningWrites.finish()
+        check("also into the saved file", RecentsBox.isReadable(saved) == false)
+        let count = board.changeCount
+        editor.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
+        check("only once", board.changeCount == count)
+
+        // Saved by hand over the file that Captura made.
+        let own = RecentsBox(), kept = own.history.record(Capture(image: RecentsBox.secret, source: "Bank"))!
+        let file = await own.save(kept)!, elsewhere = own.folder.appendingPathComponent("copy.png")
+        let writer = open(own, kept)
+        writer.write(to: file, options: .init())
+        writer.write(to: elsewhere, options: .init())
+        await RunningWrites.finish()
+        try? await Task.sleep(for: .seconds(0.2))
+        cover(writer)
+        writer.window?.close()
+        await RunningWrites.finish()
+        check("a file saved over the first one still gets the cover", RecentsBox.isReadable(file) == false)
+        check("a copy somewhere else is left alone", RecentsBox.isReadable(elsewhere) == true)
+
+        // The date of the Mac was wrong for a moment.
+        let clock = RecentsBox(), old = clock.history.record(Capture(image: RecentsBox.secret, source: "Bank"))!
+        await RunningWrites.finish()
+        clock.history.testLooks = [Date()]
+        clock.history.now = { Date().addingTimeInterval(365 * 86_400) }
+        await clock.history.clean()
+        check("a wrong date does not empty Recents", clock.history.items.map(\.id) == [old.id])
+        clock.history.now = { Date().addingTimeInterval(365 * 86_400 + 90) }
+        await clock.history.clean()
+        check("nor a minute later", clock.history.items.map(\.id) == [old.id])
+        clock.history.now = { Date().addingTimeInterval(366 * 86_400) }
+        await clock.history.clean()
+        check("a year and a day later it does", clock.history.items.isEmpty)
+        var looks = [Date()], sure = 0
+        for week in 1...10 {
+            let next = HistoryService.trust(Date().addingTimeInterval(Double(week) * 7 * 86_400), after: looks)
+            looks = next.looks
+            sure += next.isSure ? 1 : 0
+        }
+        check("once a week is often enough", sure >= 4, "\(sure) of 10")
+
+        // News behind the lock screen.
+        let isAway = HUD.isAway
+        var isLocked = true
+        HUD.isAway = { isLocked }
+        HUD.show(icon: "stop.circle", "Recording stopped", duration: 0.2, untilSeen: true)
+        try? await Task.sleep(for: .seconds(0.8))
+        func isShown() -> Bool { NSApp.windows.contains { $0.contentView is NSHostingView<HUDView> && $0.isVisible } }
+        check("a message waits behind the lock screen", isShown())
+        isLocked = false
+        DistributedNotificationCenter.default().postNotificationName(HUD.unlocked, object: nil, deliverImmediately: true)
+        try? await Task.sleep(for: .seconds(0.3))
+        check("and is there after it", isShown())
+        HUD.isAway = isAway
+        HUD.show(icon: "checkmark", "Done", duration: 0.1)
+
+        // A crop box that nobody confirmed.
+        func frame(_ editor: EditorWindowController) { editor.testCanvas.mode = .crop; editor.testCanvas.setCropSelection(CGRect(x: 0, y: 0, width: 120, height: 80)) }
+        frame(editor)
+        editor.copyToClipboard()
+        check("Copy takes the open crop", pasted()?.size == NSSize(width: 120, height: 80), "\(pasted()?.size ?? .zero)")
+        await RunningWrites.finish()
+        check("and so does Recents", box.history.finished(item)?.size == NSSize(width: 120, height: 80))
+
+        // The disk does not take the picture at all.
+        box = RecentsBox()
+        lock(true, box.directory)
+        item = box.history.record(Capture(image: RecentsBox.secret, source: "Bank"))!
+        await RunningWrites.finish()
+        check("a picture that could not be kept can still be copied and saved", box.history.items.isEmpty && box.history.finished(item) != nil)
+        saved = await box.save(item)
+        check("on another disk", RecentsBox.isReadable(saved) == true)
+        let next = box.history.record(Capture(image: RecentsBox.secret, source: "Lake"))!
+        await RunningWrites.finish()
+        check("until the next one", box.history.finished(item) == nil && box.history.finished(next) != nil)
+
+        // It does not take the covers. Later there is room.
+        box = RecentsBox()
+        item = box.history.record(Capture(image: RecentsBox.secret, source: "Bank"))!
+        saved = await box.save(item)
+        lock(true, box.directory); lock(true, box.saves)
+        editor = open(box, item)
+        cover(editor)
+        editor.window?.close()
+        await RunningWrites.finish()
+        let again = await box.save(item)
+        check("the old file is not called saved", again == nil && RecentsBox.isReadable(saved) == true)
+        await box.history.storeHeld()
+        check("it waits as long as the disk is full", box.history.hasUnstored)
+        lock(false, box.directory); lock(false, box.saves)
+        await box.history.storeHeld()
+        await RunningWrites.finish()
+        check("then the cover is stored", !box.history.hasUnstored && RecentsBox.isReadable(box.history.finished(item)) == false && RecentsBox.isReadable(saved) == false)
+        let later = HistoryService(folder: box.folder)
+        for _ in 0..<100 where later.items.isEmpty { try? await Task.sleep(for: .milliseconds(20)) }
+        check("and still there after a restart", later.items.count == 1 && later.items.first.map { RecentsBox.isReadable(later.finished($0)) } == false)
+
+        // The marks fit, the finished picture does not.
+        box = RecentsBox()
+        item = box.history.record(Capture(image: RecentsBox.secret, source: "Bank"))!
+        await RunningWrites.finish()
+        let whole = item.url.deletingPathExtension().appendingPathExtension("finished"), exports = box.directory.appendingPathComponent("Exports")
+        try? FileManager.default.createDirectory(at: whole.appendingPathComponent("full"), withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: exports, withIntermediateDirectories: true)
+        lock(true, exports)
+        editor = open(box, item)
+        let grey = canvas(400, 200) { $0.setFillColor(CGColor(gray: 0.5, alpha: 1)); $0.fill(all) }
+        let stripes = canvas(400, 200) { context in
+            for x in stride(from: 0, to: 400, by: 40) {
+                context.setFillColor(CGColor(gray: x % 80 == 0 ? 0 : 1, alpha: 1))
+                context.fill(CGRect(x: x, y: 0, width: 40, height: 200))
+            }
+        }
+        editor.testRemoveBackground(NSImage(cgImage: stripes, size: all.size))
+        editor.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
+        await RunningWrites.finish()
+        check("a finished picture that did not fit is not lost", box.history.hasUnstored && RecentsBox.isReadable(box.history.finished(item)) == true && HUD.message.contains("could not be kept"), HUD.message)
+        // The editor is still open, and now something in it gets a cover.
+        cover(editor)
+        editor.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
+        check("a cover after that is in Recents at once", RecentsBox.isReadable(box.history.finished(item)) == false)
+        await RunningWrites.finish()
+        check("and stays there", box.history.hasUnstored && RecentsBox.isReadable(box.history.finished(item)) == false)
+        lock(false, exports)
+        editor.window?.close()
+        await RunningWrites.finish()
+        check("with room again it is stored", !box.history.hasUnstored && RecentsBox.isReadable(box.history.finished(item)) == false)
+
+        // The Trash takes the picture but not the file in the folder.
+        box = RecentsBox()
+        item = box.history.record(Capture(image: RecentsBox.secret, source: "Bank"))!
+        saved = await box.save(item)
+        let real = box.history.moveToTrash, folder = box.saves.path
+        box.history.moveToTrash = { $0.path.hasPrefix(folder) ? false : await real($0) }
+        box.history.delete(item)
+        await RunningWrites.finish()
+        check("a saved file that stays is said", HUD.message == "The file in Desktop could not be moved to the Trash", HUD.message)
+
+        // Why a translation did not work.
+        let english = ["Please bring the blue folder to the meeting on Tuesday"], target = Locale.Language(identifier: "en")
+        func why(_ error: Error, _ to: Locale.Language) -> String { EditorWindowController.whyNotTranslated(error, english, to: to) }
+        check("a translation says why not", why(TranslationError.unsupportedLanguagePairing, target) == "This text is already in English"
+            && why(TranslationError.unsupportedLanguagePairing, Locale.Language(identifier: "de")).hasPrefix("This Mac cannot")
+            && why(TranslationError.notInstalled, target) == "These languages are not on this Mac yet" && why(CocoaError(.fileNoSuchFile), target).hasPrefix("Could not translate"))
+    }
+
+    /// A display to the right of the first one and a little higher.
+    private final class SecondScreen: NSScreen {
+        override var frame: NSRect { NSRect(x: 1728, y: 100, width: 1920, height: 1080) }
+    }
+
+    @MainActor private static func secondDisplay() {
+        let screen = SecondScreen(), window = SelectionOverlayWindow.makeWindow(screen)
+        check("the selection is exactly on the second display", window.frame == screen.frame, "\(window.frame)")
+    }
+
     // MARK: - Backgrounds
 
     private static func backgrounds() {
@@ -1436,6 +1637,12 @@ enum RegressionTests {
             "Token: 123456789:AAHk3-dF_x9Lp2QwErTyUiOpAsDf-GhJkLz": "123456789:AAHk3-dF_x9Lp2QwErTyUiOpAsDf-GhJkLz",
             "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": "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",
             "https://example.com/open?token=9f86d081884c7d659a2feaa0c55ad015": "9f86d081884c7d659a2feaa0c55ad015",
+            "https://example.com/u/login?email=maria%40example.com&lang=en": "maria%40example.com", "/invite/joao.silva%40exemplo.com.br/open": "joao.silva%40exemplo.com.br",
+            "From o'hara@example.com": "o'hara@example.com", "maria.san...@exa...": "maria.san...@exa...", "very.long.name.of.a.person@subdomain.e\u{2026}": "very.long.name.of.a.person@subdomain.e\u{2026}",
+            "write to christopher.montgomery@": "christopher.montgomery@", "ES91 2100 0418 4502 0005 1332 BIC CAIXESBB": "ES91 2100 0418 4502 0005 1332", "PL61 1090 1014 0000 0712 1981 2874 PLN": "PL61 1090 1014 0000 0712 1981 2874",
+            "Room 12, 478 1234": "478 1234", "0 800 123 456": "0 800 123 456",
+            "IBAN DE89 3704 0044 0532 0130 00": "DE89 3704 0044 0532 0130 00", "GB82WEST12345698765432": "GB82WEST12345698765432", "FR14 2004 1010 0505 0001 3M02 606": "FR14 2004 1010 0505 0001 3M02 606",
+            "Mobile 021884 6024": "021884 6024", "Phone 555 0199": "555 0199",
         ]
         for (line, part) in hidden.sorted(by: { $0.key < $1.key }) where found(line) != [part] { check("finds \(part)", false, "\(found(line))") }
         check("finds emails, phones, cards and keys", hidden.allSatisfy { found($0.key) == [$0.value] })
@@ -1459,10 +1666,49 @@ enum RegressionTests {
             "https://example.com/some-long-page-name-2026", "internationalization2026", "twitter @captura", "100% of 1500000",
             "2023 2024 2025", "2024-2025-2026", "2026-12-24 1015", "24 12 2026 10 15", "04 12 2026 10 15", "01 20261224", "1200 1500 1800", "1024 2048 4096", "250 300 450 500",
             "10 20 30 40 50", "1024 768 1280", "640 1280", "10.20.30.40", "250 300 450", "12000 15000", "Revenue (2024) 1200 1500", "Room 300 2026",
+            "10.0.0.12  GET /index.html 200 1534", "0 10 20 30 40", "Error 404 2217", "PID 512 4431", "npm i @types/node@22.1.0 react@18.3.1", "maria@macbook ~ % ls", "@MainActor", "4 apples @ 3 dollars",
+            "npm i react@latest", "uses: actions/checkout@v4", "npx create-next-app@latest", "ssh deploy@server", "0 25 50 75 100", "0 20 40 60 80 100",
             "SSH key /Users/arthur/.ssh/id_ed25519", "Key: production-server-2026", "Token expires 2026-12-24T10:15:30Z", "getUserById2FromDatabase", "node_modules/python3.11/site-packages",
         ]
         for line in stays where !found(line).isEmpty { check("leaves \(line)", false, "\(found(line))") }
         check("leaves dates, prices and versions", stays.allSatisfy { found($0).isEmpty })
+        // Over two lines.
+        func parts(_ lines: String...) -> [String] { zip(lines, PrivateDetails.ranges(in: lines)).flatMap { line, ranges in ranges.map { String(line[$0]) } } }
+        for (lines, wanted) in [
+            (["write to christopher.montgomery@", "example.com today"], ["christopher.montgomery@", "example.com"]), (["christopher.montgomery@exam", "ple.com is"], ["christopher.montgomery@exam", "ple.com"]),
+            (["ana@example.", "co.nz"], ["ana@example.", "co.nz"]), (["ghp_16C7e42F292c6912E7710", "c838347Ae178B4a end"], ["ghp_16C7e42F292c6912E7710", "c838347Ae178B4a"]),
+            (["ana@example.com", "today at ten"], ["ana@example.com"]), (["npm i react@latest", "then start"], []),
+        ] {
+            let got = parts(lines[0], lines[1])
+            check("over two lines: \(lines[0])", got == wanted, "\(got)")
+        }
+
+        // Large screens and long pages: the quick reading, which is always there.
+        for (name, width, height, scale, columns) in [("a 5K screen", 5_120, 2_880, 2, 3), ("a long page", 1_600, 16_000, 2, 1), ("a normal display", 1_600, 1_000, 1, 2)] {
+            var emails = 0
+            let picture = canvas(width, height) { context in
+                context.setFillColor(CGColor(gray: 1, alpha: 1))
+                context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+                context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+                for column in 0..<columns {
+                    for y in stride(from: 30, to: height / scale - 30, by: 52) {
+                        ("Please write to maria.santos\(emails)@example.com today" as NSString).draw(
+                            at: NSPoint(x: 30 + column * (width / scale / columns), y: y), withAttributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.black]
+                        )
+                        emails += 1
+                    }
+                }
+            }
+            let start = Date(), page = TextPage(picture, isSmall: scale == 1), found = try? PrivateDetails.text(in: page, level: .fast), took = Date().timeIntervalSince(start)
+            check("emails on \(name)", (found?.areas.count ?? 0) >= emails * 9 / 10 && found!.areas.count <= emails, "\(found?.areas.count ?? -1) of \(emails), \(took) s")
+            let lines = (try? OCRService.recognize(page, level: .fast)) ?? []
+            check("text on \(name)", lines.filter { $0.text.contains("lease") }.count >= emails * 9 / 10 && lines.count <= emails * 11 / 10, "\(lines.count) of \(emails)")
+        }
+        // Columns stay columns, also over the edge of a band.
+        func line(_ text: String, _ x: CGFloat, _ y: CGFloat) -> RecognizedTextBlock { RecognizedTextBlock(text: text, bounds: CGRect(x: x, y: y, width: 300, height: 20), confidence: 1) }
+        let columns = OCRService.joined([[line("a1", 0, 0), line("a2", 0, 30), line("b1", 400, 0), line("b2", 400, 30)], [line("a2", 0, 31), line("a3", 0, 60), line("b3", 400, 60), line("c", 0, 900)]])
+        check("columns stay together over two bands", columns.map(\.text) == ["a1", "a2", "a3", "b1", "b2", "b3", "c"], "\(columns.map(\.text))")
 
         // The whole way, on a picture.
         let picture = page([
@@ -1472,7 +1718,7 @@ enum RegressionTests {
         let editor = EditorWindowController(image: picture, ocrService: OCRService(), preferences: preferences, copiesOnOpen: false)
         let canvas = editor.testCanvas
         editor.hideDetails()
-        await wait(60) { !canvas.annotations.isEmpty }
+        await wait(100) { editor.testState.toast?.message.hasPrefix("Looking") != true }
         let covers = canvas.annotations.compactMap { $0 as? BlurAnnotation }
         check("private details are covered, solid", covers.count == 4 && covers.allSatisfy(\.isSolid), "\(covers.count)")
         check("and it says so", editor.testState.toast?.message == "4 covered. Please check the rest.", editor.testState.toast?.message ?? "")
@@ -1484,9 +1730,200 @@ enum RegressionTests {
 
         let plain = EditorWindowController(image: page([("Three nights in March", 200, 24)]), ocrService: OCRService(), preferences: preferences, copiesOnOpen: false)
         plain.hideDetails()
-        await wait(60) { plain.testState.toast?.message.hasPrefix("Nothing") == true }
+        await wait(100) { plain.testState.toast?.message.hasPrefix("Looking") != true }
         check("nothing found asks to look", plain.testState.toast?.message == "Nothing found. Please check yourself.")
         plain.window?.close()
+    }
+
+    /// The careful reading comes late or fails, as on a nearly full disk.
+    private static func hidingInSteps(_ preferences: Preferences) async {
+        struct Broken: Error {}
+        let one = CGRect(x: 0.1, y: 0.8, width: 0.3, height: 0.05), wider = CGRect(x: 0.1, y: 0.79, width: 0.4, height: 0.06), two = CGRect(x: 0.1, y: 0.2, width: 0.3, height: 0.05)
+        let picture = page([("Three nights in March", 200, 24)])
+        func editor(
+            quick: @escaping @Sendable () throws -> [CGRect] = { [] }, slow: Double = 0, careful: @escaping @Sendable () throws -> [CGRect],
+            faces: @escaping @Sendable () throws -> [CGRect] = { [] }
+        ) -> EditorWindowController {
+            let service = OCRService()
+            service.reader.quickDetails = { _ in .init(areas: try quick()) }
+            service.reader.details = { _ in
+                try await Task.sleep(for: .seconds(slow))
+                return .init(areas: try careful())
+            }
+            service.reader.faces = { _ in try faces() }
+            service.reader.isHealthy = { true }
+            service.reader.repair = { true }
+            let editor = EditorWindowController(image: picture, ocrService: service, preferences: preferences, copiesOnOpen: false)
+            editor.hideDetails()
+            return editor
+        }
+        func message(_ editor: EditorWindowController) -> String { editor.testState.toast?.message ?? "" }
+        func isDone(_ editor: EditorWindowController) async { await wait { !message(editor).hasPrefix("Looking") } }
+
+        var target = editor(quick: { [one] }) { throw Broken() }
+        await isDone(target)
+        check("a careful reading that fails takes nothing away", target.testCanvas.annotations.count == 1)
+        check("and is not called complete", message(target) == "1 covered, but not everything could be read. Please check.", message(target))
+        target.window?.close()
+
+        target = editor { throw Broken() }
+        await isDone(target)
+        check("a failure is not nothing found", message(target) == "Could not read everything. Please check yourself.", message(target))
+        target.window?.close()
+
+        target = editor(careful: { [] }, faces: { throw Broken() })
+        await isDone(target)
+        check("also when only the faces fail", message(target) == "Could not read everything. Please check yourself.", message(target))
+        target.window?.close()
+
+        // A broken reader leaves out lines and says nothing.
+        let seen = (0..<10).map { CGRect(x: 0.1, y: 0.05 + Double($0) * 0.09, width: 0.5, height: 0.05) }, repairs = Counter()
+        for isHealthy in [false, true] {
+            let service = OCRService()
+            service.reader.quickDetails = { _ in .init(areas: [one], lines: seen) }
+            service.reader.details = { _ in repairs.value == 0 ? .init(areas: [], lines: Array(seen.prefix(3))) : .init(areas: [two], lines: seen) }
+            service.reader.faces = { _ in [] }
+            service.reader.isHealthy = { isHealthy }
+            service.reader.repair = { repairs.next() > 0 }
+            repairs.reset()
+            let editor = EditorWindowController(image: picture, ocrService: service, preferences: preferences, copiesOnOpen: false)
+            editor.hideDetails()
+            await isDone(editor)
+            check(isHealthy ? "a reader that is fine is not built again" : "missing lines are noticed, and it reads again",
+                  repairs.value == (isHealthy ? 0 : 1) && message(editor) == "\(isHealthy ? 1 : 2) covered. Please check the rest.", message(editor))
+            editor.window?.close()
+        }
+
+        let tries = Counter()
+        target = editor { if tries.next() == 1 { throw Broken() }; return [two] }
+        await isDone(target)
+        check("the second try counts", message(target) == "1 covered. Please check the rest." && tries.value == 2, message(target))
+        target.window?.close()
+
+        target = editor(quick: { [one] }, slow: 0.8) { [wider, two] }
+        let canvas = target.testCanvas
+        await wait(0.7) { !canvas.annotations.isEmpty }
+        check("what is found quickly is covered at once", canvas.annotations.count == 1 && message(target).hasPrefix("Looking"), "\(canvas.annotations.count) \(message(target))")
+        await isDone(target)
+        let size = picture.size, whole = CGRect(x: wider.minX * size.width, y: wider.minY * size.height, width: wider.width * size.width, height: wider.height * size.height)
+        check("the rest comes, and nothing twice", canvas.annotations.count == 2 && canvas.annotations[0].bounds.contains(whole) && message(target) == "2 covered. Please check the rest.", message(target))
+        canvas.performUndo()
+        check("one undo takes all of them away", canvas.annotations.isEmpty)
+        canvas.performRedo()
+        check("and one redo brings all of them back", canvas.annotations.count == 2)
+        target.hideDetails()
+        check("as the second press does", canvas.annotations.isEmpty)
+        canvas.performUndo()
+        target.hideDetails()
+        check("also after undo brought them back", canvas.annotations.isEmpty && message(target) == "Covers removed", message(target))
+        target.window?.close()
+
+        // Away before the rest was found, and with an open crop box.
+        let before = Clipboard.pasteboard, board = NSPasteboard(name: .init("captura-test-\(UUID().uuidString)"))
+        Clipboard.pasteboard = board
+        func pasted() -> CGImage? { decode(board.data(forType: .png))?.image }
+        func isBlack(_ part: CGRect) -> Bool {
+            guard let picture = pasted() else { return false }
+            let place = CGRect(x: part.minX * CGFloat(picture.width) + 10, y: (1 - part.maxY) * CGFloat(picture.height) + 10, width: 60, height: 10)
+            return picture.cropping(to: place).map(pixels).map { data in stride(from: 0, to: data.count, by: 4).allSatisfy { data[$0] < 3 } } ?? false
+        }
+        target = editor(quick: { [one] }, slow: 0.5) { [one, two] }
+        Clipboard.copy(picture, of: target.testPictureID, options: .init())
+        target.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
+        await isDone(target)
+        check("covers reach the clipboard after the person has left", isBlack(one) && isBlack(two))
+        target.window?.close()
+        target = editor { [] }
+        await isDone(target)
+        Clipboard.copy(picture, of: target.testPictureID, options: .init())
+        target.testCanvas.addAnnotation(BlurAnnotation(bounds: PrivateDetails.cover(one, size: picture.size), color: .black))
+        target.testCanvas.mode = .crop
+        target.testCanvas.setCropSelection(CGRect(x: 0, y: 0, width: 300, height: 450))
+        target.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
+        check("also with an open crop box", isBlack(one) && target.testCanvas.hasCropSelection)
+        target.window?.close()
+
+        target = editor(quick: { [one] }, slow: 2) { [one, two] }
+        await wait(1) { !target.testCanvas.annotations.isEmpty }
+        target.copyToClipboard()
+        check("copying in the middle of it says so", HUD.message == "Picture copied, but the search for private details was not finished", HUD.message)
+        Clipboard.pasteboard = before
+        board.releaseGlobally()
+
+        target = editor(quick: { [one] }, slow: 0.7) { [one, two] }
+        await wait(0.5) { !target.testCanvas.annotations.isEmpty }
+        target.testCanvas.performUndo()
+        check("undo ends the search", target.testState.toast == nil, message(target))
+        target.hideDetails()
+        await wait(0.1) { false }
+        await isDone(target)
+        check("and the key starts a new one", target.testCanvas.annotations.count == 2 && message(target) == "2 covered. Please check the rest.", message(target))
+        target.window?.close()
+
+        target = editor { [] }
+        await isDone(target)
+        target.testCanvas.setCropSelection(CGRect(x: 0, y: 0, width: 400, height: 500))
+        target.testCanvas.applyCrop()
+        target.hideDetails()
+        target.testCanvas.performUndo()
+        target.testCanvas.performUndo()
+        await isDone(target)
+        check("undoing the crop as well leaves the redo", target.testCanvas.annotations.isEmpty && !target.testCanvas.redoActions.isEmpty, "\(target.testCanvas.redoActions.count)")
+        target.window?.close()
+
+        // Translating at the same time: the text is read again, with the covers.
+        let service = OCRService(), readings = Counter()
+        service.reader.fast = nil
+        service.reader.accurate = { _ in
+            let number = readings.next()
+            try await Task.sleep(for: .seconds(0.4))
+            return [RecognizedTextBlock(text: number == 1 ? "maria@example.com" : "Hello", bounds: CGRect(x: 100, y: 100, width: 400, height: 30), confidence: 1)]
+        }
+        service.reader.quickDetails = { _ in .init(areas: [one]) }
+        service.reader.details = { _ in .init(areas: [one]) }
+        service.reader.faces = { _ in [] }
+        target = EditorWindowController(image: picture, ocrService: service, preferences: preferences, copiesOnOpen: false)
+        target.translateInPlace { $0.map { "In other words: \($0)" } }
+        target.hideDetails()
+        await wait { target.testCanvas.annotations.contains { $0 is TranslationPatchAnnotation } }
+        let texts = target.testCanvas.annotations.compactMap { ($0 as? TranslationPatchAnnotation)?.text }
+        check("a translation does not bring back what was covered meanwhile", texts == ["In other words: Hello"], "\(texts)")
+        target.window?.close()
+
+        // Command-R, and a second time to stop it.
+        service.reader.accurate = { _ in try await Task.sleep(for: .seconds(2.5)); return [] }
+        target = EditorWindowController(image: picture, ocrService: service, preferences: preferences, copiesOnOpen: false)
+        target.performOCR()
+        await wait(0.3) { false }
+        target.performOCR()
+        check("the same key stops reading", message(target) == "Canceled", message(target))
+        await wait(1.5) { false }
+        check("and Reading text does not come back", !message(target).hasPrefix("Reading"), message(target))
+        target.window?.close()
+
+        for way in ["undo", "the key"] {
+            target = editor(quick: { [one] }, slow: 0.6) { [one, two] }
+            await wait(0.5) { !target.testCanvas.annotations.isEmpty }
+            if way == "undo" { target.testCanvas.performUndo() } else { target.hideDetails() }
+            await wait(1) { false }
+            check("taken away with \(way) while it looks: nothing comes back", target.testCanvas.annotations.isEmpty && !message(target).contains("ound"), message(target))
+            target.window?.close()
+        }
+
+        target = editor(quick: { [one] }, slow: 0.6) { [two] }
+        await wait(0.5) { !target.testCanvas.annotations.isEmpty }
+        target.testCanvas.setCropSelection(CGRect(x: 0, y: 0, width: 400, height: 500))
+        target.testCanvas.applyCrop()
+        await isDone(target)
+        check("cropped while it looks: the rest is found in the new picture", target.testCanvas.image.size.width < 500 && target.testCanvas.annotations.contains { abs($0.bounds.midX - (two.midX * 400)) < 3 }, "\(target.testCanvas.annotations.map(\.bounds)) \(message(target))")
+        target.window?.close()
+    }
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private(set) var value = 0
+        func next() -> Int { lock.withLock { value += 1; return value } }
+        func reset() { lock.withLock { value = 0 } }
     }
 
     // MARK: - Marks
@@ -2426,3 +2863,8 @@ private final class FakeDrag: NSObject, NSDraggingInfo {
     ) {}
 }
 #endif
+
+extension OCRService {
+    /// Only the accurate reading, however long it takes, nothing when it fails.
+    func recognizeText(in image: NSImage) async -> [RecognizedTextBlock] { (try? await lines(in: image, patience: .seconds(120))) ?? [] }
+}

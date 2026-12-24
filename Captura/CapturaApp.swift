@@ -5,7 +5,7 @@ import ScreenCaptureKit
 @main
 enum Start {
     @MainActor static func main() {
-        TextPreparation.runIfAsked()
+        TextHelper.runIfAsked()
         CapturaApp.main()
     }
 }
@@ -177,7 +177,7 @@ final class AppState: ObservableObject {
         if !isPreview {
             recoverRecordings()
             Updates.shared.start()
-            TextPreparation.startQuietly()
+            TextHelper.prepareNewVersion()
         }
 
         // The app has no visible menu bar (LSUIElement), but an installed main
@@ -394,14 +394,14 @@ final class AppState: ObservableObject {
     /// a cancel. If the permission is the reason, route to the permission step
     /// (grant, or relaunch when a fresh grant hasn't applied yet); otherwise
     /// it was a transient failure and that page would only mislead.
-    private func captureFailed(_ error: Error?) {
+    func captureFailed(_ error: Error?, _ message: String = "The picture could not be taken. Please try again") {
         request?.answer = .problem(.failed)
         Task {
             if await ScreenPermissions.isReason(for: error) {
                 showOnboarding(startAtPermission: true)
             } else {
                 // Without an error, what was chosen is not there any more.
-                HUD.show(icon: "exclamationmark.triangle", error == nil ? "That is not on the screen any more" : "The picture could not be taken. Please try again", duration: 3)
+                HUD.show(icon: "exclamationmark.triangle", error == nil ? "That is not on the screen any more" : message, duration: 3)
             }
         }
     }
@@ -521,7 +521,8 @@ final class AppState: ObservableObject {
             captureService.dismissSelectionUI()
             CaptureModePicker.hide()
             // The screen stood still: the picture is the one people saw.
-            if let frozen { return take(frozen) }
+            // With a delay people want what is there after it.
+            if let frozen, captureDelay == 0 { return take(frozen) }
         }
         startFullscreenCapture()
     }
@@ -629,6 +630,7 @@ final class AppState: ObservableObject {
         guard !captureUIBusy else { return }
         requireScreenAccess { [weak self] in
             guard let self else { return }
+            TextHelper.prepare()
             // The delay is for pictures: text is always what is there now.
             captureService.selectPicture(areaOnly: true, freezes: true, cursor: .textCapture) { [weak self] choice in
                 CaptureModePicker.hide()

@@ -1108,15 +1108,19 @@ final class EditorCanvasView: NSView {
 
     /// The picture with only the covers on it, at full pixel size. Everything
     /// that reads the picture reads this one, or it gives away what is hidden.
-    func coveredImage() -> NSImage {
-        let covers = Self.covers(in: annotations)
-        guard !covers.isEmpty, let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+    func coveredImage(translated: Bool = false) -> NSImage {
+        let covers = Self.covers(in: annotations), patches = translated ? annotations.filter { $0 is TranslationPatchAnnotation } : []
+        guard !covers.isEmpty || !patches.isEmpty, let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
               let ctx = CGContext(
                   data: nil, width: cgImage.width, height: cgImage.height, bitsPerComponent: 8, bytesPerRow: 0,
                   space: ImageEncoder.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
               ) else { return image }
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
         ctx.scaleBy(x: CGFloat(cgImage.width) / image.size.width, y: CGFloat(cgImage.height) / image.size.height)
+        let before = NSGraphicsContext.current
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        for patch in patches { patch.draw(in: ctx, imageSize: image.size) }
+        NSGraphicsContext.current = before
         for cover in covers { draw(cover, in: ctx, replacing: true) }
         return ctx.makeImage().map { NSImage(cgImage: $0, size: image.size) } ?? image
     }
@@ -2487,14 +2491,30 @@ final class EditorCanvasView: NSView {
     }
 
     /// Adds several annotations as ONE undoable step (face blur batch).
-    func addAnnotations(_ batch: [Annotation]) {
-        guard !batch.isEmpty else { return }
-        annotations.append(contentsOf: batch)
-        let ids = Set(batch.map(\.id))
-        recordUndo(.edit(
-            revert: { [weak self] in self?.annotations.removeAll { ids.contains($0.id) } },
-            reapply: { [weak self] in self?.annotations.append(contentsOf: batch) }
-        ))
+    func addAnnotations(_ marks: [Annotation]) { add(marks, to: MarkBatch()) }
+
+    /// Marks that belong together, also when some of them come later: one undo
+    /// takes them all away.
+    final class MarkBatch { fileprivate(set) var marks: [Annotation] = [] }
+
+    func add(_ marks: [Annotation], to batch: MarkBatch) {
+        guard !marks.isEmpty else { return }
+        let isNew = batch.marks.isEmpty
+        batch.marks += marks
+        annotations.append(contentsOf: marks)
+        if isNew {
+            recordUndo(.edit(
+                revert: { [weak self] in self?.annotations.removeAll { mark in batch.marks.contains { $0.id == mark.id } } },
+                reapply: { [weak self] in self?.annotations.append(contentsOf: batch.marks) }
+            ))
+        }
+        onAnnotationsChanged?()
+        needsDisplay = true
+    }
+
+    /// Without a step of its own: the mark is as new as the change.
+    func grow(_ mark: Annotation, to bounds: CGRect) {
+        mark.bounds = bounds
         onAnnotationsChanged?()
         needsDisplay = true
     }

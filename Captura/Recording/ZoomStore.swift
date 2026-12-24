@@ -195,7 +195,7 @@ final class ZoomStore: ObservableObject {
 
     /// The file, or a message that it has to wait.
     func handOut(_ file: URL, _ id: String?) -> URL? {
-        guard let id, !isReady(id) else { return file }
+        guard let id, !isReady(id) else { return isThere(file) ? file : nil }
         tryAgain(id, file)
         HUD.show(icon: "hourglass", editing.contains(id) ? "Somebody is still changing this video" : "The video is still being saved", duration: 3)
         return nil
@@ -261,7 +261,7 @@ final class ZoomStore: ObservableObject {
             guard jobs[id] == nil, !editing.contains(id), !failed.contains(id), let known = entry(id), known.look != known.wanted, let path = known.path else { continue }
             let file = URL(fileURLWithPath: path)
             guard let entry = settled(id, file), entry.look != entry.wanted else { continue }
-            if entry.file.fits(file) { want(entry.wanted, id, file: file) } else if !entry.isReady, let moved = find(entry, file) {
+            if entry.file.fits(file) { want(entry.wanted, id, file: file) } else if let moved = find(entry, file) {
                 onMove?(file, moved, id)
                 want(entry.wanted, id, file: moved)
             }
@@ -315,7 +315,8 @@ final class ZoomStore: ObservableObject {
         guard jobs[id]?.number == number else { return }
         jobs[id] = nil
         let isReady = isReady(id)
-        if isReady { uncovered.remove(id) } else if result == .changed, let entry = entry(id), let moved = find(entry, file) {
+        if isReady { uncovered.remove(id) }
+        if result == .changed, let entry = entry(id), entry.look != entry.wanted, let moved = find(entry, file) {
             // It only has another name now: the work goes on there.
             copies[id]?.file = moved
             onMove?(file, moved, id)
@@ -488,6 +489,8 @@ final class ZoomStore: ObservableObject {
     /// Copies the video. While its file is still being made the clipboard is
     /// emptied and gets it later: nobody has to wait and press again.
     func copy(_ file: URL, _ id: String?, to pasteboard: NSPasteboard = .general) {
+        // One that is still worked on is followed when it gets a new name.
+        guard id.map({ jobs[$0] != nil || !isReady($0) }) == true || isThere(file) else { return }
         pasteboard.clearContents()
         let copy = (pasteboard, pasteboard.changeCount, file)
         if let id, !isReady(id) { tryAgain(id, file) }
@@ -502,6 +505,14 @@ final class ZoomStore: ObservableObject {
                 ? "The video is still being saved. That goes on after the recording"
                 : "The video is still being saved. You get a message when you can paste it", duration: 4)
         }
+    }
+
+    /// Says so when somebody moved or deleted it in Finder.
+    private func isThere(_ file: URL) -> Bool {
+        guard !FileManager.default.fileExists(atPath: file.path) else { return true }
+        HUD.show(icon: "exclamationmark.triangle", "The video was moved or deleted")
+        Task { await AppState.current?.historyService.refreshRecording(file) }
+        return false
     }
 
     /// It was copied before it was changed, and what is on the clipboard is the
@@ -529,7 +540,7 @@ final class ZoomStore: ObservableObject {
     }
 
     private func deliver(_ copy: (pasteboard: NSPasteboard, change: Int, file: URL), waited: Bool = false) {
-        guard FileManager.default.fileExists(atPath: copy.file.path) else { return }
+        guard isThere(copy.file) else { return }
         // Something else was copied meanwhile.
         guard copy.pasteboard.changeCount == copy.change else {
             if waited { HUD.show(icon: "checkmark.circle.fill", "The video is saved. You can copy it again from Recents", duration: 4) }

@@ -246,18 +246,19 @@ final class CaptureService {
         // of which display it's on or what overlaps it.
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let scale = CGFloat(filter.pointPixelScale)
-        let frame = window.frame
-        let config = Self.screenshotConfiguration()
-        config.width = Int(frame.width * scale)
-        config.height = Int(frame.height * scale)
-
-        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        let config = SCScreenshotConfiguration()
+        config.showsCursor = false
+        config.ignoreShadows = true
+        config.dynamicRange = .sdr
+        // No size: an open popover that sticks out is in the picture too, and
+        // in a given size the window would shrink until both fit.
+        guard let raw = try await SCScreenshotManager.captureScreenshot(contentFilter: filter, configuration: config).sdrImage else { throw CocoaError(.featureUnsupported) }
+        let image = ImageEncoder.normalized(raw), size = NSSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
         let margin = Self.shadowMargin
         if shadow, let padded = await Task.detached(priority: .userInitiated, operation: { Self.applyShadowBackdrop(to: image, pointPadding: margin, pixelScale: scale) }).value {
-            let size = NSSize(width: frame.width + 2 * margin, height: frame.height + 2 * margin)
-            return Capture(image: NSImage(cgImage: padded, size: size), shadowMargin: margin)
+            return Capture(image: NSImage(cgImage: padded, size: NSSize(width: size.width + 2 * margin, height: size.height + 2 * margin)), shadowMargin: margin)
         }
-        return Capture(image: NSImage(cgImage: ImageEncoder.normalized(image), size: frame.size))
+        return Capture(image: NSImage(cgImage: image, size: size))
     }
 
     private static let shadowMargin: CGFloat = 40

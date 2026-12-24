@@ -2,6 +2,8 @@ import AppKit
 import Combine
 import SwiftUI
 import UniformTypeIdentifiers
+import NaturalLanguage
+import Translation
 import Vision
 
 final class EditorWindowController: NSWindowController {
@@ -45,8 +47,12 @@ final class EditorWindowController: NSWindowController {
     var onHold: ((NSImage?) -> Void)?
     /// The whole picture, for edits that the marks cannot bring back.
     var onWhole: ((NSImage) -> Void)?
+    /// Before saving to a file: what to do when it is written.
+    var onWrite: ((URL) -> (() -> Void)?)?
     /// The disk did not take the last changes.
     private var isUnstored = false
+    /// Covers can also come while the person is somewhere else already.
+    private var hasLeft = false
     /// The capture that is on the disk, and a newer one on its way there.
     private var savedCapture: NSImage
     private var captureFile: CaptureFile?
@@ -58,6 +64,7 @@ final class EditorWindowController: NSWindowController {
     #if DEBUG
     var testCanvas: EditorCanvasView { canvasView }
     var testState: EditorState { state }
+    var testPictureID: URL { pictureID }
     func testKey(_ event: NSEvent) -> Bool { handleKeyEvent(event) }
     func testRemoveBackground(_ result: NSImage) {
         cutouts.setObject(true, forKey: result)
@@ -323,7 +330,11 @@ final class EditorWindowController: NSWindowController {
     /// Coalesces rapid edits into a single write shortly after activity settles.
     private func scheduleDocumentSave() {
         isCopyOld = true
-        guard documentURL != nil else { return }
+        stopSearchWhenUndone()
+        guard documentURL != nil else {
+            if hasLeft { passOn() }
+            return
+        }
         didEdit = true
         saveWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.saveDocument() }
@@ -373,9 +384,11 @@ final class EditorWindowController: NSWindowController {
             guard let data = try? JSONEncoder().encode(document), (try? data.write(to: documentURL, options: .atomic)) != nil else { return markUnstored() }
             if document.isIncomplete == true { onWhole?(canvasView.picture()) }
         }
-        guard isUnstored else { return }
-        isUnstored = false
-        onHold?(nil)
+        if isUnstored {
+            isUnstored = false
+            onHold?(nil)
+        }
+        if hasLeft { passOn() }
     }
 
     /// Without its marks the file still shows what was covered: from now on
@@ -482,8 +495,8 @@ final class EditorWindowController: NSWindowController {
                 state.showToast(icon: "xmark.circle", "Canceled")
                 return true
             }
-            if canvasView.isTextSelectionActive {
-                canvasView.exitTextSelection()
+            if canvasView.isTextSelectionActive || textReading != nil {
+                performOCR()
             } else if canvasView.hasCropSelection {
                 canvasView.cancelCrop()
             } else if canvasView.hasSelection {
@@ -629,20 +642,19 @@ final class EditorWindowController: NSWindowController {
         }
 
         // Fresh detection for the current image.
+        guard !isLookingForSubjects else { return }
+        isLookingForSubjects = true
         liftSession = nil
-        state.showToast(icon: "person.and.background.dotted", "Looking for people and things\u{2026}")
+        state.showToast(icon: "person.and.background.dotted", "Looking for people and things\u{2026}", stays: true)
         let original = canvasView.image
-        guard let cgImage = original.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        guard let cgImage = original.cgImage(forProposedRect: nil, context: nil, hints: nil) else { isLookingForSubjects = false; return liftFailed() }
 
         Task { [weak self] in
-            let result = await Task.detached(priority: .userInitiated) { () -> (VNInstanceMaskObservation, VNImageRequestHandler, [LiftSession.SubjectHit])? in
+            let search = Task.detached(priority: .userInitiated) { () throws -> (VNInstanceMaskObservation, VNImageRequestHandler, [LiftSession.SubjectHit])? in
                 let request = VNGenerateForegroundInstanceMaskRequest()
                 let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-                do {
-                    try handler.perform([request])
-                } catch {
-                    return nil
-                }
+                // macOS can have thrown away what does this, as with text.
+                do { try handler.perform([request]) } catch { try handler.perform([request]) }
                 guard let observation = request.results?.first, !observation.allInstances.isEmpty else { return nil }
 
                 var hits: [LiftSession.SubjectHit] = []
@@ -654,16 +666,19 @@ final class EditorWindowController: NSWindowController {
                     guard let rect = Self.maskBounds(mask, imageSize: original.size) else { continue }
                     hits.append(LiftSession.SubjectHit(instance: instance, mask: mask, rect: rect))
                 }
-                guard !hits.isEmpty else { return nil }
+                guard !hits.isEmpty else { throw CocoaError(.featureUnsupported) }
                 return (observation, handler, hits)
-            }.value
+            }
+            let result = await search.result
 
             guard let self else { return }
-            guard let (observation, handler, hits) = result else {
+            isLookingForSubjects = false
+            guard canvasView.image === original else { return state.hideToast() }
+            guard case .success(let found) = result else { return liftFailed() }
+            guard let (observation, handler, hits) = found else {
                 state.showToast(icon: "person.slash", "Nothing found to cut out")
                 return
             }
-            guard canvasView.image === original else { return }
             liftSession = LiftSession(original: original, observation: observation, handler: handler, hits: hits)
 
             if hits.count == 1 {
@@ -675,45 +690,133 @@ final class EditorWindowController: NSWindowController {
         }
     }
 
-    /// The covers that the last "Hide private details" made.
+    /// The covers that "Hide private details" made, and the search that is
+    /// still going on.
     private var detailCovers: Set<UUID> = []
-    private var isLookingForDetails = false
+    private var detailSearch: DetailSearch?
+
+    private final class DetailSearch {
+        let image: NSImage
+        let batch = EditorCanvasView.MarkBatch()
+        var covers: [(area: CGRect, cover: BlurAnnotation)] = []
+        var task: Task<Void, Never>?
+        var sawTranslation = false
+        init(_ image: NSImage) { self.image = image }
+    }
+
+    private var shownDetailCovers: Set<UUID> { detailCovers.intersection(canvasView.reachable.map(\.id)) }
 
     /// Covers faces and private text (see `PrivateDetails`) as one undoable
     /// step. The covers are like any other; pressing again takes them away.
     func hideDetails() {
-        let existing = detailCovers.filter { id in canvasView.annotations.contains { $0.id == id } }
-        if !existing.isEmpty {
+        let existing = shownDetailCovers
+        guard existing.isEmpty else {
+            stopSearch()
             canvasView.removeAnnotations(ids: existing)
-            detailCovers = []
             Haptics.tap()
-            state.showToast(icon: "eye", "Covers removed")
-            return
+            return state.showToast(icon: "eye", "Covers removed")
         }
-        guard !isLookingForDetails else { return }
-        isLookingForDetails = true
-        state.showToast(icon: "eye.slash", "Looking for private details\u{2026}", stays: true)
-        let image = canvasView.image
-        let picture = canvasView.coveredImage().cgImage(forProposedRect: nil, context: nil, hints: nil)
+        guard detailSearch == nil else { return }
+        lookForDetails()
+    }
 
-        Task { [weak self] in
-            let found = await Task.detached(priority: .userInitiated) { picture.map { PrivateDetails.find(in: $0, size: image.size) } }.value
-            guard let self else { return }
-            isLookingForDetails = false
-            // Cropped or undone meanwhile: these places are for another picture.
-            guard canvasView.image === image else { return hideDetails() }
-            let inside = CGRect(origin: .zero, size: image.size)
-            let solid = EditorTools.cover(tools.chosenCover ?? .black)
-            let covers = (found?.text ?? []).map { BlurAnnotation(bounds: $0.intersection(inside), color: solid) }
-                + (found?.faces ?? []).map { BlurAnnotation(bounds: $0.intersection(inside), blurRadius: max(12, $0.width / 6)) }
-            guard !covers.isEmpty else {
-                state.showToast(icon: "eye", "Nothing found. Please check yourself.")
-                return
+    /// The quick reading finds most of it at once. The careful one can take a
+    /// minute, adds what is missing, and may fail: then it says so.
+    private func lookForDetails() {
+        stopSearch()
+        let search = DetailSearch(canvasView.image), size = search.image.size, reader = ocrService.reader
+        detailSearch = search
+        state.showToast(icon: "eye.slash", "Looking for private details\u{2026}", stays: true)
+        state.standing = state.toast
+        guard let page = TextPage(canvasView.coveredImage()) else { return endSearch(search, isComplete: false) }
+        // A translation has the same details in other places.
+        let translation = canvasView.annotations.contains { $0 is TranslationPatchAnnotation } ? TextPage(canvasView.coveredImage(translated: true)) : nil
+        let pages = [page] + (translation.map { [$0] } ?? [])
+        search.sawTranslation = translation != nil
+
+        search.task = Task { [weak self] in
+            let (faces, quick) = await Task.detached(priority: .userInitiated) {
+                (try? reader.faces(page), pages.map { (try? reader.quickDetails($0)) ?? .init() })
+            }.value
+            self?.cover(quick.flatMap(\.areas), faces: faces ?? [], in: search, size: size)
+            let careful = Task.detached(priority: .userInitiated) { () -> (areas: [CGRect], isWhole: Bool) in
+                var all: [CGRect] = [], isAllWhole = true
+                for (page, quick) in zip(pages, quick) {
+                    let (found, isWhole) = try await reader.carefully(quick.lines, { try await reader.details(page) }, lines: \.lines)
+                    all += found.areas
+                    isAllWhole = isAllWhole && isWhole
+                }
+                return (all, isAllWhole)
             }
-            canvasView.addAnnotations(covers)
-            detailCovers = Set(covers.map(\.id))
-            Haptics.tap()
-            state.showToast(icon: "eye.slash", "\(covers.count) covered. Please check the rest.")
+            let rest = await withTaskCancellationHandler { try? await OCRService.answer(of: careful, within: .seconds(150)) } onCancel: { careful.cancel() }
+            self?.cover(rest?.areas ?? [], faces: [], in: search, size: size)
+            self?.endSearch(search, isComplete: faces != nil && rest?.isWhole == true)
+        }
+    }
+
+    /// True when there was one, which now has not looked at everything.
+    @discardableResult
+    private func stopSearch() -> Bool {
+        guard let search = detailSearch else { return false }
+        detailSearch = nil
+        state.standing = nil
+        search.task?.cancel()
+        return true
+    }
+
+    /// Its covers were taken away with undo while it was looking.
+    private func stopSearchWhenUndone() {
+        guard let search = detailSearch, !search.covers.isEmpty else { return }
+        let left = Set(canvasView.annotations.map(\.id))
+        guard !search.covers.contains(where: { left.contains($0.cover.id) }) else { return }
+        stopSearch()
+        state.hideToast()
+    }
+
+    private func cover(_ text: [CGRect], faces: [CGRect], in search: DetailSearch, size: CGSize) {
+        // Cropped or undone meanwhile: these places are for another picture.
+        guard detailSearch === search, canvasView.image === search.image else { return }
+        let solid = EditorTools.cover(tools.chosenCover ?? .black)
+        var new: [(area: CGRect, cover: BlurAnnotation)] = faces.map { part in
+            let area = CGRect(x: part.minX * size.width, y: part.minY * size.height, width: part.width * size.width, height: part.height * size.height)
+                .intersection(CGRect(origin: .zero, size: size))
+            return (area, BlurAnnotation(bounds: area, blurRadius: max(12, area.width / 6)))
+        }
+        for part in text {
+            let area = PrivateDetails.cover(part, size: size)
+            guard !area.isNull else { continue }
+            guard let same = search.covers.firstIndex(where: { $0.cover.isSolid && PrivateDetails.isSame($0.area, area) }) else {
+                new.append((area, BlurAnnotation(bounds: area, color: solid)))
+                continue
+            }
+            // Read twice: the cover is as large as both. One that was moved or
+            // taken away stays as it is.
+            let (old, cover) = search.covers[same], both = old.union(area)
+            guard both != old, cover.bounds == old, shownDetailCovers.contains(cover.id) else { continue }
+            search.covers[same].area = both
+            canvasView.grow(cover, to: both)
+        }
+        guard !new.isEmpty else { return }
+        search.covers += new
+        detailCovers.formUnion(new.map(\.cover.id))
+        canvasView.add(new.map(\.cover), to: search.batch)
+        Haptics.tap()
+        if hasLeft { passOn() }
+    }
+
+    private func endSearch(_ search: DetailSearch, isComplete: Bool) {
+        guard detailSearch === search else { return }
+        stopSearch()
+        // Another picture by now, or a translation of what was just found.
+        let isTranslated = canvasView.annotations.contains { $0 is TranslationPatchAnnotation }
+        guard canvasView.image === search.image, search.sawTranslation || !isTranslated else { return lookForDetails() }
+        let count = shownDetailCovers.count
+        if hasLeft { passOn() }
+        switch (count, isComplete) {
+        case (0, true): state.showToast(icon: "eye", canvasView.coveredAreas.isEmpty ? "Nothing found. Please check yourself." : "Nothing more found. Please check yourself.")
+        case (_, true): state.showToast(icon: "eye.slash", "\(count) covered. Please check the rest.")
+        case (0, false): state.showToast(icon: "exclamationmark.triangle", "Could not read everything. Please check yourself.", seconds: 4)
+        case (_, false): state.showToast(icon: "exclamationmark.triangle", "\(count) covered, but not everything could be read. Please check.", seconds: 4)
         }
     }
 
@@ -722,6 +825,7 @@ final class EditorWindowController: NSWindowController {
     /// in the sampled background color with auto-fitted type. Pressing
     /// cmd+T again removes the patches.
     private var translationPatchIds: Set<UUID> = []
+    private var isTranslating = false
 
     /// First press opens the language pair popover (preselected from the
     /// last-used pair, Settings, or the system language); second press while
@@ -761,16 +865,21 @@ final class EditorWindowController: NSWindowController {
 
     private func translateInPlace(transform: (([String]) -> [String])?, source: Locale.Language?, target: Locale.Language?) {
         if removeTranslationPatches() { return }
-
-        state.showToast(icon: "translate", "Reading text\u{2026}")
         let image = canvasView.coveredImage(), covers = canvasView.coveredAreas, original = canvasView.image
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        // Two at the same time would lie on top of each other.
+        guard !isTranslating, let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        isTranslating = true
+        state.showToast(icon: "translate", "Reading text\u{2026}", stays: true)
 
         Task { [weak self] in
             guard let self else { return }
-            let blocks = await ocrService.recognizeText(in: image)
+            guard let blocks = try? await ocrService.lines(in: image) else {
+                isTranslating = false
+                return state.showToast(icon: "exclamationmark.triangle", "Could not read the text")
+            }
             AppState.debugLog("translate: OCR returned \(blocks.count) blocks")
             guard !blocks.isEmpty else {
+                isTranslating = false
                 state.showToast(icon: "text.magnifyingglass", "No text found")
                 return
             }
@@ -780,10 +889,14 @@ final class EditorWindowController: NSWindowController {
             let texts = paragraphs.map(\.text)
 
             let imageSize = image.size
-            let apply: ([String]?) -> Void = { [weak self] translated in
+            let apply: (Result<[String], Error>) -> Void = { [weak self] result in
                 guard let self else { return }
-                guard let translated else {
-                    state.showToast(icon: "translate", "This Mac cannot translate between these languages")
+                let translated: [String]
+                switch result {
+                case .success(let texts): translated = texts
+                case .failure(let error):
+                    isTranslating = false
+                    state.showToast(icon: "translate", Self.whyNotTranslated(error, texts, to: target), seconds: 4)
                     return
                 }
                 Task { @MainActor [weak self] in
@@ -795,29 +908,48 @@ final class EditorWindowController: NSWindowController {
                         }
                     }.value
                     guard let self else { return }
+                    isTranslating = false
                     // Cropped or joined meanwhile: these places are for another picture.
                     guard canvasView.image === original else {
                         state.showToast(icon: "translate", "The picture changed. Please translate it again")
                         return
                     }
+                    // What was covered meanwhile must not come back in it.
+                    guard covers == canvasView.coveredAreas else { return translateInPlace(transform: transform, source: source, target: target) }
                     let patches = zip(zip(paragraphs, typography), translated).map { pair, text in
                         TranslationPatchAnnotation(bounds: pair.0.rect, text: text, typography: pair.1)
                     }
                     canvasView.addAnnotations(patches)
                     AppState.debugLog("translate: \(patches.count) patches applied")
                     translationPatchIds = Set(patches.map(\.id))
-                    // Not when something of it was covered meanwhile.
-                    if covers == canvasView.coveredAreas { Clipboard.copy(translated.joined(separator: "\n\n")) }
+                    Clipboard.copy(translated.joined(separator: "\n\n"))
                     Haptics.tap()
                     state.showToast(icon: "translate", "Translated. \u{2318}T brings the original back")
                 }
             }
 
             if let transform {
-                apply(transform(texts))
+                apply(.success(transform(texts)))
             } else {
+                state.showToast(icon: "translate", "Translating\u{2026}", stays: true)
                 state.requestTranslation(texts, source: source, target: target, completion: apply)
             }
+        }
+    }
+
+    static func whyNotTranslated(_ error: Error, _ texts: [String], to target: Locale.Language?) -> String {
+        switch error {
+        case is CancellationError, TranslationError.alreadyCancelled: return "Canceled"
+        case TranslationError.notInstalled: return "These languages are not on this Mac yet"
+        case TranslationError.unableToIdentifyLanguage, TranslationError.nothingToTranslate: return "Could not find the language. Please choose it"
+        case TranslationError.unsupportedLanguagePairing, TranslationError.unsupportedSourceLanguage, TranslationError.unsupportedTargetLanguage:
+            let recognizer = NLLanguageRecognizer()
+            recognizer.processString(texts.joined(separator: "\n"))
+            if let code = target?.languageCode?.identifier, recognizer.dominantLanguage?.rawValue.hasPrefix(code) == true {
+                return "This text is already in \(Locale(identifier: "en").localizedString(forLanguageCode: code) ?? "this language")"
+            }
+            return "This Mac cannot translate between these languages"
+        default: return "Could not translate. Please try again"
         }
     }
 
@@ -865,26 +997,26 @@ final class EditorWindowController: NSWindowController {
                 ),
                 text: block.text
             )
-        }.sorted { $0.rect.maxY > $1.rect.maxY } // top to bottom
+        }
 
-        var paragraphs: [(rect: CGRect, lines: [ParagraphLine], lastLine: CGRect)] = []
-        for line in lines {
-            if var last = paragraphs.last {
+        var paragraphs: [(rect: CGRect, lines: [ParagraphLine], lastLine: CGRect, order: Int)] = []
+        for (order, line) in lines.enumerated().sorted(by: { $0.element.rect.maxY > $1.element.rect.maxY }) { // top to bottom
+            // The line above, in the same column.
+            let above = paragraphs.lastIndex { last in
                 let gap = last.lastLine.minY - line.rect.maxY
                 let overlap = min(last.rect.maxX, line.rect.maxX) - max(last.rect.minX, line.rect.minX)
-                let joins = gap < line.rect.height * 0.85 && gap > -line.rect.height * 0.5
-                    && overlap > min(last.rect.width, line.rect.width) * 0.3
-                if joins {
-                    last.rect = last.rect.union(line.rect)
-                    last.lines.append(line)
-                    last.lastLine = line.rect
-                    paragraphs[paragraphs.count - 1] = last
-                    continue
-                }
+                return gap < line.rect.height * 0.85 && gap > -line.rect.height * 0.5 && overlap > min(last.rect.width, line.rect.width) * 0.3
             }
-            paragraphs.append((line.rect, [line], line.rect))
+            if let above {
+                paragraphs[above].rect = paragraphs[above].rect.union(line.rect)
+                paragraphs[above].lines.append(line)
+                paragraphs[above].lastLine = line.rect
+            } else {
+                paragraphs.append((line.rect, [line], line.rect, order))
+            }
         }
-        return paragraphs.map { paragraph in
+        // As it was read: one column after the other.
+        return paragraphs.sorted { $0.order < $1.order }.map { paragraph in
             Paragraph(
                 rect: paragraph.rect,
                 text: paragraph.lines.map(\.text).joined(separator: " "),
@@ -938,7 +1070,8 @@ final class EditorWindowController: NSWindowController {
                 return full.cropping(to: pixelRect) ?? full
             }.value
 
-            guard let self, let lifted else { return }
+            guard let self else { return }
+            guard let lifted else { return liftFailed() }
             // Cropped or undone meanwhile: this result is for another image.
             guard canvasView.image === session.original else { return }
             let size = trimRect?.size ?? imageSize
@@ -952,6 +1085,12 @@ final class EditorWindowController: NSWindowController {
             Haptics.tap()
             state.showToast(icon: "person.and.background.dotted", "Background removed. U brings it back")
         }
+    }
+
+    private var isLookingForSubjects = false
+
+    private func liftFailed() {
+        state.showToast(icon: "exclamationmark.triangle", "The background could not be removed. Please try again")
     }
 
     /// Bounding rect of a mask's lit pixels, in canvas coordinates.
@@ -1105,6 +1244,7 @@ final class EditorWindowController: NSWindowController {
 
     private func applyCrop() {
         guard canvasView.applyCrop() else { return }
+        if detailSearch != nil { lookForDetails() }
         Haptics.tap()
         state.tool = .annotate(.arrow)
         let size = canvasView.image.size
@@ -1159,16 +1299,24 @@ final class EditorWindowController: NSWindowController {
     /// User-invoked copy confirms via the global HUD and dismisses the editor
     /// (copy is the "I'm done" action). The silent variant runs on open.
     func copyToClipboard(showToast: Bool = true) {
+        if showToast { takeOpenCrop() }
+        let isUnfinished = showToast && stopSearch()
         Clipboard.copy(finalImage(), of: pictureID, options: preferences.clipboardOptions)
         isCopyOld = false
         if showToast {
-            HUD.show(icon: "doc.on.doc.fill", "Picture copied")
             window?.close()
+            HUD.show(icon: "doc.on.doc.fill", isUnfinished ? "Picture copied, but the search for private details was not finished" : "Picture copied", duration: isUnfinished ? 5 : 1.8)
         }
+    }
+
+    /// What is open counts: a box that nobody confirmed is what people see.
+    private func takeOpenCrop() {
+        if canvasView.hasCropSelection { applyCrop() }
     }
 
     func saveToFile() {
         guard let window else { return }
+        takeOpenCrop()
         let panel = NSSavePanel()
         let options = preferences.fileOptions
         let format = options.format
@@ -1185,7 +1333,7 @@ final class EditorWindowController: NSWindowController {
     func write(to url: URL, options: ImageEncoder.Options) {
         let image = finalImage()
         guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
-        let pointSize = image.size
+        let pointSize = image.size, isWritten = onWrite?(url)
         // People save and quit right after. Started here and not in the task
         // below, which cannot start any more when Captura is quitting.
         RunningWrites.count += 1
@@ -1203,6 +1351,7 @@ final class EditorWindowController: NSWindowController {
             RunningWrites.count -= 1
             switch result {
             case .success(let bytes):
+                isWritten?()
                 let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
                 state.showToast(icon: "checkmark.circle.fill", "Saved \(url.lastPathComponent) (\(size))")
             case .failure(let error):
@@ -1216,6 +1365,7 @@ final class EditorWindowController: NSWindowController {
     }
 
     func share(from anchor: NSView? = nil) {
+        takeOpenCrop()
         // A file, not an NSImage: the receiving app would get an
         // uncompressed copy otherwise.
         let image = finalImage()
@@ -1236,12 +1386,20 @@ final class EditorWindowController: NSWindowController {
         }
     }
 
+    private var textReading: Task<Void, Never>?
+
     func performOCR() {
         if canvasView.isTextSelectionActive {
             canvasView.exitTextSelection()
             return
         }
-        Task { [weak self] in
+        // The same key again: no more.
+        if let textReading {
+            textReading.cancel()
+            self.textReading = nil
+            return state.showToast(icon: "xmark.circle", "Canceled")
+        }
+        textReading = Task { [weak self] in
             guard let self else { return }
             let covers = canvasView.coveredAreas, original = canvasView.image
             let slow = Task { [state] in
@@ -1249,8 +1407,13 @@ final class EditorWindowController: NSWindowController {
                 try Task.checkCancellation()
                 state.showToast(icon: "text.viewfinder", "Reading text", stays: true)
             }
-            let blocks = try? await ocrService.lines(in: canvasView.coveredImage())
+            let picture = canvasView.coveredImage()
+            let blocks = await withTaskCancellationHandler { try? await ocrService.lines(in: picture) } onCancel: { slow.cancel() }
             slow.cancel()
+            // Not in the middle of a drag or a word.
+            while !Task.isCancelled, NSEvent.pressedMouseButtons != 0 && window?.isKeyWindow == true || window?.firstResponder is NSTextView { try? await Task.sleep(for: .milliseconds(100)) }
+            guard !Task.isCancelled else { return }
+            textReading = nil
             // Something was covered meanwhile: the text may still have it. Or
             // it was cropped, and these places are for another picture.
             guard covers == canvasView.coveredAreas, original === canvasView.image else { return performOCR() }
@@ -1331,9 +1494,33 @@ extension EditorWindowController: NSWindowDelegate {
         if let documentURL { Self.storing[documentURL] = task }
     }
 
+    /// The person goes to another window, often to paste. The clipboard, the
+    /// saved file and a picture kept on top still show this one as it was:
+    /// someone who has covered a password would give it away.
+    func windowDidResignKey(_ notification: Notification) {
+        hasLeft = true
+        passOn()
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { hasLeft = false }
+
+    private func passOn() {
+        guard isCopyOld else { return }
+        // This comes back here when it is done.
+        if saveWorkItem != nil { saveDocument() }
+        guard isCopyOld else { return }
+        let image = canvasView.picture(), isInRecents = documentURL != nil && isKept?() != false
+        if Clipboard.holds(pictureID) { Clipboard.copy(image, of: pictureID, options: preferences.clipboardOptions) }
+        let isWaiting = isInRecents && saveWorkItem != nil
+        if isInRecents, !isWaiting, !isUnstored { onExportPreview?(image) }
+        // An open crop box, or a joined picture that is still being written.
+        isCopyOld = isWaiting || canvasView.hasCropSelection
+    }
+
     func windowWillClose(_ notification: Notification) {
         // Flush any pending edits before the session goes away.
         canvasView.commitTextEditing()
+        takeOpenCrop()
         let isInRecents = didEdit && isKept?() != false, isOnClipboard = isCopyOld && Clipboard.holds(pictureID)
         if isInRecents || isOnClipboard {
             let image = finalImage()
@@ -1342,8 +1529,11 @@ extension EditorWindowController: NSWindowDelegate {
             // changes. Someone who covered a password would paste it.
             if isOnClipboard { Clipboard.copy(image, of: pictureID, options: preferences.clipboardOptions) }
         }
+        isCopyOld = false
         tools.save()
         savePadding()
+        if stopSearch() { HUD.show(icon: "eye.slash", "The search for private details was not finished", duration: 4) }
+        textReading?.cancel()
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil

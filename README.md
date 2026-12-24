@@ -71,7 +71,7 @@ A full-bleed canvas under floating Liquid Glass palettes:
 - **Annotations**: arrow, line, rectangle, ellipse, pen, text, blur, highlight, and numbered badges, all with soft drop shadows. Each tool remembers its color and thickness
 - **Everything stays editable**: a drag always draws, a click selects what is there
 - **Covers**: blur something, or pick a color to put a solid cover over it. The blur gets stronger with the size of the area. Use a solid cover for passwords and keys: nothing of the original is in it. Copy text, Translate and the QR check never see what is covered
-- **Hide private details** (<kbd>F</kbd>): covers faces, emails, phone numbers, card numbers and long keys, all on your Mac. It cannot find everything, so please check the rest
+- **Hide private details** (<kbd>F</kbd>): covers faces, emails (also cut off, in links and in a translation), phone numbers, card and bank account numbers and long keys, all on your Mac. Most of it is covered at once, the rest a moment later. It cannot find everything, so please check the rest, and it says so when something could not be read
 - **Two pictures in one**: paste a picture or drop one on the open editor, on the side where you want it
 - **Curved arrows**: drag an arrow's midpoint to bend it (the head follows the tangent); drag it back to snap straight.
 - **Expandable canvas**: drag annotations past the image edges and the capture grows to fit them, filled with the screenshot's own dominant border color, so the growth looks like the page simply continues
@@ -84,7 +84,7 @@ A full-bleed canvas under floating Liquid Glass palettes:
 - Full undo/redo across annotations, edits, and crops; toast feedback; haptic ticks on tool changes
 
 ### App
-- **0.0% CPU when idle**, measured, not marketing: everything is event-driven (Carbon hotkey handlers, TCC state read on app activation, timers exist only while you capture or record and while the card is on screen, and one cleans Recents once a day). No polling, anywhere
+- **0.0% CPU when idle**, measured, not marketing: everything is event-driven (Carbon hotkey handlers, TCC state read on app activation, timers exist only while you capture or record and while the card is on screen, and one cleans Recents once a day). No polling, anywhere. Careful text reading runs in a helper process that ends with the reading and gives its memory back
 - Lives in the menu bar; global hotkeys take effect immediately when changed, also when other apps use the same keys
 - Launch at login via `SMAppService`
 - Onboarding flow for the Screen Recording permission

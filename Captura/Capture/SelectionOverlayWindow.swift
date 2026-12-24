@@ -110,14 +110,10 @@ final class SelectionOverlayWindow {
         observeScreens()
     }
 
-    private static func makeWindow(_ screen: NSScreen) -> NSWindow {
-        let window = KeyableOverlayWindow(
-            contentRect: screen.frame,
-            styleMask: .borderless,
-            backing: .buffered,
-            defer: false,
-            screen: screen
-        )
+    static func makeWindow(_ screen: NSScreen) -> NSWindow {
+        // Without naming the screen: then the place would count from its
+        // corner, and the window would miss every display but the first.
+        let window = KeyableOverlayWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.level = .screenSaver
         window.isOpaque = false
         window.backgroundColor = .clear

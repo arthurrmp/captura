@@ -59,9 +59,14 @@ enum HUD {
 
         panel = newPanel
         dismissTask = Task {
+            if untilSeen { await screenIsBack() }
             let pointer = NSEvent.mouseLocation
             try? await Task.sleep(for: .seconds(duration))
-            if untilSeen, !Task.isCancelled, NSEvent.mouseLocation == pointer { await pointerMoves() }
+            if untilSeen, !Task.isCancelled, NSEvent.mouseLocation == pointer {
+                await pointerMoves()
+                // The first move only wakes the display.
+                try? await Task.sleep(for: .seconds(2))
+            }
             guard !Task.isCancelled else { return }
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.3
@@ -75,6 +80,27 @@ enum HUD {
 }
 
 extension HUD {
+    /// Locked or dark: nobody can read anything. Tests have their own.
+    static var isAway: () -> Bool = {
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        return session?["CGSSessionScreenIsLocked"] as? Bool == true || CGDisplayIsAsleep(CGMainDisplayID()) != 0
+    }
+    static let unlocked = Notification.Name("com.apple.screenIsUnlocked")
+
+    private static func screenIsBack() async {
+        let everywhere = DistributedNotificationCenter.default(), workspace = NSWorkspace.shared.notificationCenter
+        while isAway(), !Task.isCancelled {
+            var watchers: [(NotificationCenter, NSObjectProtocol)] = []
+            let changes = AsyncStream<Void> { changed in
+                for (center, name) in [(everywhere, unlocked), (workspace, NSWorkspace.screensDidWakeNotification), (workspace, NSWorkspace.sessionDidBecomeActiveNotification)] {
+                    watchers.append((center, center.addObserver(forName: name, object: nil, queue: .main) { _ in changed.yield() }))
+                }
+            }
+            for await _ in changes { break }
+            watchers.forEach { $0.0.removeObserver($0.1) }
+        }
+    }
+
     /// Waits for the next move, without looking again and again.
     private static func pointerMoves() async {
         var monitors: [Any] = []
@@ -88,7 +114,7 @@ extension HUD {
     }
 }
 
-private struct HUDView: View {
+struct HUDView: View {
     let icon: String
     let message: String
     var swatch: Color?

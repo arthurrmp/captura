@@ -200,7 +200,9 @@ final class RecordingController {
             AppState.debugLog("recording failed to start: \(error)")
             // Canceled meanwhile: nothing to say.
             guard RecordingController.active === self else { return }
-            fail((error as? RecordingError)?.errorDescription ?? "Recording could not start, please try again")
+            if let known = (error as? RecordingError)?.errorDescription { return fail(known) }
+            close()
+            AppState.current?.captureFailed(error, "Recording could not start. Please try again")
             return
         }
         guard RecordingController.active === self else { await recorder.cancel(); return }
@@ -295,7 +297,7 @@ final class RecordingController {
         removeStatusItem()
         let folder = preferences.saveDirectory, zooms = preferences.recordZoom
         Task {
-            var saved: URL?, zoom: String?
+            var saved: URL?, zoom: String?, problem = ""
             do {
                 let filmed = try await recorder.stop()
                 let file = try await RecordingFiles.finish(raw: recorder.rawURL, in: folder, source: source)
@@ -311,6 +313,13 @@ final class RecordingController {
                 AppState.debugLog("finishing the recording failed: \(error)")
                 // Whatever reached the disk can still be opened.
                 saved = await RecordingFiles.recover(recorder.rawURL, in: folder, source: source)
+                problem = if FileManager.default.fileExists(atPath: recorder.rawURL.path) {
+                    "The recording could not be saved. Captura will try again when it restarts"
+                } else if case RecordingError.noFrames = error {
+                    "There was nothing to save: no picture came from the screen"
+                } else {
+                    "The recording could not be saved. What there was is in the Trash"
+                }
             }
             hidePanels()
             if let saved {
@@ -333,7 +342,7 @@ final class RecordingController {
                     )
                 }
             } else {
-                HUD.show(icon: "exclamationmark.triangle", "The recording could not be saved. Captura will try again when it restarts", duration: 5)
+                HUD.show(icon: "exclamationmark.triangle", problem, duration: 5, untilSeen: true)
             }
             close()
         }

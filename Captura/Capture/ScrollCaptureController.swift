@@ -525,7 +525,8 @@ final class ScrollCaptureController {
                     Task { @MainActor [weak self] in self?.captureTick() }
                 }
             } catch {
-                fail("The picture could not be taken. Please try again")
+                cancel()
+                AppState.current?.captureFailed(error)
             }
         }
     }
@@ -536,10 +537,14 @@ final class ScrollCaptureController {
         scroller?.frameStarts()
         Task {
             defer { capturing = false }
-            guard let frame = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) else {
-                // The display went away, or something like it.
+            let frame: CGImage
+            do { frame = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) } catch {
+                // The display went away, or the permission.
                 failedPictures += 1
-                if failedPictures == 10 { hasContent ? cancel() : fail("The picture could not be taken. Please try again") }
+                guard failedPictures == 10, !finished else { return }
+                let isEmpty = !hasContent
+                cancel()
+                if isEmpty { AppState.current?.captureFailed(error) }
                 return
             }
             failedPictures = 0

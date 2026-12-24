@@ -6,6 +6,8 @@ extension AppState {
     /// Copies it and says so, or says why there is nothing.
     @discardableResult
     func copyText(in image: NSImage, to pasteboard: NSPasteboard = .general) async -> Result<String, ShortcutProblem> {
+        let number = Self.reading + 1, before = pasteboard.changeCount
+        Self.reading = number
         let slow = Task {
             try await Task.sleep(for: .seconds(1))
             // The answer can come while this waits for its turn.
@@ -14,6 +16,8 @@ extension AppState {
         }
         let found = try? await ocrService.find(in: image)
         slow.cancel()
+        // It can take a minute, and people go on meanwhile.
+        guard Self.reading == number else { return .failure(.canceled) }
 
         let text: String
         switch found {
@@ -26,6 +30,10 @@ extension AppState {
             HUD.show(icon: "exclamationmark.triangle", "Could not read the text")
             return .failure(.unreadable)
         }
+        guard pasteboard.changeCount == before else {
+            HUD.show(icon: "doc.on.clipboard", "The text was not copied, because you copied something else meanwhile", duration: 5)
+            return .success(text)
+        }
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
         if case .codes(let codes) = found {
@@ -37,6 +45,9 @@ extension AppState {
         }
         return .success(text)
     }
+
+    /// The newest one counts.
+    private static var reading = 0
 
     private static func isLink(_ text: String) -> Bool {
         URL(string: text)?.scheme.map { ["http", "https"].contains($0.lowercased()) } == true

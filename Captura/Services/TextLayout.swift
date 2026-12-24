@@ -170,9 +170,19 @@ enum TextLayout {
     /// Short pieces side by side in at least two rows: one row a line, with a
     /// tab between the cells, so that Numbers and Excel take them apart again.
     private static func table(_ pieces: [Piece]) -> [Piece] {
-        var result = pieces.filter { $0.lines.count > 1 || isItem($0.text) }
+        // "1. Lisbon" and "- 1200" with something else beside them are cells.
+        func isCell(_ piece: Piece) -> Bool {
+            guard piece.text.range(of: #"^(\d{1,3}[.)]\s|[\-\u2013+]\s*\d)"#, options: .regularExpression) != nil else { return false }
+            let box = piece.lines[0].box
+            return pieces.contains { other in
+                let place = other.lines[0].box
+                return other.lines.count == 1 && !isItem(other.text) && abs(place.midY - box.midY) < min(place.height, box.height) * 0.5
+            }
+        }
+        let lists = pieces.map { $0.lines.count > 1 || isItem($0.text) && !isCell($0) }
+        var result = zip(pieces, lists).filter(\.1).map(\.0)
         var rows: [[Piece]] = []
-        for piece in pieces.filter({ $0.lines.count == 1 && !isItem($0.text) }).sorted(by: { $0.lines[0].box.midY < $1.lines[0].box.midY }) {
+        for piece in zip(pieces, lists).filter({ !$0.1 }).map(\.0).sorted(by: { $0.lines[0].box.midY < $1.lines[0].box.midY }) {
             let box = piece.lines[0].box
             if let first = rows.last?.first?.lines[0].box, abs(box.midY - first.midY) < min(box.height, first.height) * 0.5 {
                 rows[rows.count - 1].append(piece)

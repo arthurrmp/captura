@@ -1,25 +1,93 @@
 import AppKit
 import Vision
 
-struct RecognizedTextBlock {
+struct RecognizedTextBlock: Codable {
     let text: String
     let bounds: CGRect
     let confidence: Float
 }
 
+/// A picture to read. Text of a normal display is small for Vision.
+struct TextPage: @unchecked Sendable {
+    let picture: CGImage
+    var isSmall = false
+
+    init(_ picture: CGImage, isSmall: Bool = false) { (self.picture, self.isSmall) = (picture, isSmall) }
+
+    init?(_ image: NSImage) {
+        guard let picture = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        self.init(picture, isSmall: CGFloat(picture.width) < image.size.width * 1.5)
+    }
+
+    /// Vision looks at every picture in about the same size. On a large screen
+    /// or a long page most text is then too small for it, and it finds nothing
+    /// there without a word. So it gets one band after the other. Each has the
+    /// end of the one before, so that no line is cut in both.
+    func bands(splitsAcross: Bool = false) -> [(place: CGRect, zoom: CGFloat)] {
+        let zoom: CGFloat = isSmall && (splitsAcross || picture.width <= 2_600) ? 2 : 1
+        // Bands of another height work less well: in thin ones it finds less, too.
+        let rows = Self.steps(picture.height, most: Int(940 / zoom), overlap: Int(160 / zoom))
+        let columns = splitsAcross ? Self.steps(picture.width, most: Int(5_200 / zoom), overlap: Int(1_000 / zoom)) : [0..<picture.width]
+        return rows.flatMap { row in columns.map { (CGRect(x: $0.lowerBound, y: row.lowerBound, width: $0.count, height: row.count), zoom) } }
+    }
+
+    static func steps(_ length: Int, most: Int, overlap: Int) -> [Range<Int>] {
+        guard length > most else { return [0..<length] }
+        let count = Int((Double(length - overlap) / Double(most - overlap)).rounded(.up))
+        return (0..<count).map { index in
+            let start = index * (length - most) / (count - 1)
+            return start..<start + most
+        }
+    }
+
+    func cut(_ place: CGRect, _ zoom: CGFloat) -> CGImage? {
+        guard place.size != CGSize(width: picture.width, height: picture.height) || zoom != 1 else { return picture }
+        return picture.cropping(to: place).map { zoom == 1 ? $0 : ImageEncoder.scaled($0, width: Int(place.width * zoom), height: Int(place.height * zoom)) }
+    }
+}
+
 /// What does the reading. Tests put their own in.
 struct TextReader: Sendable {
     /// What square codes say, like a QR code.
-    var codes: @Sendable (CGImage) -> [String] = { OCRService.codes(in: $0) }
+    var codes: @Sendable (TextPage) throws -> [String] = { try OCRService.codes(in: $0.picture) }
     /// Answers at once, but makes more mistakes and knows few languages. Nil
     /// when it does not know the languages of this Mac.
-    var fast: (@Sendable (CGImage) throws -> [RecognizedTextBlock])? = {
+    var fast: (@Sendable (TextPage) throws -> [RecognizedTextBlock])? = {
         guard OCRService.fastKnowsTheLanguages else { return nil }
         return { try OCRService.recognize($0, level: .fast) }
     }()
-    var accurate: @Sendable (CGImage) throws -> [RecognizedTextBlock] = { try OCRService.recognize($0, level: .accurate) }
-    /// Runs before the first accurate reading, which can take a minute.
-    var prepare: @Sendable () async -> Void = { await TextPreparation.run() }
+    var accurate: @Sendable (TextPage) async throws -> [RecognizedTextBlock] = { try await TextHelper.lines(in: $0) }
+    var quickDetails: @Sendable (TextPage) throws -> PrivateDetails.Found = { try PrivateDetails.text(in: $0, level: .fast) }
+    var details: @Sendable (TextPage) async throws -> PrivateDetails.Found = { try await TextHelper.details(in: $0) }
+    var faces: @Sendable (TextPage) throws -> [CGRect] = { try PrivateDetails.faces(in: $0.picture) }
+    /// Whether it can read a page that is known.
+    var isHealthy: @Sendable () async -> Bool = { await TextHelper.isHealthy() }
+    /// Throws the reader of macOS away, so that it is built again.
+    /// False when it did that a moment ago.
+    var repair: @Sendable () async -> Bool = { await TextHelper.repair() }
+
+    /// For everything accurate. macOS throws the files of the reader away when
+    /// the disk is nearly full, also while it is building it. Then it fails, or
+    /// worse: it leaves out lines and says nothing. What the quick reading saw
+    /// (`quick`) shows that. The second try is with a new reader. Nil when that
+    /// one leaves out as much, with a reader that is fine.
+    func carefully<Value>(_ quick: [CGRect], _ read: @Sendable () async throws -> Value, lines: @Sendable (Value) -> [CGRect]) async throws -> (value: Value, isWhole: Bool) {
+        func isWhole(_ value: Value) -> Bool { !OCRService.isMuchMissing(from: lines(value), quick) }
+        let first: Value?
+        do { first = try await read() } catch {
+            guard await repair() else { throw error }
+            first = nil
+        }
+        if let first {
+            if isWhole(first) { return (first, true) }
+            // A photo can look like text to the quick one.
+            if await isHealthy() { return (first, true) }
+            guard await repair() else { return (first, false) }
+        }
+        try Task.checkCancellation()
+        let value = try await read()
+        return (value, isWhole(value))
+    }
 }
 
 final class OCRService {
@@ -31,45 +99,63 @@ final class OCRService {
 
     var reader = TextReader()
 
-    /// Every line with its place, nothing when it fails.
-    func recognizeText(in image: NSImage) async -> [RecognizedTextBlock] { (try? await lines(in: image)) ?? [] }
-
-    /// The same for the editor, which says so when it fails.
-    func lines(in image: NSImage) async throws -> [RecognizedTextBlock] {
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { throw CocoaError(.fileReadCorruptFile) }
+    /// Every line with its place. Throws when it could not be read, which is
+    /// not the same as finding nothing.
+    func lines(in image: NSImage, patience: Duration = .seconds(3)) async throws -> [RecognizedTextBlock] {
+        guard let page = TextPage(image) else { throw CocoaError(.fileReadCorruptFile) }
         let reader = reader
         // Vision works on the calling thread; keep that off the main actor.
-        return try await Task.detached(priority: .userInitiated) { try reader.accurate(cgImage) }.value
+        let quick = await Task.detached(priority: .userInitiated) { (try? reader.fast?(page)) ?? [] }.value
+        return try await lines(in: page, quick: quick, patience: patience)
     }
 
-    /// The text or the code in a picture. Throws when it could not be read,
-    /// which is not the same as finding nothing.
-    ///
-    /// The accurate reading can take a minute the first time. After
-    /// `patience` the fast one answers for it, when that one can.
-    func find(in image: NSImage, patience: Duration = .seconds(2)) async throws -> Found {
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { throw CocoaError(.fileReadCorruptFile) }
-        let reader = reader
-        // Before the accurate one: while that one is loading, everything else
-        // in Vision waits for it too.
-        let (codes, quick) = await Task.detached(priority: .userInitiated) {
-            (reader.codes(cgImage), (try? reader.fast?(cgImage)) ?? [])
-        }.value
-        let isSure = !quick.isEmpty && TextLayout.isReal(quick.map(\.text))
-        if !codes.isEmpty, reader.fast != nil, quick.isEmpty || isSure, Self.isLittle(quick) { return .codes(codes) }
-
-        let careful = Task.detached(priority: .userInitiated) {
-            await reader.prepare()
-            return try reader.accurate(cgImage)
+    /// The accurate reading can take a minute the first time. After `patience`
+    /// the quick one answers for it, when that one can, and also when the
+    /// accurate one fails.
+    private func lines(in page: TextPage, quick: [RecognizedTextBlock], patience: Duration) async throws -> [RecognizedTextBlock] {
+        let reader = reader, isSure = Self.isSure(quick)
+        let seen = isSure ? Self.boxes(quick) : []
+        let careful = Task.detached(priority: .userInitiated) { () -> [RecognizedTextBlock] in
+            let (lines, isWhole) = try await reader.carefully(seen, { try await reader.accurate(page) }, lines: Self.boxes)
+            return isWhole ? lines : Self.joined([lines, quick])
         }
         do {
-            let lines = try await Self.answer(of: careful, within: isSure ? patience : nil) ?? quick
+            return try await withTaskCancellationHandler { try await Self.answer(of: careful, within: isSure ? patience : nil) ?? quick } onCancel: { careful.cancel() }
+        } catch {
+            guard isSure else { throw error }
+            return quick
+        }
+    }
+
+    private static func isSure(_ quick: [RecognizedTextBlock]) -> Bool { !quick.isEmpty && TextLayout.isReal(quick.map(\.text)) }
+
+    /// Where words are. Icons and lines in a photo can look like a letter or two.
+    static func boxes(_ lines: [RecognizedTextBlock]) -> [CGRect] { lines.filter { $0.text.filter(\.isLetter).count >= 5 }.map(\.bounds) }
+
+    static func isMuchMissing(from lines: [CGRect], _ quick: [CGRect]) -> Bool {
+        let missing = quick.filter { box in !lines.contains { $0.contains(CGPoint(x: box.midX, y: box.midY)) } }.count
+        return missing > max(2, quick.count / 5)
+    }
+
+    /// The text or the code in a picture.
+    func find(in image: NSImage, patience: Duration = .seconds(3)) async throws -> Found {
+        guard let page = TextPage(image) else { throw CocoaError(.fileReadCorruptFile) }
+        let reader = reader
+        let quick = await Task.detached(priority: .userInitiated) { (try? reader.fast?(page)) ?? [] }.value
+        // This has a part that macOS builds and throws away too.
+        let search = Task.detached(priority: .userInitiated) { try reader.codes(page) }
+        let answer = try? await Self.answer(of: search, within: patience), codes = answer ?? []
+        if !codes.isEmpty, reader.fast != nil, quick.isEmpty || Self.isSure(quick), Self.isLittle(quick) { return .codes(codes) }
+        do {
+            let lines = try await lines(in: page, quick: quick, patience: patience)
             if !codes.isEmpty, Self.isLittle(lines) { return .codes(codes) }
+            // Not when it was not able to look for codes, or when there are
+            // words that it cannot read.
+            if lines.isEmpty, answer == nil || Self.boxes(quick).count > 2 { throw CocoaError(.featureUnsupported) }
             return lines.isEmpty ? .nothing : .text(Self.text(from: lines))
         } catch {
-            if !codes.isEmpty { return .codes(codes) }
-            guard isSure else { throw error }
-            return .text(Self.text(from: quick))
+            guard !codes.isEmpty else { throw error }
+            return .codes(codes)
         }
     }
 
@@ -79,7 +165,7 @@ final class OCRService {
     }
 
     /// Nil when it takes longer. The task goes on: the next time is quick.
-    private static func answer<Value>(of task: Task<Value, Error>, within limit: Duration?) async throws -> Value? {
+    static func answer<Value>(of task: Task<Value, Error>, within limit: Duration?) async throws -> Value? {
         guard let limit else { return try await task.value }
         let first = AsyncStream<Result<Value, Error>?> { stream in
             Task { stream.yield(await task.result) }
@@ -91,9 +177,43 @@ final class OCRService {
 
     // MARK: - Vision
 
-    static func recognize(_ image: CGImage, level: VNRequestTextRecognitionLevel) throws -> [RecognizedTextBlock] {
+    static func recognize(_ page: TextPage, level: VNRequestTextRecognitionLevel) throws -> [RecognizedTextBlock] {
         // Vision refuses images this small (a stray click-size selection).
-        guard image.width > 2, image.height > 2 else { return [] }
+        guard page.picture.width > 2, page.picture.height > 2 else { return [] }
+        let bands = page.bands()
+        return joined(try bands.enumerated().map { index, band in
+            guard let picture = page.cut(band.place, band.zoom) else { throw CocoaError(.fileReadCorruptFile) }
+            return try recognize(picture, level: level).compactMap { line in
+                // In the part that two bands share, each has its half. The other
+                // half of a line at the very edge is in the other one.
+                let middle = line.bounds.midY / band.zoom + band.place.minY
+                if index > 0, middle < (band.place.minY + bands[index - 1].place.maxY) / 2 - 4 { return nil }
+                if index + 1 < bands.count, middle > (band.place.maxY + bands[index + 1].place.minY) / 2 + 4 { return nil }
+                let bounds = line.bounds.applying(CGAffineTransform(scaleX: 1 / band.zoom, y: 1 / band.zoom)).offsetBy(dx: band.place.minX, dy: band.place.minY)
+                return RecognizedTextBlock(text: line.text, bounds: bounds, confidence: line.confidence)
+            }
+        })
+    }
+
+    /// Lines of several readings, each once. Vision reads a column to its end
+    /// before the next one, and its order says which lines belong together, so a
+    /// line goes behind the one above it.
+    static func joined(_ parts: [[RecognizedTextBlock]]) -> [RecognizedTextBlock] {
+        var all = parts.first ?? []
+        for part in parts.dropFirst() {
+            for line in part where !all.contains(where: { PrivateDetails.isSame($0.bounds, line.bounds) }) {
+                let above = all.indices.filter { index in
+                    let box = all[index].bounds
+                    return box.midY < line.bounds.midY && line.bounds.midY - box.midY < line.bounds.height * 5
+                        && min(box.maxX, line.bounds.maxX) - max(box.minX, line.bounds.minX) > min(box.width, line.bounds.width) * 0.3
+                }
+                all.insert(line, at: above.max { all[$0].bounds.midY < all[$1].bounds.midY }.map { $0 + 1 } ?? all.count)
+            }
+        }
+        return all
+    }
+
+    private static func recognize(_ image: CGImage, level: VNRequestTextRecognitionLevel) throws -> [RecognizedTextBlock] {
         let lines = try read(image, level: level, corrects: true)
         guard level == .accurate, lines.contains(where: { TextLayout.isExact($0.text) }) else { return lines }
         // Spelling help changes commands and codes. It can only be off for a
@@ -137,10 +257,10 @@ final class OCRService {
     }
 
     /// Only square codes. Stripes are found in too many things that are none.
-    static func codes(in image: CGImage) -> [String] {
+    static func codes(in image: CGImage) throws -> [String] {
         let request = VNDetectBarcodesRequest()
         request.symbologies = [.qr, .microQR, .aztec, .dataMatrix]
-        try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
         return (request.results ?? []).compactMap(\.payloadStringValue).filter { !$0.isEmpty }
     }
 

@@ -90,7 +90,7 @@ final class EditorState: ObservableObject {
     /// back in order via the completion; nil means the framework declined.
     @Published var translationConfig: TranslationSession.Configuration?
     var translationTexts: [String] = []
-    var onTranslationResults: (([String]?) -> Void)?
+    var onTranslationResults: ((Result<[String], Error>) -> Void)?
 
     /// Language pair popover shown before translating; the defaults preselect
     /// its pickers (source nil = auto-detect).
@@ -101,7 +101,7 @@ final class EditorState: ObservableObject {
     private var lastTranslationSource: Locale.Language?
     private var lastTranslationTarget: Locale.Language?
 
-    func requestTranslation(_ texts: [String], source: Locale.Language?, target: Locale.Language?, completion: @escaping ([String]?) -> Void) {
+    func requestTranslation(_ texts: [String], source: Locale.Language?, target: Locale.Language?, completion: @escaping (Result<[String], Error>) -> Void) {
         translationTexts = texts
         onTranslationResults = completion
         if translationConfig != nil, source == lastTranslationSource, target == lastTranslationTarget {
@@ -138,8 +138,16 @@ final class EditorState: ObservableObject {
         toastTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard let self, !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.25)) { self.toast = nil }
+            hideToast()
         }
+    }
+
+    /// Work that goes on: it is there again when another message is over.
+    var standing: Toast?
+
+    func hideToast() {
+        toastTask?.cancel()
+        withAnimation(.easeOut(duration: 0.25)) { toast = standing }
     }
 }
 
@@ -215,9 +223,9 @@ struct EditorRootView: View {
                         ordered[index] = response.targetText
                     }
                 }
-                state.onTranslationResults?(ordered)
+                state.onTranslationResults?(.success(ordered))
             } catch {
-                state.onTranslationResults?(nil)
+                state.onTranslationResults?(.failure(error))
             }
         }
     }

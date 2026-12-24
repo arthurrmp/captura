@@ -310,19 +310,17 @@ final class Preferences: ObservableObject {
 
     private func applyLaunchAtLogin() {
         guard !revertingLaunchAtLogin, !TestRun.isActive else { return }
-        do {
-            if launchAtLogin {
-                try SMAppService.mainApp.register()
-            } else {
-                try SMAppService.mainApp.unregister()
-            }
-        } catch {
-            // Revert the toggle so the UI doesn't claim a state the system
-            // rejected (the flag suppresses the didSet re-entry).
-            revertingLaunchAtLogin = true
-            launchAtLogin = SMAppService.mainApp.status == .enabled
-            revertingLaunchAtLogin = false
-        }
+        let service = SMAppService.mainApp
+        if launchAtLogin { try? service.register() } else { try? service.unregister() }
+        guard launchAtLogin != (service.status == .enabled) else { return }
+        // Revert the toggle so the UI doesn't claim a state the system
+        // rejected (the flag suppresses the didSet re-entry).
+        revertingLaunchAtLogin = true
+        launchAtLogin.toggle()
+        revertingLaunchAtLogin = false
+        guard service.status == .requiresApproval else { return }
+        SMAppService.openSystemSettingsLoginItems()
+        MainActor.assumeIsolated { HUD.show(icon: "switch.2", "macOS has this switched off. Turn on Captura in the list", duration: 6) }
     }
 
     private func save() {

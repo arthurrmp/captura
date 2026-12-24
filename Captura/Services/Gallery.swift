@@ -738,6 +738,15 @@ enum Gallery {
             check("a window \(flips ? "with Option" : "with its shadow")", capture?.shadowMargin == margin
                 && capture?.image.size == NSSize(width: 400 + 2 * margin, height: 300 + 2 * margin), "\(capture?.image.size ?? .zero)")
         }
+        // With an open popover that sticks out of the window.
+        let popover = white(NSRect(x: 700, y: 350, width: 300, height: 200), floor + 3)
+        popover.backgroundColor = .red
+        note.addChildWindow(popover, ordered: .above)
+        await wait(0.4)
+        let both = await service.capture(CaptureChoice(target: .window(CGWindowID(note.windowNumber)), source: "Captura"))?.image
+        check("a popover does not make its window smaller", both?.size == NSSize(width: 600, height: 350) || both?.size == NSSize(width: 400, height: 300), "\(both?.size ?? .zero)")
+        note.removeChildWindow(popover)
+        popover.orderOut(nil)
         page.orderOut(nil)
         note.orderOut(nil)
 
@@ -1551,7 +1560,10 @@ enum Gallery {
         defer { board.releaseGlobally(); state.ocrService.reader = real }
         @Sendable func line(_ text: String) -> RecognizedTextBlock { RecognizedTextBlock(text: text, bounds: CGRect(x: 0, y: 0, width: 300, height: 30), confidence: 1) }
         func reader(codes: [String] = [], slow: Double = 0, _ accurate: @escaping @Sendable () throws -> [RecognizedTextBlock]) {
-            state.ocrService.reader = TextReader(codes: { _ in codes }, fast: nil, accurate: { _ in try accurate() }, prepare: { try? await Task.sleep(for: .seconds(slow)) })
+            state.ocrService.reader = TextReader(codes: { _ in codes }, fast: nil, accurate: { _ in
+                try await Task.sleep(for: .seconds(slow))
+                return try accurate()
+            }, isHealthy: { true }, repair: { true })
         }
 
         reader { [] }
@@ -1589,6 +1601,20 @@ enum Gallery {
         check("another code", HUD.message == "Code copied", HUD.message)
         await wait(1.2)
         check("Reading text does not come late", HUD.message == "Code copied", HUD.message)
+        reader(slow: 1.4) { [line("Old")] }
+        let first = Task { await state.copyText(in: image, to: board) }
+        await wait(0.3)
+        reader { [line("New")] }
+        await state.copyText(in: image, to: board)
+        _ = await first.value
+        check("the newest one counts", board.string(forType: .string) == "New", board.string(forType: .string) ?? "")
+        reader(slow: 0.8) { [line("Late")] }
+        let late = Task { await state.copyText(in: image, to: board) }
+        await wait(0.3)
+        board.clearContents()
+        board.setString("an address", forType: .string)
+        _ = await late.value
+        check("never over something that was copied meanwhile", board.string(forType: .string) == "an address" && HUD.message.hasPrefix("The text was not copied"), HUD.message)
         for window in NSApp.windows where window !== backdrop && window is NSPanel { window.orderOut(nil) }
     }
 
@@ -1720,7 +1746,7 @@ enum Gallery {
         // with this clipboard.
         state.ocrService.reader = TextReader(codes: { _ in [] }, fast: nil, accurate: { _ in
             [RecognizedTextBlock(text: "Hello", bounds: CGRect(x: 0, y: 0, width: 90, height: 30), confidence: 1)]
-        }, prepare: {})
+        })
         let changed = Task { await problem { _ = try await state.screenshot(of: .area) } }
         for _ in 0..<200 where overlay == nil { await wait(0.1) }
         state.captureService.dismissSelectionUI()
@@ -1744,12 +1770,13 @@ enum Gallery {
         check("a cancel comes back quickly, in plain words", answer == .canceled && Date().timeIntervalSince(start) < 2, String(localized: ShortcutProblem.canceled.localizedStringResource))
 
         state.ocrService.reader = TextReader(codes: { _ in [] }, fast: nil, accurate: { _ in
-            [RecognizedTextBlock(text: "Hello", bounds: CGRect(x: 0, y: 0, width: 90, height: 30), confidence: 1)]
-        }, prepare: { try? await Task.sleep(for: .seconds(2)) })
+            try await Task.sleep(for: .seconds(2))
+            return [RecognizedTextBlock(text: "Hello", bounds: CGRect(x: 0, y: 0, width: 90, height: 30), confidence: 1)]
+        })
         let words = Task { try await state.screenText(to: board) }
         await drag()
         check("the text comes back, also when it takes long", (try? await words.value) == "Hello" && board.string(forType: .string) == "Hello")
-        state.ocrService.reader = TextReader(codes: { _ in [] }, fast: nil, accurate: { _ in [] }, prepare: {})
+        state.ocrService.reader = TextReader(codes: { _ in [] }, fast: nil, accurate: { _ in [] })
         let none = Task { await problem { _ = try await state.screenText(to: board) } }
         await drag()
         check("no text is said", await none.value == .noText)

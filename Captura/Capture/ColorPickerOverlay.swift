@@ -33,7 +33,10 @@ final class ColorPickerOverlay {
 
     private func beginPicking() {
         Task {
-            await captureScreens()
+            // Without the right permission macOS sometimes never answers, and
+            // while this waits no other shortcut works.
+            let isAnswered = await ScreenPermissions.works(within: 5) { [self] in await captureScreens() }
+            if !isAnswered, error == nil { error = CocoaError(.userCancelled) }
             await MainActor.run {
                 guard !snapshots.isEmpty else {
                     // Nothing captured (permission revoked or SCK failure):
@@ -78,23 +81,12 @@ final class ColorPickerOverlay {
             ?? (snapshots.count == 1 ? snapshots.first : nil)
     }
 
-    private func showOverlay() {
+    @MainActor private func showOverlay() {
         for screen in NSScreen.screens {
-            let window = KeyableOverlayWindow(
-                contentRect: screen.frame,
-                styleMask: .borderless,
-                backing: .buffered,
-                defer: false,
-                screen: screen
-            )
-            window.level = .screenSaver
-            window.isOpaque = false
+            let window = SelectionOverlayWindow.makeWindow(screen)
             window.backgroundColor = NSColor.clear.withAlphaComponent(0.001) // Nearly transparent but captures events
-            window.ignoresMouseEvents = false
-            window.acceptsMouseMovedEvents = true
-            window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
-            let view = ColorPickerEventView(frame: screen.frame)
+            let view = ColorPickerEventView(frame: NSRect(origin: .zero, size: screen.frame.size))
             view.onPick = { [weak self] in
                 guard let self else { return }
                 let color = self.colorAtCursor()

@@ -271,7 +271,11 @@ private struct GeneralPage: View {
     }
 
     private var used: String? {
-        usedBytes > 0 ? "Using \(ByteCountFormatter.string(fromByteCount: Int64(usedBytes), countStyle: .file)) on this Mac." : nil
+        guard usedBytes > 0 else { return nil }
+        // The oldest go sooner when there are too many, so it says when.
+        let (most, pictures) = (appState.historyService.mostBytes, appState.historyService.mostPictures)
+        func size(_ bytes: Int) -> String { ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file) }
+        return "Using \(size(usedBytes)). After \(pictures.formatted()) pictures or \(size(most)), the oldest go first."
     }
 
     private var folder: String {

@@ -111,8 +111,8 @@ Never put squarish corners on a one-row glass bar.
 - **Marks belong to the picture.** The zoom on clicks takes them along and never cuts
   one off. The crop comes first, and the zoom is planned inside of it.
 - **Crop opens again** with the whole film and the present box. What is outside is kept.
-- **What is open counts.** Done, Copy and the red button take a box that nobody
-  confirmed and a text that is being typed. Escape goes back one step, and never closes
+- **What is open counts**, for pictures too. Done, Copy and the red button take a box
+  that nobody confirmed and a text that is being typed. Escape goes back one step, and never closes
   the window.
 - **A blur is coarser than on a picture**, because a page that moves under it shows a
   little more every moment.
@@ -142,8 +142,18 @@ Never put squarish corners on a one-row glass bar.
   `AnnotationDocument.isIncomplete`.
 - **Say what is true.** "No text found" only when there is none; "Could not read the
   text" when it failed. A message about waiting comes only after a second.
+- **An error is never "nothing".** `try?` in front of something that people wait for
+  needs its own words for the failure. macOS throws its text reader away on a nearly
+  full disk, and then reading fails, or leaves out lines without a word. So the quick
+  reading always comes first, the careful one runs in a helper (`TextHelper`), is
+  compared with the quick one, and gets a second try with a new reader
+  (`TextReader.carefully`).
+- **Large pictures are read in bands** (`TextPage.bands`). In one go Vision finds
+  nothing on a long page and says nothing.
 - **News that somebody may miss** uses `HUD.show(..., untilSeen: true)`, and names a
-  cause only when it is certain.
+  cause only when it is certain. It waits behind the lock screen.
+- **Covered once, covered everywhere.** When the person leaves the editor window, the
+  clipboard, the saved file and a picture kept on top get the covers too.
 - **The video in the folder is what the player shows.** The untouched film
   belongs to its entry in Recents and goes with it. Trimming cuts it too, and the
   Trash takes it away (`ZoomStore`). A file that was deleted or changed by somebody
