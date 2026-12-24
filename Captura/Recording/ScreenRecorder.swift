@@ -117,6 +117,9 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     private var converters: [ObjectIdentifier: SoundConverter] = [:]
     private var meter = SoundMeter()
     private var levelShownAt = 0.0, voiceAt = 0.0
+    /// Since when the voice arrives but cannot be written.
+    private var voiceLostSince: Double?
+    private var saidVoiceIsLost = false
     private var hearsNothing = false
     private var ended = false
     private var heartbeat: DispatchSourceTimer?
@@ -126,8 +129,11 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     /// The capture stopped by itself: the display went away, the user pressed "Stop Sharing" in the menu bar, or the file
     /// could not be written. Called once, on the main queue.
     var onInterrupted: ((Error?) -> Void)?
-    /// How loud the voice is, 0 to 1, some times per second. On the main queue.
-    var onLevel: ((Double) -> Void)?
+    /// How loud the voice is, 0 to 1, some times per second, and when the last
+    /// sound came. On the main queue.
+    var onLevel: ((Double, Double) -> Void)?
+    /// The voice arrives, but not in the file. On the main queue.
+    var onVoiceLost: (() -> Void)?
     /// The microphone gives only silence, or sound again. On the main queue.
     var onHearsNothing: ((Bool) -> Void)?
 
@@ -217,7 +223,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         try await stream.updateConfiguration(config)
     }
 
-    /// Seconds since the microphone last sent anything, also silence.
+    /// Seconds since the microphone last sent anything usable, also silence.
     var voiceIsAway: TimeInterval { queue.sync { CACurrentMediaTime() - voiceAt } }
 
     /// macOS sends no frames while nothing moves, and the file only grows a
@@ -379,10 +385,22 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     }
 
     private func receive(voice sample: CMSampleBuffer) {
-        voiceAt = CACurrentMediaTime()
+        let time = CACurrentMediaTime()
+        // Only what gets into the file may fill the icon.
+        guard append(sample, to: microphone) else {
+            let since = voiceLostSince ?? time
+            voiceLostSince = since
+            if time - since > 1, !saidVoiceIsLost {
+                saidVoiceIsLost = true
+                DispatchQueue.main.async { [self] in onVoiceLost?() }
+            }
+            return
+        }
+        voiceLostSince = nil
+        saidVoiceIsLost = false
+        voiceAt = time
         // A format nobody can read is not silence.
         listen(SoundMeter.peak(of: sample) ?? 1)
-        append(sample, to: microphone)
     }
 
     /// Nil asks again without new sound: a dead microphone may send nothing.
@@ -396,8 +414,8 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         }
         guard time - levelShownAt > 0.05 else { return }
         levelShownAt = time
-        let level = pausedAt == nil && time - voiceAt < 0.5 ? meter.level : 0
-        DispatchQueue.main.async { [self] in onLevel?(level) }
+        let level = pausedAt == nil && time - voiceAt < 0.5 ? meter.level : 0, soundAt = voiceAt
+        DispatchQueue.main.async { [self] in onLevel?(level, soundAt) }
     }
 
     #if DEBUG
@@ -423,37 +441,40 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         if adaptor.append(frame, withPresentationTime: position) { lastVideoTime = position }
     }
 
-    private func append(_ original: CMSampleBuffer, to input: AVAssetWriterInput?) {
-        guard let origin, let input, writer?.status == .writing else { return }
+    /// False when the sound is lost. What a pause leaves out is not lost.
+    @discardableResult
+    private func append(_ original: CMSampleBuffer, to input: AVAssetWriterInput?) -> Bool {
+        guard let origin, let input, writer?.status == .writing else { return true }
         let key = ObjectIdentifier(input)
         let converter = converters[key] ?? SoundConverter()
         converters[key] = converter
-        guard let sample = converter.convert(original) else { droppedSounds += 1; return }
+        guard let sample = converter.convert(original) else { droppedSounds += 1; return false }
         let time = sample.presentationTimeStamp
         // Sound captured around a pause can arrive late; keep only what
         // belongs to the recorded stretches.
-        if let pausedAt, time + sample.duration > pausedAt { return }
-        if let resumedAt, pausedAt == nil, time < resumedAt { return }
+        if let pausedAt, time + sample.duration > pausedAt { return true }
+        if let resumedAt, pausedAt == nil, time < resumedAt { return true }
         var position = time - origin - pausedTotal
-        guard position >= .zero else { return }
+        guard position >= .zero else { return true }
         if let end = lastAudioTimes[key], position < end {
             // Sound clocks drift by microseconds against the Mac's. Line the
             // buffer up; dropping it would be an audible click.
-            guard (end - position).seconds < 0.015 else { droppedSounds += 1; return }
+            guard (end - position).seconds < 0.015 else { droppedSounds += 1; return false }
             position = end
         } else if sample !== original, let end = lastAudioTimes[key], (position - end).seconds < 0.015 {
             // Changing the sample rate gives a few samples more or less.
             position = end
         }
-        guard input.isReadyForMoreMediaData else { droppedSounds += 1; return }
+        guard input.isReadyForMoreMediaData else { droppedSounds += 1; return false }
         guard let moved = try? CMSampleBuffer(copying: sample, withNewTiming: [
             CMSampleTimingInfo(
                 duration: CMTime(value: 1, timescale: sample.formatDescription?.audioStreamBasicDescription.map { CMTimeScale($0.mSampleRate) } ?? 48_000),
                 presentationTimeStamp: position,
                 decodeTimeStamp: .invalid
             ),
-        ]) else { return }
-        if input.append(moved) { lastAudioTimes[key] = position + sample.duration }
+        ]), input.append(moved) else { return false }
+        lastAudioTimes[key] = position + sample.duration
+        return true
     }
 
     private func interrupt(_ error: Error?) {

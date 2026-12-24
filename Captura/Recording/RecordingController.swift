@@ -172,7 +172,12 @@ final class RecordingController {
             hidesDesktopFiles: preferences.hidesDesktopFiles
         ))
         recorder.onInterrupted = { [weak self] error in MainActor.assumeIsolated { self?.interrupted(error) } }
-        recorder.onLevel = { [weak self] level in MainActor.assumeIsolated { self?.heard(level) } }
+        recorder.onLevel = { [weak self] level, soundAt in
+            MainActor.assumeIsolated { if Self.isRecording { self?.model.microphone.hear(level, soundAt: soundAt) } }
+        }
+        recorder.onVoiceLost = { [weak self] in
+            MainActor.assumeIsolated { self?.model.microphone.lose(at: CACurrentMediaTime()) }
+        }
         recorder.onHearsNothing = { [weak self] nothing in
             MainActor.assumeIsolated { self?.model.microphone.hearsNothing = nothing }
         }
@@ -406,6 +411,8 @@ final class RecordingController {
                 guard let self, let device = note.object as? AVCaptureDevice, device.hasMediaType(.audio) else { return }
                 model.microphone.devices = Microphones.all()
                 if name == AVCaptureDevice.wasDisconnectedNotification { microphoneLeft(device.uniqueID) }
+                // Still choosing: the level follows the microphone in use.
+                if previewChoice != nil { preview?.update(isOn: preferences.recordMicrophone, id: preferences.microphoneID) }
             }
         }
         let preview = MicrophonePreview { [weak self] level in
@@ -422,30 +429,23 @@ final class RecordingController {
         preview?.update(isOn: false, id: "")
     }
 
-    private func heard(_ level: Double) {
-        guard Self.isRecording else { return }
-        model.microphone.level = level
-        if level > 0, model.microphone.news == MicrophoneModel.gone { model.microphone.news = nil }
-    }
-
     /// The headset came off. Going on with the Mac's own microphone is better
     /// than a video without a voice, but nobody should have to guess.
     private func microphoneLeft(_ id: String) {
         guard Self.isRecording, model.hasMicrophone, id == microphoneInUse, let recorder else { return }
         let microphone = model.microphone
-        guard let next = Microphones.replacement(for: id) else { return microphone.news = MicrophoneModel.gone }
+        guard let next = Microphones.replacement(for: id) else { return microphone.lose(at: CACurrentMediaTime()) }
         microphoneInUse = next.id
         Task {
             do { try await recorder.useMicrophone(next.id) } catch {
                 AppState.debugLog("changing the microphone failed: \(error)")
-                microphone.news = MicrophoneModel.gone
-                return
+                return microphone.lose(at: CACurrentMediaTime())
             }
             microphone.news = next.isBuiltIn ? MicrophoneModel.switched : "Now using \(next.name)"
             // Only believe it when sound arrives.
             try? await Task.sleep(for: .seconds(6))
             guard microphoneInUse == next.id, Self.isRecording else { return }
-            microphone.news = recorder.voiceIsAway > 2 ? MicrophoneModel.gone : nil
+            if recorder.voiceIsAway > 2 { microphone.lose(at: CACurrentMediaTime()) } else { microphone.news = nil }
         }
     }
 

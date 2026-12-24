@@ -659,6 +659,9 @@ enum Gallery {
         guard let third = start() else { return check("it starts a third time", false) }
         await third.testAdd(frame(0))
         await third.testAdd(frame(120))
+        // The end comes while one more frame is being joined.
+        Task { await third.testAdd(frame(200)) }
+        await Task.yield()
         third.finish(saying: ScrollCaptureController.endMessage)
         await wait(0.6)
         check("the end of the page gives the picture", done.count == 1 && done[0] != nil && stopped.isEmpty)

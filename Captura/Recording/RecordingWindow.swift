@@ -130,17 +130,32 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
 
     private func handleKey(_ event: NSEvent) -> Bool {
         guard !model.isTrimming, model.gifProgress == nil else { return false }
-        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        switch (modifiers, event.charactersIgnoringModifiers?.lowercased()) {
-        case (.command, "c"): copyFile()
-        case (.command, "s"): saveAs()
-        case (.command, "t"): trim()
-        case (.command, "w"), (.command, "q"): window?.close()
-        case (.command, "\u{7F}"): delete()
-        case ([], "\u{1B}"): window?.close()
-        default: return false
+        switch Self.action(event.modifierFlags, event.charactersIgnoringModifiers, isBusy: model.isBusy) {
+        case .copy: copyFile()
+        case .save: saveAs()
+        case .trim: trim()
+        case .delete: delete()
+        case .close: window?.close()
+        case .wait: break
+        case nil: return false
         }
         return true
+    }
+
+    enum KeyAction { case copy, save, trim, delete, close, wait }
+
+    /// While a cut is being made the file is still the uncut one: sending or
+    /// saving it then would give away what is being cut.
+    static func action(_ modifiers: NSEvent.ModifierFlags, _ key: String?, isBusy: Bool) -> KeyAction? {
+        let action: KeyAction? = switch (modifiers.intersection([.command, .option, .control, .shift]), key?.lowercased()) {
+        case (.command, "c"): .copy
+        case (.command, "s"): .save
+        case (.command, "t"): .trim
+        case (.command, "\u{7F}"): .delete
+        case (.command, "w"), (.command, "q"), ([], "\u{1B}"): .close
+        default: nil
+        }
+        return isBusy && action != nil && action != .close ? .wait : action
     }
 
     // MARK: - Actions

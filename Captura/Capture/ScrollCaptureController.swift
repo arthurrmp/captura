@@ -432,6 +432,8 @@ final class ScrollCaptureController {
     private var filter: SCContentFilter?
     private var config: SCStreamConfiguration?
     private var stitcher: ScrollStitcher?
+    /// The frame that is being joined right now.
+    private var joining: Task<(ScrollStitcher, ScrollStitcher.AddResult, CGImage?), Never>?
     private var pixelScale: CGFloat = 2
     private var capturing = false
     private var finished = false
@@ -548,7 +550,7 @@ final class ScrollCaptureController {
         // Signature matching is heavy; keep it off the main thread so the
         // user's scrolling stays fluid. The live preview is rendered in the
         // same hop, and only when the frame actually added rows.
-        let (updated, result, preview) = await Task.detached(priority: .userInitiated) { () -> (ScrollStitcher, ScrollStitcher.AddResult, CGImage?) in
+        let joining = Task.detached(priority: .userInitiated) { () -> (ScrollStitcher, ScrollStitcher.AddResult, CGImage?) in
             var stitcher = current
             let result = stitcher.add(frame)
             var preview: CGImage?
@@ -559,7 +561,9 @@ final class ScrollCaptureController {
                 )
             }
             return (stitcher, result, preview)
-        }.value
+        }
+        self.joining = joining
+        let (updated, result, preview) = await joining.value
 
         guard !finished else { return }
         stitcher = updated
@@ -698,7 +702,9 @@ final class ScrollCaptureController {
         }
         stitcher = nil
 
-        Task {
+        Task { [joining] in
+            // It reads the same pieces that are freed below.
+            _ = await joining?.value
             let composed = await Task.detached(priority: .userInitiated) { () -> CGImage? in
                 var stitcher = current
                 // Already in its final form, so this gives the same picture back.

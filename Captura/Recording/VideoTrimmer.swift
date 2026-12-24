@@ -13,23 +13,35 @@ enum VideoTrimmer {
         let length = try await asset.load(.duration)
         let start = max(range.start, .zero), end = min(range.end, length)
         guard end > start else { throw RecordingError.noFrames }
-        if try await canCopy(picture, start: start, isEndCut: end < length) {
+        if start == .zero, try await canCopy(picture, isEndCut: end < length) {
             try await RecordingFiles.export(asset, range: CMTimeRange(start: start, end: end), to: destination)
         } else {
             try await encode(asset, picture, start: start, end: end, to: destination, progress: progress)
         }
     }
 
-    /// The picture shown at `start` stands on its own, and none is stored
-    /// before one that is shown earlier.
-    static func canCopy(_ picture: AVAssetTrack, start: CMTime, isEndCut: Bool) async throws -> Bool {
+    /// With the start kept, a copy is safe when the file hides nothing already
+    /// (an older Captura cut by copying) and no picture is stored before one
+    /// that is shown earlier.
+    static func canCopy(_ picture: AVAssetTrack, isEndCut: Bool) async throws -> Bool {
+        let segments = try await picture.load(.segments)
+        guard segments.count == 1, let shown = segments.first?.timeMapping.source, shown.start.isNumeric,
+              try await picture.load(.canProvideSampleCursors) else { return false }
         if isEndCut, try await picture.load(.requiresFrameReordering) { return false }
-        guard start > .zero else { return true }
-        return try await cursor(picture, at: start)?.currentSampleSyncInfo.sampleIsFullSync.boolValue ?? false
+        guard let first = picture.makeSampleCursor(presentationTimeStamp: shown.start),
+              first.presentationTimeStamp >= shown.start, first.stepInPresentationOrder(byCount: -1) == 0,
+              let last = picture.makeSampleCursor(presentationTimeStamp: shown.end) else { return false }
+        return last.presentationTimeStamp < shown.end && last.stepInPresentationOrder(byCount: 1) == 0
     }
 
-    private static func cursor(_ track: AVAssetTrack, at time: CMTime) async throws -> AVSampleCursor? {
-        try await track.load(.canProvideSampleCursors) ? track.makeSampleCursor(presentationTimeStamp: time) : nil
+    /// The stored picture that is on screen at `time`, and when it appeared.
+    /// Stored pictures have their own clock: in a finished recording it is two
+    /// pictures ahead, in a copied cut it can be seconds.
+    private static func cursor(_ track: AVAssetTrack, at time: CMTime) async throws -> (stored: AVSampleCursor, shownAt: CMTime)? {
+        let wanted = try await track.loadSamplePresentationTime(forTrackTime: time)
+        guard wanted.isNumeric, try await track.load(.canProvideSampleCursors),
+              let cursor = track.makeSampleCursor(presentationTimeStamp: wanted) else { return nil }
+        return (cursor, time - (wanted - cursor.presentationTimeStamp))
     }
 
     // MARK: - Encoding
@@ -41,7 +53,7 @@ enum VideoTrimmer {
         writer.shouldOptimizeForNetworkUse = true
 
         // From the picture that is on screen at `start`, which began earlier.
-        let first = try await cursor(picture, at: start)?.presentationTimeStamp ?? .zero
+        let first = max(try await cursor(picture, at: start)?.shownAt ?? .zero, .zero)
         let pictures = try AVAssetReader(asset: asset)
         pictures.timeRange = CMTimeRange(start: min(first, start), end: end)
         let videoOut = AVAssetReaderTrackOutput(track: picture, outputSettings: [
@@ -140,9 +152,10 @@ enum VideoTrimmer {
     /// twice costs a little each time.
     private static func bitRate(_ track: AVAssetTrack, size: CGSize, start: CMTime, end: CMTime) async throws -> Int {
         let least = RecordingQuality.small.bitRate(size: size, fps: 30)
-        guard let cursor = try await cursor(track, at: start) else { return least * 2 }
+        guard let (cursor, shownAt) = try await cursor(track, at: start) else { return least * 2 }
+        let stop = cursor.presentationTimeStamp + (end - shownAt)
         var bytes: Int64 = 0
-        repeat { bytes += cursor.currentSampleStorageRange.length } while cursor.stepInDecodeOrder(byCount: 1) == 1 && cursor.presentationTimeStamp < end
+        repeat { bytes += cursor.currentSampleStorageRange.length } while cursor.stepInDecodeOrder(byCount: 1) == 1 && cursor.presentationTimeStamp < stop
         return max(least, Int(Double(bytes) * 8 / max((end - start).seconds, 0.1) * 1.3))
     }
 }

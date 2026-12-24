@@ -22,11 +22,13 @@ enum RecordingTests {
         meter()
         reasons()
         devices()
+        keys()
         do {
             try await names(folder)
             try await trimming(folder)
             try await gif(folder)
             try await changedSound(folder)
+            try await manyInputs(folder)
         } catch { check("recording tests", false, "\(error)") }
         return failures
     }
@@ -63,6 +65,15 @@ enum RecordingTests {
     private static func devices() {
         let devices = [Microphones.Device(id: "a", name: "A")]
         check("a missing microphone counts as not chosen", Microphones.usable("a", among: devices) == "a" && Microphones.usable("b", among: devices) == nil && Microphones.usable("", among: devices) == nil)
+        let model = MicrophoneModel()
+        model.lose(at: 100)
+        model.hear(0.6, soundAt: 99.9)
+        model.hear(0.6, soundAt: 100.2)
+        check("the last words do not bring a lost microphone back", model.line == MicrophoneModel.gone)
+        model.hear(0, soundAt: 101)
+        let stillLost = model.line == MicrophoneModel.gone
+        model.hear(0.6, soundAt: 101)
+        check("new words do", stillLost && model.line == nil)
         check("the microphone is only opened when it may be", MicrophonePreview.mayListen(isOn: true, permission: .authorized, isTest: false)
             && !MicrophonePreview.mayListen(isOn: false, permission: .authorized, isTest: false)
             && !MicrophonePreview.mayListen(isOn: true, permission: .notDetermined, isTest: false)
@@ -105,6 +116,50 @@ enum RecordingTests {
         check("and the voice goes on as it was", parts.allSatisfy { $0.loud > 0.15 && abs($0.pitch - 440) < 15 }, parts.map { String(format: "%.2f at %.0f", $0.loud, $0.pitch) }.joined(separator: ", "))
     }
 
+    /// An audio interface with more inputs than two ears, without a word on
+    /// what each one is for. The voice is on the last input only.
+    private static func manyInputs(_ folder: URL) async throws {
+        /// The loudness before and after the change. Nil stands for something that is no sound.
+        @MainActor @Sendable func record(_ channels: [UInt32?], _ kind: AVAudioCommonFormat = .pcmFormatFloat32) async throws -> (loud: [Double], dropped: Int, isLost: Bool, level: Double) {
+            var settings = RecordingSettings()
+            settings.microphone = true
+            let recorder = ScreenRecorder(rawURL: folder.appendingPathComponent("\(UUID().uuidString).mov"), settings: settings)
+            var isLost = false, level = 0.0
+            recorder.onVoiceLost = { isLost = true }
+            recorder.onLevel = { value, _ in level = max(level, value) }
+            try recorder.testStart(size: CGSize(width: 320, height: 200))
+            let start = recorder.testNow
+            for step in 0..<32 {
+                guard let picture = picture(step) else { throw RecordingError.noFrames }
+                recorder.testFrame(picture)
+                let time = start + CMTime(value: CMTimeValue(step), timescale: 20)
+                if let count = channels[step / 16] {
+                    let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | count)!
+                    let format = AVAudioFormat(commonFormat: kind, sampleRate: 48_000, interleaved: kind == .pcmFormatInt16, channelLayout: layout)
+                    let plain = try CMAudioFormatDescription(audioStreamBasicDescription: format.streamDescription.pointee)
+                    if let sound = tone(format, loud: 0.3, at: time, seconds: 0.05, onlyLast: true, as: plain) { recorder.testVoice(sound) }
+                } else {
+                    recorder.testVoice(try CMSampleBuffer(dataBuffer: nil, formatDescription: nil, numSamples: 0, sampleTimings: [], sampleSizes: []))
+                }
+                try await Task.sleep(for: .seconds(max(0, (time + CMTime(value: 1, timescale: 20) - recorder.testNow).seconds)))
+            }
+            _ = try await recorder.stop()
+            let asset = AVURLAsset(url: recorder.rawURL)
+            let sound = try await asset.loadTracks(withMediaType: .audio).isEmpty ? [] : samples(asset, track: 0)
+            let loud = [0.2, 1.0].map { from -> Double in
+                let piece = sound[min(sound.count, Int(from * 48_000))..<min(sound.count, Int((from + 0.4) * 48_000))]
+                return (piece.reduce(0) { $0 + Double($1 * $1) } / Double(max(piece.count, 1))).squareRoot()
+            }
+            return (loud, recorder.droppedSounds, isLost, level)
+        }
+        async let three = record([3, 3]), four = record([4, 4]), eight = record([8, 8], .pcmFormatInt16), more = record([1, 4]), fewer = record([4, 1]), broken = record([nil, nil])
+        for (name, found) in [("3 inputs", try await three), ("4 inputs", try await four), ("8 inputs", try await eight), ("1 input, then 4", try await more), ("4 inputs, then 1", try await fewer)] {
+            check("the voice from \(name) is in the file", found.loud.allSatisfy { abs($0 - 0.21) < 0.03 } && found.dropped < 3 && !found.isLost && found.level > 0.5, found.loud.map { String(format: "%.2f", $0) }.joined(separator: ", ") + ", \(found.dropped) dropped")
+        }
+        let lost = try await broken
+        check("sound that cannot be written is not shown as a voice", lost.isLost && lost.level == 0 && lost.dropped == 32, "\(lost.dropped) dropped, level \(lost.level)")
+    }
+
     // MARK: - Ending
 
     private static func reasons() {
@@ -121,6 +176,15 @@ enum RecordingTests {
         check("the message says what is saved", StopReason.displayGone.message(saved: 760) == "Recording stopped: the display was disconnected. 12:40 saved."
             && StopReason.unknown.message(saved: 760, elsewhere: "Movies") == "Recording stopped by itself. 12:40 saved in Movies.")
         check("a window that never was is gone", StopReason.isGone(.window(.max)) && !StopReason.isGone(.screen(CGMainDisplayID())))
+    }
+
+    /// During a cut the file is still the uncut one.
+    private static func keys() {
+        func action(_ key: String, isBusy: Bool) -> RecordingWindowController.KeyAction? { RecordingWindowController.action(.command, key, isBusy: isBusy) }
+        let all = ["c", "s", "t", "\u{7F}"]
+        check("the keys of the player", all.map { action($0, isBusy: false) } == [.copy, .save, .trim, .delete] && RecordingWindowController.action([], "\u{1B}", isBusy: false) == .close)
+        check("during a cut only closing is left", all.allSatisfy { action($0, isBusy: true) == .wait } && action("w", isBusy: true) == .close
+            && RecordingWindowController.action([], "\u{1B}", isBusy: true) == .close && action("h", isBusy: true) == nil)
     }
 
     private static func names(_ folder: URL) async throws {
@@ -172,7 +236,7 @@ enum RecordingTests {
             try? FileManager.default.removeItem(at: result)
             let asset = AVURLAsset(url: film)
             let track = try await asset.loadTracks(withMediaType: .video)[0]
-            let isCopy = try await VideoTrimmer.canCopy(track, start: time(start), isEndCut: end < 300)
+            let copies = try await VideoTrimmer.canCopy(track, isEndCut: end < 300), isCopy = start == 0 && copies
             let began = Date()
             try await VideoTrimmer.trim(asset, to: CMTimeRange(start: time(start), end: time(end)), into: result)
             let took = Date().timeIntervalSince(began)
@@ -189,13 +253,60 @@ enum RecordingTests {
                 check("sound \(index + 1) stays in step", abs(beep - wanted) < 0.03, String(format: "%.3f of %.3f s", beep, wanted))
             }
         }
+        try await trimmingFinished(film, folder)
         // Half a second into a picture that stands still for two.
         let still = folder.appendingPathComponent("still.mov"), cut = folder.appendingPathComponent("still.mp4")
         try await self.film(still, frames: 10, each: 60)
-        try await VideoTrimmer.trim(AVURLAsset(url: still), to: CMTimeRange(start: time(330), end: time(500)), into: cut)
-        let found = try await pictures(cut, folder)
-        let length = try await AVURLAsset(url: cut).load(.duration).seconds
-        check("a still picture is shown from the cut on", found.shown == [5, 6, 7, 8] && found.stored == 4 && abs(length - 170.0 / 30) < 0.03, "\(found.shown), \(String(format: "%.2f", length)) s")
+        let copy = folder.appendingPathComponent("still-copy.mov")
+        try FileManager.default.copyItem(at: still, to: copy)
+        for file in [still, try await RecordingFiles.finish(raw: copy, in: folder, source: "Still", date: Date())] {
+            try? FileManager.default.removeItem(at: cut)
+            try await VideoTrimmer.trim(AVURLAsset(url: file), to: CMTimeRange(start: time(330), end: time(500)), into: cut)
+            let found = try await pictures(cut, folder)
+            let length = try await AVURLAsset(url: cut).load(.duration).seconds
+            check("a still picture is shown from the cut on", found.shown == [5, 6, 7, 8] && found.stored == 4 && abs(length - 170.0 / 30) < 0.03, "\(found.shown), \(String(format: "%.2f", length)) s")
+        }
+    }
+
+    /// What people really trim: the file `finish` made, and one that an older
+    /// Captura cut by copying. In both the clock of the stored pictures runs
+    /// apart from the one people see, so every cut near a key picture counts.
+    private static func trimmingFinished(_ film: URL, _ folder: URL) async throws {
+        func time(_ frame: Int) -> CMTime { CMTime(value: CMTimeValue(frame), timescale: 30) }
+        let silent = folder.appendingPathComponent("silent.mov"), loud = folder.appendingPathComponent("loud.mov")
+        try await self.film(silent, frames: 300)
+        try FileManager.default.copyItem(at: film, to: loud)
+        let one = try await RecordingFiles.finish(raw: silent, in: folder, source: nil, date: Date())
+        let two = try await RecordingFiles.finish(raw: loud, in: folder, source: "Two sounds", date: Date())
+        let old = folder.appendingPathComponent("old.mp4"), again = folder.appendingPathComponent("again.mp4")
+        try await RecordingFiles.export(AVURLAsset(url: one), range: CMTimeRange(start: time(75), end: time(300)), to: old)
+        try await VideoTrimmer.trim(AVURLAsset(url: one), to: CMTimeRange(start: time(20), end: time(300)), into: again)
+
+        for (file, wanted) in [(one, true), (two, true), (old, false), (again, true)] {
+            let copies = try await VideoTrimmer.canCopy(AVURLAsset(url: file).loadTracks(withMediaType: .video)[0], isEndCut: false)
+            check("a cut is only copied when nothing is hidden", copies == wanted, "\(file.lastPathComponent): \(copies)")
+        }
+
+        // The first picture of each file, and the cuts in it.
+        let cases: [(name: String, file: URL, first: Int, cuts: [(Int, Int)])] = [
+            ("a finished recording", one, 0, [(1, 300), (2, 300), (118, 300), (119, 300), (120, 300), (121, 300), (122, 300), (240, 300), (0, 133), (0, 300)]),
+            ("one with two sounds", two, 0, [(1, 300), (120, 300), (121, 300)]),
+            ("an earlier copied trim", old, 75, [(75, 300), (76, 300), (119, 300), (120, 300), (121, 300), (196, 300), (75, 200)]),
+            ("an earlier trim", again, 20, [(20, 100), (21, 300), (140, 300), (141, 300)]),
+        ]
+        for (name, file, first, cuts) in cases {
+            var wrong: [String] = []
+            for (start, end) in cuts {
+                let result = folder.appendingPathComponent("finished-cut.mp4")
+                try? FileManager.default.removeItem(at: result)
+                try await VideoTrimmer.trim(AVURLAsset(url: file), to: CMTimeRange(start: time(start - first), end: time(end - first)), into: result)
+                let found = try await pictures(result, folder), wanted = Array(start..<end)
+                if found.shown != wanted || !Set(found.hidden).isSubset(of: wanted) || found.stored != wanted.count {
+                    wrong.append("\(start) to \(end) shows \(found.shown.first ?? -1) to \(found.shown.last ?? -1), hides \(found.hidden.min() ?? -1) to \(found.hidden.max() ?? -1), stores \(found.stored)")
+                }
+            }
+            check("trimming \(name) leaves nothing behind", wrong.isEmpty, wrong.isEmpty ? "\(cuts.count) cuts" : wrong.joined(separator: "; "))
+        }
     }
 
     /// `shown`: the numbers a player shows. `hidden`: what it finds when the
@@ -372,7 +483,7 @@ enum RecordingTests {
         return buffer
     }
 
-    private static func tone(_ format: AVAudioFormat, loud: Double, at time: CMTime, seconds: Double = 0.1) -> CMSampleBuffer? {
+    private static func tone(_ format: AVAudioFormat, loud: Double, at time: CMTime, seconds: Double = 0.1, onlyLast: Bool = false, as description: CMAudioFormatDescription? = nil) -> CMSampleBuffer? {
         let count = Int(format.sampleRate * seconds)
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)) else { return nil }
         buffer.frameLength = AVAudioFrameCount(count)
@@ -380,13 +491,13 @@ enum RecordingTests {
         let first = Int((time.seconds * format.sampleRate).rounded())
         for i in 0..<count {
             let value = sin(Double(first + i) / format.sampleRate * 440 * 2 * .pi) * loud
-            for channel in 0..<channels {
+            for channel in (onlyLast ? channels - 1 : 0)..<channels {
                 buffer.floatChannelData?[channel][i * step] = Float(value)
                 buffer.int16ChannelData?[channel][i * step] = Int16(value * 32_767)
                 buffer.int32ChannelData?[channel][i * step] = Int32(value * 2_147_483_647)
             }
         }
-        return SoundConverter.sample(buffer, at: time)
+        return SoundConverter.sample(buffer, at: time, as: description)
     }
 
     /// Numbered pictures, 30 per second, encoded like a recording. Each stays

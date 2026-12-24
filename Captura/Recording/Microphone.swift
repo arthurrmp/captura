@@ -69,8 +69,10 @@ final class SoundConverter {
     /// The same buffer when it already fits, nil when it cannot be used.
     func convert(_ sample: CMSampleBuffer) -> CMSampleBuffer? {
         guard let description = sample.formatDescription, description.mediaType == .audio else { return nil }
-        let format = AVAudioFormat(cmAudioFormatDescription: description)
-        guard format.sampleRate > 0, format.channelCount > 0 else { return nil }
+        guard let format = Self.format(description) else { return nil }
+        if format.channelCount > 2 {
+            return Self.buffer(sample, format).flatMap(Self.mixed).flatMap { Self.sample($0, at: sample.presentationTimeStamp) }.flatMap(convert)
+        }
         guard let wanted else { self.wanted = format; return sample }
         if Self.isSame(format, wanted) { converter = nil; return sample }
         // The settled format once more may come with another layout only.
@@ -78,13 +80,9 @@ final class SoundConverter {
             converter = AVAudioConverter(from: format, to: wanted)
             converter?.downmix = wanted.channelCount < format.channelCount
         }
-        let frames = AVAudioFrameCount(sample.numSamples)
-        guard let converter, frames > 0, let input = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return nil }
-        input.frameLength = frames
-        guard CMSampleBufferCopyPCMDataIntoAudioBufferList(sample, at: 0, frameCount: Int32(frames), into: input.mutableAudioBufferList) == noErr,
-              let output = AVAudioPCMBuffer(
-                  pcmFormat: wanted, frameCapacity: AVAudioFrameCount(Double(frames) * wanted.sampleRate / format.sampleRate) + 64
-              ) else { return nil }
+        guard let converter, let input = Self.buffer(sample, format), let output = AVAudioPCMBuffer(
+            pcmFormat: wanted, frameCapacity: AVAudioFrameCount(Double(input.frameLength) * wanted.sampleRate / format.sampleRate) + 64
+        ) else { return nil }
         var isGiven = false
         var error: NSError?
         let status = converter.convert(to: output, error: &error) { _, state in
@@ -96,17 +94,54 @@ final class SoundConverter {
         return Self.sample(output, at: sample.presentationTimeStamp)
     }
 
+    private static func buffer(_ sample: CMSampleBuffer, _ format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        let frames = AVAudioFrameCount(sample.numSamples)
+        guard frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return nil }
+        buffer.frameLength = frames
+        return CMSampleBufferCopyPCMDataIntoAudioBufferList(sample, at: 0, frameCount: Int32(frames), into: buffer.mutableAudioBufferList) == noErr ? buffer : nil
+    }
+
+    /// All inputs of an audio interface as one. Nobody knows which of them the
+    /// voice is on, and macOS leaves some out when it has to choose.
+    private static func mixed(_ input: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        guard let mono = AVAudioFormat(standardFormatWithSampleRate: input.format.sampleRate, channels: 1),
+              let output = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: input.frameLength), let sum = output.floatChannelData?[0] else { return nil }
+        let count = Int(input.frameLength), step = input.stride
+        output.frameLength = input.frameLength
+        sum.update(repeating: 0, count: count)
+        for channel in 0..<Int(input.format.channelCount) {
+            if let data = input.floatChannelData?[channel] {
+                for i in 0..<count { sum[i] += data[i * step] }
+            } else if let data = input.int16ChannelData?[channel] {
+                for i in 0..<count { sum[i] += Float(data[i * step]) / 32_768 }
+            } else if let data = input.int32ChannelData?[channel] {
+                for i in 0..<count { sum[i] += Float(data[i * step]) / 2_147_483_648 }
+            } else { return nil }
+        }
+        return output
+    }
+
+    /// An audio interface with more than two inputs may not say what each one
+    /// is for. AVAudioFormat then has no answer; plainly numbered inputs do.
+    private static func format(_ description: CMAudioFormatDescription) -> AVAudioFormat? {
+        let format = AVAudioFormat(cmAudioFormatDescription: description)
+        if format.sampleRate > 0, format.channelCount > 0 { return format }
+        guard var stream = description.audioStreamBasicDescription, stream.mSampleRate > 0, stream.mChannelsPerFrame > 0,
+              let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | stream.mChannelsPerFrame) else { return nil }
+        return AVAudioFormat(streamDescription: &stream, channelLayout: layout)
+    }
+
     private static func isSame(_ a: AVAudioFormat, _ b: AVAudioFormat) -> Bool {
         let x = a.streamDescription.pointee, y = b.streamDescription.pointee
         return x.mSampleRate == y.mSampleRate && x.mChannelsPerFrame == y.mChannelsPerFrame && x.mFormatID == y.mFormatID
             && x.mFormatFlags == y.mFormatFlags && x.mBitsPerChannel == y.mBitsPerChannel && x.mBytesPerFrame == y.mBytesPerFrame
     }
 
-    static func sample(_ buffer: AVAudioPCMBuffer, at time: CMTime) -> CMSampleBuffer? {
+    static func sample(_ buffer: AVAudioPCMBuffer, at time: CMTime, as description: CMAudioFormatDescription? = nil) -> CMSampleBuffer? {
         var sample: CMSampleBuffer?
         CMAudioSampleBufferCreateWithPacketDescriptions(
             allocator: nil, dataBuffer: nil, dataReady: false, makeDataReadyCallback: nil, refcon: nil,
-            formatDescription: buffer.format.formatDescription, sampleCount: CMItemCount(buffer.frameLength), presentationTimeStamp: time,
+            formatDescription: description ?? buffer.format.formatDescription, sampleCount: CMItemCount(buffer.frameLength), presentationTimeStamp: time,
             packetDescriptions: nil, sampleBufferOut: &sample
         )
         guard let sample, CMSampleBufferSetDataBufferFromAudioBufferList(
@@ -161,6 +196,22 @@ final class MicrophoneModel: ObservableObject {
     static let gone = "Your voice is no longer recorded"
 
     var line: String? { news ?? (hearsNothing ? Self.silent : nil) }
+
+    private var lostAt: Double?
+
+    func lose(at time: Double) {
+        news = Self.gone
+        lostAt = time
+    }
+
+    /// `soundAt` says when that sound came. The last words still arrive a
+    /// moment after the microphone left: they do not mean that it is back.
+    func hear(_ level: Double, soundAt: Double) {
+        self.level = level
+        guard level > 0, let lostAt, soundAt > lostAt + 0.5 else { return }
+        self.lostAt = nil
+        if news == Self.gone { news = nil }
+    }
 }
 
 /// Listens before the recording, for the level in the Microphone button. Only
@@ -169,6 +220,7 @@ final class MicrophoneModel: ObservableObject {
 final class MicrophonePreview: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
     private let queue = DispatchQueue(label: "dev.arthurmachado.Captura.microphone", qos: .userInitiated)
     private var session: AVCaptureSession?
+    private var deviceID: String?
     private var meter = SoundMeter()
     private var shownAt = 0.0
     private let onLevel: @MainActor (Double?) -> Void
@@ -184,9 +236,11 @@ final class MicrophonePreview: NSObject, AVCaptureAudioDataOutputSampleBufferDel
             return queue.async { [self] in stop() }
         }
         queue.async { [self] in
+            let device = AVCaptureDevice(uniqueID: Microphones.usable(id) ?? "") ?? AVCaptureDevice.default(for: .audio)
+            // Another microphone came or went, this one is still right.
+            if let device, session?.isRunning == true, device.isConnected, device.uniqueID == deviceID { return }
             stop()
-            guard let device = AVCaptureDevice(uniqueID: Microphones.usable(id) ?? "") ?? AVCaptureDevice.default(for: .audio),
-                  let input = try? AVCaptureDeviceInput(device: device) else { return }
+            guard let device, device.isConnected, let input = try? AVCaptureDeviceInput(device: device) else { return }
             let session = AVCaptureSession(), output = AVCaptureAudioDataOutput()
             guard session.canAddInput(input), session.canAddOutput(output) else { return }
             session.addInput(input)
@@ -194,6 +248,7 @@ final class MicrophonePreview: NSObject, AVCaptureAudioDataOutputSampleBufferDel
             output.setSampleBufferDelegate(self, queue: queue)
             session.startRunning()
             self.session = session
+            deviceID = device.uniqueID
         }
     }
 
