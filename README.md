@@ -151,7 +151,7 @@ Dev hooks: launch with `--preview-editor`, `--preview-selection`, `--preview-scr
 ## Tech notes
 
 - Captures via **ScreenCaptureKit** (`SCScreenshotManager`), window capture uses desktop-independent filters
-- Scrolling capture stitches frames by matching per-row grayscale signatures (exact-offset search with anti-aliasing-safe candidate confirmation), detects fixed chrome, and reconstructs pixel-exactly
+- Scrolling capture stitches frames by looking for the edges that moved: a place counts only when it fits clearly better than every other one, and otherwise the page is reported as lost. Bars and side columns that stand still are left out, and the page is rebuilt pixel by pixel
 - Recording via `SCStream` and `AVAssetWriter`: a fragmented QuickTime file while recording, copied into an MP4 without re-encoding afterwards
 - OCR via **Vision** (`VNRecognizeTextRequest`)
 - Editor canvas is AppKit (`NSScrollView` + custom centering clip view) hosted under SwiftUI chrome; state flows through a shared `ObservableObject`

@@ -9,11 +9,11 @@ import SwiftUI
 ///
 /// Matching works on per-row "signatures": each frame is downsampled to
 /// `buckets` grayscale columns at full row resolution. For a downward scroll
-/// of `d` pixels, `current[y] ≈ previous[y + d]`, so the best `d` minimizes
-/// the mean absolute difference over the overlap. Rows belonging to fixed
-/// chrome (sticky headers/footers) are detected early, rows that stay
-/// identical across scrolled pairs while carrying actual detail, and are
-/// excluded from matching and from appended bands so they don't repeat.
+/// of `d` pixels, `current[y] ≈ previous[y + d]`, and `bestOffset` looks for
+/// the one `d` where that is clearly true. Rows belonging to fixed bottom
+/// chrome (sticky footers) are detected early, rows that stay identical
+/// across scrolled pairs while carrying actual detail, and are excluded from
+/// appended bands so they don't repeat.
 struct ScrollStitcher {
     let width: Int
     let height: Int
@@ -33,6 +33,9 @@ struct ScrollStitcher {
     private(set) var failStreak = 0
 
     private var prevSignature: [[Float]]?
+    /// The most rows that were different when the page moved. Less than the
+    /// frame when a large part of it never moves, like a film above a list.
+    private var movingRows: Int?
     private var lastFrame: CGImage?
 
     // Frames are buffered until sticky-chrome detection locks, so fixed
@@ -43,12 +46,13 @@ struct ScrollStitcher {
     private var equalMask: [Bool]?
     private var candidateMask: [Bool]?
     private var candidateEqualMask: [Bool]?
+    /// White beside a side column looks like a bar too, until the page moves
+    /// further than what is above it. No bar is taller than this.
+    private var barLimit = Int.max
     private var detectionPairs = 0
     private let detectionPairsNeeded = 2
     private let maxPendingFrames = 6
 
-    /// Reject a match when the mean row difference exceeds this (0–255 scale).
-    private let scoreThreshold: Float = 6.0
     /// Very tall captures cost memory by area: about 100 million pixels
     /// (400 MB) is where Macs with 8 GB start to struggle.
     private var maxTotalHeight: Int { min(30_000, 100_000_000 / max(width, 1)) }
@@ -57,7 +61,7 @@ struct ScrollStitcher {
     /// that stayed equal across scrolled pairs counts only when it contains
     /// detailed fixed rows, otherwise a blank page margin would qualify.
     var bottomSkip: Int {
-        guard let equal = equalMask, let strong = fixedMask else { return 0 }
+        guard let equal = equalMask, let strong = fixedMask, barLimit > 0 else { return 0 }
         var run = 0
         var hasDetail = false
         for y in stride(from: height - 1, through: 0, by: -1) {
@@ -68,7 +72,7 @@ struct ScrollStitcher {
                 break
             }
         }
-        return hasDetail ? run : 0
+        return hasDetail ? min(run, barLimit) : 0
     }
 
     var isFull: Bool { totalHeight >= maxTotalHeight }
@@ -100,25 +104,22 @@ struct ScrollStitcher {
             return .appended(rows: height)
         }
 
-        guard let (d, score) = Self.bestOffset(prev: prev, cur: signature, fixedMask: fixedMask),
-              score < scoreThreshold
-        else {
-            // Turned around, the same search finds a page that went back. The
-            // last good frame stays the one to go on from.
-            if let (rows, score) = Self.bestOffset(prev: signature, cur: prev, fixedMask: fixedMask), score < scoreThreshold {
-                failStreak = 0
-                return .back(rows: rows)
-            }
+        guard let (d, score) = Self.bestOffset(prev: prev, cur: signature, isLost: failStreak > 0, movingRows: movingRows) else {
             failStreak += 1
             return .noMatch
         }
-
+        failStreak = 0
         if d == 0 {
-            failStreak = 0
+            // Something came in while the page stood still, like the next part
+            // of a list. From here on it looks like this.
+            if score > 0 { prevSignature = signature }
             return .unchanged
         }
-
-        failStreak = 0
+        // The last good frame stays the one to go on from.
+        if d < 0 { return .back(rows: -d) }
+        // A bar shows only when the page moved some rows. Until it is known, the
+        // first slow ones are counted together.
+        if !locked, d < 8 { return .unchanged }
 
         if locked {
             appendLocked(frame: frame, d: d)
@@ -128,6 +129,9 @@ struct ScrollStitcher {
             if detectionPairs >= detectionPairsNeeded || pending.count >= maxPendingFrames {
                 lock()
             }
+        }
+        if let first = signature.indices.first(where: { signature[$0] != prev[$0] }), let last = signature.indices.last(where: { signature[$0] != prev[$0] }) {
+            movingRows = max(movingRows ?? 0, last - first)
         }
         prevSignature = signature
         lastFrame = frame
@@ -139,6 +143,7 @@ struct ScrollStitcher {
         fixedMask = candidateMask
         equalMask = candidateEqualMask
         locked = true
+        barLimit = highestBar(at: pending.map(\.d).max() ?? 0)
         let skip = bottomSkip
         for (index, entry) in pending.enumerated() {
             if index == 0 {
@@ -151,10 +156,20 @@ struct ScrollStitcher {
         pending.removeAll()
     }
 
+    /// A page that moved by `d` is taller than that, see `bestOffset`. What is
+    /// left of the frame is all that a bar can be.
+    private func highestBar(at d: Int) -> Int { max(0, height - (d - 1) * 100 / 85) }
+
     /// Appends the new band, skipping fixed bottom chrome so it doesn't
     /// repeat mid-image; the final frame's strip is appended by `finish()`.
     private mutating func appendLocked(frame: CGImage, d: Int) {
         guard totalHeight < maxTotalHeight else { return }
+        let bar = bottomSkip
+        if highestBar(at: d) < bar, let last = lastFrame {
+            // What was taken for a bar comes next on the page.
+            barLimit = highestBar(at: d)
+            appendCopy(of: last, fromRow: height - bar, rows: bar - bottomSkip)
+        }
         let skip = bottomSkip
         let band = min(d, height - skip)
         guard band > 0 else { return }
@@ -197,6 +212,18 @@ struct ScrollStitcher {
             }
             equal[y] = (sad / Float(buckets)) < 1.0
             strong[y] = equal[y] && (maxV - minV) > 6
+        }
+
+        // A cursor or a clock changes one line of a bar. Changes in one line
+        // after the other are a list where only the numbers differ.
+        var lowest = 0, above = Int.max, changes = 0
+        for y in stride(from: height - 1, to: 0, by: -1) {
+            guard equal[y] else { break }
+            guard (0..<buckets).contains(where: { abs((cur[y][$0] - cur[y - 1][$0]) - (prev[y][$0] - prev[y - 1][$0])) >= 3 }) else { continue }
+            if changes == 0 { lowest = y }
+            if above - y > 4 { changes += 1 }
+            above = y
+            if changes >= 5, lowest - y > 120 { equal[lowest] = false; break }
         }
 
         if let candidate = candidateMask {
@@ -321,71 +348,199 @@ struct ScrollStitcher {
         return rows
     }
 
-    /// Finds the downward scroll `d` (in rows) that best aligns `cur` onto
-    /// `prev`, coarse-to-fine. Returns nil when no candidate exists.
-    static func bestOffset(prev: [[Float]], cur: [[Float]], fixedMask: [Bool]? = nil) -> (d: Int, score: Float)? {
+    /// Edges of one frame, to be looked for in the other frame. Everything is
+    /// in columns: `i` is the row plus `h` times the column.
+    private struct Side {
+        /// An edge: a `step` in brightness at `i`, and how much it counts.
+        var edges: [(i: Int, step: Float, weight: Float)] = []
+        /// The other frame: twice the same, or the range within a row of it.
+        var low: [Float], high: [Float]
+        /// Where a page that moved down by a row is over there: below or above.
+        let direction: Int
+
+        /// A few hundred edges tell as much as all of them.
+        func thinned(to count: Int) -> Side {
+            var side = self
+            side.edges = stride(from: 0, to: edges.count, by: max(1, edges.count / count)).map { edges[$0] }
+            return side
+        }
+
+        func loosened() -> Side {
+            var side = self
+            for i in 1..<(low.count - 1) {
+                side.low[i] = min(low[i - 1], low[i], low[i + 1])
+                side.high[i] = max(low[i - 1], low[i], low[i + 1])
+            }
+            return side
+        }
+    }
+
+    /// Finds how many rows further down the page `cur` is than `prev`, less
+    /// than 0 when it is further up, and the share that does not fit there.
+    /// Nil when the page is lost: no place fits clearly better than the others.
+    ///
+    /// Most rows of a list, a chat or code are empty and fit anywhere. So only
+    /// steps in brightness from one row to the next count, like the edges of
+    /// letters, and only those that are not where they were before: bars and
+    /// side columns stand still and say nothing about the page.
+    ///
+    /// Once the page is lost (`isLost`) it can be anywhere, also where it only
+    /// looks much the same. So then the place must fit better still, and share
+    /// half of what is seen: the way back leads past such a place.
+    ///
+    /// `movingRows` is how much of the frame moves with the page. When most of
+    /// that changed at once, the page did not stand still.
+    static func bestOffset(prev: [[Float]], cur: [[Float]], isLost: Bool = false, movingRows: Int? = nil) -> (d: Int, score: Float)? {
         let h = min(prev.count, cur.count)
         guard h > 40, let buckets = prev.first?.count else { return nil }
-        let maxD = Int(Double(h) * 0.85)
-        let minOverlap = max(24, Int(Double(h) * 0.12))
 
-        let before = prev.flatMap { $0 }, now = cur.flatMap { $0 }
-        let difference = UnsafeMutablePointer<Float>.allocate(capacity: buckets)
-        defer { difference.deallocate() }
-
-        func score(d: Int, step: Int) -> Float {
-            before.withUnsafeBufferPointer { a in now.withUnsafeBufferPointer { b in score(a.baseAddress!, b.baseAddress!, d: d, step: step) } }
+        func steps(_ rows: [[Float]]) -> [Float] {
+            var steps = [Float](repeating: 0, count: h * buckets)
+            for y in 1..<h { for b in 0..<buckets { steps[b * h + y] = rows[y][b] - rows[y - 1][b] } }
+            return steps
         }
-        func score(_ before: UnsafePointer<Float>, _ now: UnsafePointer<Float>, d: Int, step: Int) -> Float {
-            var total: Float = 0
-            var counted = 0
-            var y = 0
-            while y + d < h {
-                if let mask = fixedMask, y < mask.count, y + d < mask.count, mask[y] || mask[y + d] {
-                    y += step
-                    continue
+        let before = steps(prev), now = steps(cur)
+
+        var came = Side(low: before, high: before, direction: 1), went = Side(low: now, high: now, direction: -1), stayed = came
+        var inColumn = [Float](repeating: 0, count: buckets), movedInColumn = inColumn
+        var filled = [Int](repeating: 0, count: h), changed = filled
+        // Strong edges count more, but not without end: faint text counts too.
+        func weight(_ step: Float) -> Float { min(abs(step), 12) }
+        for i in 0..<(h * buckets) where before[i] != 0 || now[i] != 0 {
+            let y = i % h, b = i / h, size = max(abs(before[i]), abs(now[i]))
+            filled[y] += 1
+            inColumn[b] += weight(size)
+            guard abs(now[i] - before[i]) >= size / 2 else { stayed.edges.append((i, now[i], weight(now[i]))); continue }
+            changed[y] += 1
+            movedInColumn[b] += weight(size)
+            if now[i] != 0 { came.edges.append((i, now[i], weight(now[i]))) }
+            if before[i] != 0 { went.edges.append((i, before[i], weight(before[i]))) }
+        }
+
+        // One small thing alone on a white page, like a page number. Nothing
+        // around it stands still, so it is the page that moved.
+        if stayed.edges.isEmpty, let a = came.edges.first?.i, let b = went.edges.first?.i, abs(b - a) <= h * 85 / 100, came.edges.count == went.edges.count,
+           (came.edges.map { $0.i % h }.max()! - came.edges.map { $0.i % h }.min()!) < h / 10,
+           zip(came.edges, went.edges).allSatisfy({ $1.i - $0.i == b - a && abs($1.step - $0.step) < 2 }) { return (b - a, 0) }
+
+        /// How many rows of a bar stand still there. It covers the page, so
+        /// nothing is looked for in it. One or two changes in a few rows are a
+        /// blinking cursor; in more rows they are a list with running numbers.
+        func bar(_ rows: some Sequence<Int>) -> Int {
+            var length = 0, blinking = 0, hasDetail = false
+            for y in rows {
+                if changed[y] > 0 { blinking += 1 }
+                if changed[y] > 2 || blinking > 4 { break }
+                length += 1
+                hasDetail = hasDetail || filled[y] > 0
+            }
+            return hasDetail ? length : 0
+        }
+        let page = bar(0..<h)..<max(bar(0..<h), h - bar((0..<h).reversed()))
+        guard !page.isEmpty, let first = changed.firstIndex(where: { $0 > 0 }), let last = changed.lastIndex(where: { $0 > 0 }) else { return (0, 0) }
+
+        // A column counts by the root of what is in it, so that a film or a
+        // small overview at the side cannot outvote the page.
+        let roots = inColumn.map { max($0, 1).squareRoot() }
+        func edges(of side: Side, in page: Range<Int>) -> Side {
+            var side = side
+            side.edges = side.edges.filter { page.contains($0.i % h) }.map { ($0.i, $0.step, $0.weight / roots[$0.i / h]) }
+            return side
+        }
+
+        /// The place that fits much better than all others.
+        func clearest(_ sides: [Side], in page: Range<Int>, tolerance: Float, limit: Float) -> (d: Int, score: Float)? {
+            // A page that moved on by nearly all that is seen of it shares too
+            // little to tell.
+            let far = page.count * 85 / 100
+            var sides = sides.map { $0.thinned(to: 800) }
+            let scores = misfits(sides, h, page, far, tolerance)
+            var places: [Int] = []
+            for n in scores.indices.sorted(by: { scores[$0] < scores[$1] }) where places.allSatisfy({ abs($0 - (n - far)) > 3 }) {
+                places.append(n - far)
+                if places.count == 24 { break }
+            }
+            guard places.count > 1 else { return nil }
+            // An edge that fits at all of these says nothing about which one it
+            // is. In a list of equal lines only the running number does.
+            for s in sides.indices {
+                for e in sides[s].edges.indices {
+                    let (i, step, _) = sides[s].edges[e], y = i % h
+                    var seen = 1, fits = 0
+                    for d in places where page.contains(y + sides[s].direction * d) {
+                        let there = i + sides[s].direction * d
+                        seen += 1
+                        if max(sides[s].low[there] - step, step - sides[s].high[there]) < abs(step) * tolerance { fits += 1 }
+                    }
+                    sides[s].edges[e].weight *= 1 - Float(fits) / Float(seen)
                 }
-                var sad: Float = 0
-                vDSP_vsub(before + (y + d) * buckets, 1, now + y * buckets, 1, difference, 1, vDSP_Length(buckets))
-                vDSP_svemg(difference, 1, &sad, vDSP_Length(buckets))
-                // Cap each row's contribution: undetected fixed chrome
-                // (sticky headers/footers) is a minority of rows and must not
-                // sink an otherwise perfect alignment.
-                total += min(sad / Float(buckets), 24)
-                counted += 1
-                y += step
             }
-            guard counted * step >= minOverlap else { return .greatestFiniteMagnitude }
-            return total / Float(counted)
+            let better = misfits(sides, h, page, far, tolerance)
+            places.sort { better[$0 + far] < better[$1 + far] }
+            guard better[places[0] + far] < better[places[1] + far] * limit, !isLost || abs(places[0]) <= page.count / 2 else { return nil }
+            let d = (max(-far, places[0] - 3)...min(far, places[0] + 3)).min { better[$0 + far] < better[$1 + far] }!
+            return (d, better[d + far])
         }
 
-        // Every candidate offset is evaluated with sparse row sampling first.
-        // Sampling can alias against periodic content (text line heights,
-        // stripes), producing spurious zero scores at nearby offsets, so all
-        // near-tied candidates are re-scored over every overlap row and the
-        // best confirmed one wins.
-        var sampled = [Float](repeating: .greatestFiniteMagnitude, count: maxD + 1)
-        var bestSampled = Float.greatestFiniteMagnitude
-        for d in 0...maxD {
-            sampled[d] = score(d: d, step: 3)
-            bestSampled = min(bestSampled, sampled[d])
+        let moved = [edges(of: came, in: page), edges(of: went, in: page)], limit: Float = isLost ? 0.4 : 0.6
+        if let found = clearest(moved, in: page, tolerance: 0.25, limit: limit) { return found }
+        // Drawn a part of a pixel lower, an edge can be one row off.
+        if let (d, score) = clearest(moved.map { $0.loosened() }, in: page, tolerance: 0.6, limit: 0.35) {
+            if abs(d) <= 1 { return (0, 0) }
+            let exact = misfits(moved.map { $0.thinned(to: 800) }, h, page, h, 0.25)
+            return ((d - 1...d + 1).min { exact[$0 + h] < exact[$1 + h] }!, score)
         }
-        guard bestSampled.isFinite else { return nil }
+        // Moved on by ten lines, only the first digit of their numbers is not
+        // where it was. Then the rest counts too.
+        if let found = clearest(moved + [edges(of: stayed, in: page)], in: page, tolerance: 0.25, limit: limit), abs(found.d) > 3 { return found }
 
-        var bestD = -1
-        var bestConfirmed = Float.greatestFiniteMagnitude
-        var candidates = 0
-        for d in 0...maxD where sampled[d] <= bestSampled + 0.5 {
-            candidates += 1
-            if candidates > 48 { break }
-            let confirmed = score(d: d, step: 1)
-            if confirmed < bestConfirmed {
-                bestConfirmed = confirmed
-                bestD = d
+        // Or the page stands still, and only a part of it is different, like a
+        // film. What is above and below that must not fit anywhere else: equal
+        // lines do, and a side column says nothing about the page.
+        let share = zip(movedInColumn, roots).reduce(0) { $0 + $1.0 / $1.1 } / roots.reduce(0, +), reach = last - first, moving = min(movingRows ?? h, h)
+        guard share < 0.5, reach < moving * 3 / 10 else { return nil }
+        if reach < moving / 10 { return (0, share) }
+        var rest = edges(of: stayed, in: 0..<h)
+        rest.edges = rest.edges.filter { movedInColumn[$0.i / h] > 0 && !(first - reach / 8...last + reach / 8).contains($0.i % h) }
+            .map { ($0.i, $0.step, $0.weight * movedInColumn[$0.i / h] / inColumn[$0.i / h]) }
+        return clearest([rest], in: 0..<h, tolerance: 0.25, limit: 0.38)?.d == 0 ? (0, share) : nil
+    }
+
+    /// The share that does not fit, for each offset from `-far` to `far`.
+    private static func misfits(_ sides: [Side], _ h: Int, _ page: Range<Int>, _ far: Int, _ tolerance: Float) -> [Float] {
+        // `sums` holds where a weight begins and ends, `wrong` half of it, more
+        // or less: whole columns at once are many times faster.
+        var sums = [Float](repeating: 0, count: 2 * far + 2), wrong = sums, total: Float = 0, count = 0
+        let gap = UnsafeMutablePointer<Float>.allocate(capacity: 2 * h), other = gap + h
+        defer { gap.deallocate() }
+        wrong.withUnsafeMutableBufferPointer { wrong in
+            for side in sides {
+                side.low.withUnsafeBufferPointer { low in side.high.withUnsafeBufferPointer { high in
+                    for (i, step, weight) in side.edges {
+                        let y = i % h, from = max(page.lowerBound, y - far), rows = min(page.upperBound, y + far + 1) - from
+                        let n = vDSP_Length(rows), there = i - y + from, at = wrong.baseAddress! + far + (from - y) * side.direction
+                        var less = -step, step = step, minus: Float = -1, limit = abs(step) * tolerance, half = weight / 2
+                        vDSP_vsadd(low.baseAddress! + there, 1, &less, gap, 1, n)
+                        vDSP_vsmsa(high.baseAddress! + there, 1, &minus, &step, other, 1, n)
+                        vDSP_vmax(gap, 1, other, 1, gap, 1, n)
+                        vDSP_vthrsc(gap, 1, &limit, &half, gap, 1, n)
+                        vDSP_vadd(at, side.direction, gap, 1, at, side.direction, n)
+                        let start = far + (side.direction > 0 ? from - y : y - from - rows + 1)
+                        sums[start] += weight
+                        sums[start + rows] -= weight
+                        total += weight
+                        count += 1
+                    }
+                } }
             }
         }
-        guard bestD >= 0, bestConfirmed.isFinite else { return nil }
-        return (bestD, bestConfirmed)
+        // As if some more did not fit: a few edges alone prove little.
+        let doubt = total * (0.03 + 16 / Float(max(count, 1)))
+        var sum: Float = 0
+        return (0...2 * far).map { n in
+            sum += sums[n]
+            return (doubt + wrong[n] + sum / 2) / (doubt + sum)
+        }
     }
 
     /// Deep-copies `rows` rows starting at top-down row `fromRow` so the
