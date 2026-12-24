@@ -426,13 +426,18 @@ final class HistoryService: ObservableObject {
         items[index].thumbnail = thumbnail
         items[index].revision += 1
         // Dragging it out must give the edited version from now on.
-        let item = items[index], file = exportFile(for: item)
-        try? FileManager.default.removeItem(at: file)
-        _ = writeExport(image, of: item)
+        let item = items[index], export = exportFile(for: item), options = exportOptions
+        try? FileManager.default.removeItem(at: export)
         PinnedPicture.refresh(item.id, image)
         let document = documentURL(for: item), marks = version(of: item)
         let whole = wholeFile(for: item), needsWhole = AnnotationStore.isIncomplete(document), points = image.size
         inOrder(item.id) { [self] in
+            let data = await Task.detached(priority: .userInitiated) { ImageEncoder.data(for: cgImage, pointSize: points, options: options) }.value
+            // Edited again meanwhile: this would be the old picture with a new date.
+            if let data, version(of: item) == marks, held[item.id] == nil, options == exportOptions {
+                try? FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
+                try? ScreenshotMark.write(data, to: export, isScreenshot: item.isScreenshot)
+            }
             await Task.detached(priority: .userInitiated) {
                 guard needsWhole else { return _ = try? FileManager.default.removeItem(at: whole) }
                 try? ImageEncoder.losslessPNG(for: cgImage, pointSize: points)?.write(to: whole, options: .atomic)

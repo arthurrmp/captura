@@ -147,6 +147,9 @@ extension AppState {
                 // Stopped in Shortcuts.
                 captureService.dismissSelectionUI()
                 CaptureModePicker.hide()
+                CountdownHUD.cancel()
+                ScrollCaptureController.active?.cancel()
+                RecordingController.cancelSetup()
                 throw error
             }
             still = request.isTaking || isBusy?() ?? captureUIBusy ? 0 : still + 1

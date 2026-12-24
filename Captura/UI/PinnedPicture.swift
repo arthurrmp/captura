@@ -158,8 +158,8 @@ private final class PinnedPictureModel: ObservableObject {
 
     /// A long page can have ten times the pixels of the screen.
     private static func light(_ image: NSImage) -> NSImage {
-        guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil), max(source.width, source.height) > 5_000 else { return image }
-        let factor = 5_000 / CGFloat(max(source.width, source.height))
+        guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil), max(source.width, source.height) > 8_000 else { return image }
+        let factor = 8_000 / CGFloat(max(source.width, source.height))
         return NSImage(cgImage: ImageEncoder.scaled(source, width: Int(CGFloat(source.width) * factor), height: Int(CGFloat(source.height) * factor)), size: image.size)
     }
 }

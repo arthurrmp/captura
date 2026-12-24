@@ -236,7 +236,7 @@ final class CaptureService {
             image = try await Self.still(filter, area: area, pixels: Self.pixels(points, filter))
         }
         let scale = CGFloat(image.width) / points.width
-        let final = roundedCorners ? Self.applyRoundedCorners(to: image, pointRadius: 10, pixelScale: scale) ?? image : image
+        let final = roundedCorners ? await Task.detached(priority: .userInitiated) { Self.applyRoundedCorners(to: image, pointRadius: 10, pixelScale: scale) ?? image }.value : image
         return Capture(image: NSImage(cgImage: final, size: points))
     }
 
@@ -255,7 +255,7 @@ final class CaptureService {
 
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         let margin = Self.shadowMargin
-        if shadow, let padded = Self.applyShadowBackdrop(to: image, pointPadding: margin, pixelScale: scale) {
+        if shadow, let padded = await Task.detached(priority: .userInitiated, operation: { Self.applyShadowBackdrop(to: image, pointPadding: margin, pixelScale: scale) }).value {
             let size = NSSize(width: frame.width + 2 * margin, height: frame.height + 2 * margin)
             return Capture(image: NSImage(cgImage: padded, size: size), shadowMargin: margin)
         }
@@ -397,7 +397,7 @@ final class CaptureService {
         return content.applications.filter { $0.bundleIdentifier == bundleID }
     }
 
-    private static func applyRoundedCorners(to image: CGImage, pointRadius: CGFloat, pixelScale: CGFloat) -> CGImage? {
+    nonisolated private static func applyRoundedCorners(to image: CGImage, pointRadius: CGFloat, pixelScale: CGFloat) -> CGImage? {
         let width = image.width
         let height = image.height
         let pixelRadius = pointRadius * pixelScale
@@ -421,7 +421,7 @@ final class CaptureService {
         return context.makeImage()
     }
 
-    private static func applyShadowBackdrop(to image: CGImage, pointPadding: CGFloat, pixelScale: CGFloat) -> CGImage? {
+    nonisolated private static func applyShadowBackdrop(to image: CGImage, pointPadding: CGFloat, pixelScale: CGFloat) -> CGImage? {
         let pad = pointPadding * pixelScale
         let newWidth = image.width + Int(pad * 2)
         let newHeight = image.height + Int(pad * 2)

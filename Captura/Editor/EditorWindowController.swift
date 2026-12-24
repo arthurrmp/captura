@@ -169,7 +169,7 @@ final class EditorWindowController: NSWindowController {
         canvasView.backgroundPadding = CGFloat(state.backgroundPadding)
 
         state.backdropImage = Self.backdrop(canvasView.pictureForBackground)
-        state.glow = Self.backdrop(canvasView.image, side: 8)
+        state.glow = Self.backdrop(Self.backdrop(canvasView.image), side: 8)
 
         canvasView.onAnnotationsChanged = { [weak self] in
             guard let self else { return }
@@ -190,7 +190,7 @@ final class EditorWindowController: NSWindowController {
             // The glow looks glitchy when built from a transparent image
             // (after subject lift); keep the last opaque one.
             if !canvasView.imageHasTransparency {
-                state.glow = Self.backdrop(image, side: 8)
+                state.glow = Self.backdrop(Self.backdrop(image), side: 8)
             }
             state.isSubjectLifted = image === liftSession?.lifted
             showStyle() // sizes go with the size of the picture
@@ -252,7 +252,8 @@ final class EditorWindowController: NSWindowController {
     private static func backdrop(_ image: NSImage, side: CGFloat = 480) -> NSImage {
         guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return image }
         let factor = min(1, side / CGFloat(max(source.width, source.height, 1)))
-        let small = ImageEncoder.scaled(source, width: max(1, Int(CGFloat(source.width) * factor)), height: max(1, Int(CGFloat(source.height) * factor)))
+        // Looking for see-through pixels first would take longer than this.
+        let small = ImageEncoder.scaled(source, width: max(1, Int(CGFloat(source.width) * factor)), height: max(1, Int(CGFloat(source.height) * factor)), alpha: true)
         return NSImage(cgImage: small, size: NSSize(width: small.width, height: small.height))
     }
 

@@ -163,6 +163,9 @@ final class CaptureModePicker {
         }
     }
 
+    /// Video can be chosen again in a bar that is open.
+    static func recordingEnded() { current?.model.canRecord = true }
+
     /// Pointer over the bar: bring it to full opacity while it's being used,
     /// back to resting translucency when left alone.
     fileprivate static func setBarHovered(_ hovered: Bool) {

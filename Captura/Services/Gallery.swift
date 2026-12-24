@@ -96,6 +96,7 @@ enum Gallery {
         if only.contains("card-real") { await realCard(state) }
         if wants("pinned") { await pinned(state) }
         if only.contains("old") { await oldRecents(state) }
+        if only.contains("speed") { await speed(state) }
         if wants("recents") { await recents(state) }
         if wants("text") { await text(state) }
         if wants("open") { await open(state) }
@@ -760,6 +761,35 @@ enum Gallery {
         check("tab passes over video", changed == [.scroll])
         if let bar { await picture("modes-recording", around: bar.frame.insetBy(dx: -20, dy: -20)) }
         CaptureModePicker.hide()
+    }
+
+    /// How long the app stands still with a picture of a 5K display.
+    private static func speed(_ state: AppState) async {
+        func time(_ name: String, _ work: () -> Void) {
+            let start = CACurrentMediaTime()
+            work()
+            print("speed: \(name) \(Int((CACurrentMediaTime() - start) * 1000)) ms")
+        }
+        let large = SamplePicture.draw(NSSize(width: 2560, height: 1440)) { _ in SamplePicture.page.draw(in: NSRect(x: 0, y: 0, width: 2560, height: 1440)) }
+        let history = state.historyService
+        var item: HistoryItem?
+        time("record") { item = history.record(Capture(image: large, source: "Lake")) }
+        guard let item else { return }
+        await RunningWrites.finish()
+        for _ in 0..<2 {
+            var editor: EditorWindowController?
+            time("open the editor") { editor = EditorWindowController(image: large, ocrService: OCRService(), preferences: state.preferences, documentURL: history.documentURL(for: item), copiesOnOpen: false) }
+            guard let editor else { return }
+            history.follow(editor, of: item)
+            time("show it") { editor.showWindow(nil) }
+            await wait(0.5)
+            time("one mark") { editor.testCanvas.addAnnotation(RectangleAnnotation(bounds: CGRect(x: 100, y: 100, width: 900, height: 500), color: .systemRed, strokeWidth: 6)) }
+            time("close it") { editor.window?.close() }
+            await RunningWrites.finish()
+        }
+        time("a file to drag") { _ = history.exportURL(for: item) }
+        time("keep on top") { state.keepOnTop(item) }
+        time("copy") { state.copy(item, to: Clipboard.pasteboard) }
     }
 
     /// An update must not lose or change what people already have. Give it a

@@ -12,7 +12,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// saved, and pictures that are being written get a moment.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         EditorWindowController.closeAll()
-        guard RecordingController.active != nil || RunningWrites.count > 0 else { return .terminateNow }
+        // The page so far goes to Recents, as with Escape.
+        ScrollCaptureController.active?.cancel()
+        guard RecordingController.active != nil || ScrollCaptureController.active != nil || RunningWrites.count > 0 else { return .terminateNow }
         Task { @MainActor in await RecordingController.finishBeforeQuit() }
         var end: Date?
         // A timer, not a task: when the quit itself comes from a task, no other
@@ -24,7 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // a shutdown.
                 let last = end ?? Date().addingTimeInterval(5)
                 end = last
-                guard RunningWrites.count == 0 || Date() > last else { return }
+                guard RunningWrites.count == 0 && ScrollCaptureController.active == nil || Date() > last else { return }
                 timer.invalidate()
                 NSApp.reply(toApplicationShouldTerminate: true)
             }

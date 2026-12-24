@@ -61,7 +61,7 @@ enum HUD {
         dismissTask = Task {
             let pointer = NSEvent.mouseLocation
             try? await Task.sleep(for: .seconds(duration))
-            while untilSeen, !Task.isCancelled, NSEvent.mouseLocation == pointer { try? await Task.sleep(for: .seconds(0.5)) }
+            if untilSeen, !Task.isCancelled, NSEvent.mouseLocation == pointer { await pointerMoves() }
             guard !Task.isCancelled else { return }
             NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.3
@@ -71,6 +71,20 @@ enum HUD {
                 if panel === newPanel { panel = nil }
             })
         }
+    }
+}
+
+extension HUD {
+    /// Waits for the next move, without looking again and again.
+    private static func pointerMoves() async {
+        var monitors: [Any] = []
+        let moves = AsyncStream<Void> { moved in
+            let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .leftMouseDragged]
+            if let everywhere = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { _ in moved.yield() }) { monitors.append(everywhere) }
+            if let here = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { moved.yield(); return $0 }) { monitors.append(here) }
+        }
+        for await _ in moves { break }
+        monitors.forEach(NSEvent.removeMonitor)
     }
 }
 

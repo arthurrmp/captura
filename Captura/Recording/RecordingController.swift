@@ -201,6 +201,9 @@ final class RecordingController {
         guard RecordingController.active === self else { await recorder.cancel(); return }
         // From here on Escape belongs to what is being recorded.
         releaseEscape()
+        observers.append((.default, NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.noticeWindows() }
+        }))
         Haptics.tap()
         model.hasMicrophone = preferences.recordMicrophone
         model.start()
@@ -215,8 +218,19 @@ final class RecordingController {
         if interruption != nil { stop() }
     }
 
+    private var shownWindows: Set<CGWindowID> = []
+
+    /// A new window of Captura that belongs in the video.
+    private func noticeWindows() {
+        guard Self.isRecording, let recorder else { return }
+        let now = CaptureService.documentWindows(), isNew = !now.isSubset(of: shownWindows)
+        shownWindows = now
+        if isNew { Task { await recorder.lookAgain() } }
+    }
+
     private func everySecond() {
         updateStatusItem()
+        noticeWindows()
         // macOS goes on recording the last picture of a closed window.
         if case .window = target, StopReason.isGone(target) { return interrupted(nil) }
         if RecordingFiles.freeSpace(at: RecordingFiles.workingDirectory) < Self.minimumFreeSpace {
@@ -258,6 +272,11 @@ final class RecordingController {
         case .countdown, .starting: active.close()
         default: active.stop()
         }
+    }
+
+    /// Only before it records.
+    static func cancelSetup() {
+        if isPreparing { active?.close() }
     }
 
     func stop() {
@@ -343,6 +362,7 @@ final class RecordingController {
         lock?.release()
         lock = nil
         if Self.active === self { Self.active = nil }
+        CaptureModePicker.recordingEnded()
         finishWaiters.forEach { $0.resume() }
         finishWaiters.removeAll()
     }

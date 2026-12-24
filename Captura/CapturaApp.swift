@@ -395,7 +395,8 @@ final class AppState: ObservableObject {
             if await ScreenPermissions.isReason(for: error) {
                 showOnboarding(startAtPermission: true)
             } else {
-                HUD.show(icon: "exclamationmark.triangle", "Capture failed, please try again")
+                // Without an error, what was chosen is not there any more.
+                HUD.show(icon: "exclamationmark.triangle", error == nil ? "That is not on the screen any more" : "The picture could not be taken. Please try again", duration: 3)
             }
         }
     }
@@ -583,7 +584,7 @@ final class AppState: ObservableObject {
         requireScreenAccess { [weak self] in
             guard let self else { return }
             guard let last = captureService.lastRegion else {
-                HUD.show(icon: "rectangle.dashed", "No previous area capture")
+                HUD.show(icon: "rectangle.dashed", "There is no earlier area yet")
                 return
             }
             switch SelectedRegion.today(last, on: NSScreen.screens.map { ($0.displayID, $0.frame, $0.backingScaleFactor) }) {
@@ -606,7 +607,8 @@ final class AppState: ObservableObject {
         guard !captureUIBusy else { return }
         requireScreenAccess { [weak self] in
             guard let self else { return }
-            captureService.selectPicture(areaOnly: true, freezes: captureDelay == 0, cursor: .textCapture) { [weak self] choice in
+            // The delay is for pictures: text is always what is there now.
+            captureService.selectPicture(areaOnly: true, freezes: true, cursor: .textCapture) { [weak self] choice in
                 CaptureModePicker.hide()
                 guard let self, let choice else { return }
                 request?.isTaking = true
@@ -656,7 +658,8 @@ final class AppState: ObservableObject {
                     onChangeTarget: { [weak self] in self?.startRecording() }
                 ) { [weak self] url, endedByItself in
                     guard let self else { return }
-                    openRecording(url, takesKeyboard: !endedByItself)
+                    // Nor from somebody who is choosing the next picture.
+                    openRecording(url, takesKeyboard: !endedByItself && !captureUIBusy)
                     await historyService.addRecording(url)
                 }
             }

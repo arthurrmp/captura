@@ -193,6 +193,8 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         config.captureMicrophone = settings.microphone
         config.microphoneCaptureDeviceID = settings.microphoneID
         self.config = config
+        if case .region(let region) = target { displayID = region.displayID }
+        if case .screen(let id) = target { displayID = id }
 
         try prepareWriter(size: size)
 
@@ -215,6 +217,18 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
 
     /// ScreenCaptureKit does not keep the color it is given.
     private static let graphite = Design.hex(0x17181B).cgColor
+
+    /// The display that is recorded; nil for a window.
+    private var displayID: CGDirectDisplayID?
+
+    /// What is left out was decided at the start. An editor that was opened, or
+    /// a picture that was put on top since then, is on the screen and belongs
+    /// in the video.
+    func lookAgain() async {
+        guard let stream, let displayID, let content = try? await CaptureService.shareableContent(),
+              let display = content.displays.first(where: { $0.displayID == displayID }) else { return }
+        try? await stream.updateContentFilter(CaptureService.filter(display, in: content, video: true, hidesDesktopFiles: settings.hidesDesktopFiles))
+    }
 
     /// Goes on with another microphone, in the same file.
     func useMicrophone(_ id: String) async throws {
