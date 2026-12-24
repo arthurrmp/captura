@@ -21,7 +21,7 @@ extension AppState {
     /// The file in the person's folder. Nil after a message that says why not.
     func saveToFolder(_ item: HistoryItem) async -> URL? {
         await historyService.save(item, to: preferences.saveDirectory) { [weak self] image, name in
-            await self?.save(image, name: name)
+            await self?.save(image, name: name, isScreenshot: item.isScreenshot)
         }
     }
 

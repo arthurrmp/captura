@@ -89,6 +89,9 @@ enum Gallery {
         if only.contains("card-real") { await realCard(state) }
         if wants("pinned") { await pinned(state) }
         if wants("recents") { await recents(state) }
+        if wants("text") { await text(state) }
+        if wants("open") { await open(state) }
+        if only.contains("shortcuts") { await shortcuts(state) }
         if only.contains("quit") || only.contains("quit-stuck") { await quit(state) }
         if wants("record") { await record(state) }
         if wants("scroll") { await scroll() }
@@ -730,6 +733,194 @@ enum Gallery {
         await picture("recents-menu", around: window.frame.insetBy(dx: -36, dy: -36))
         window.orderOut(nil)
         await self.window("recents-settings", settings(state, tab: 0))
+    }
+
+    /// What people read while text is copied, with made-up readers.
+    private static func text(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") text: \(name) \(detail)") }
+        struct Broken: Error {}
+        let board = NSPasteboard(name: .init("captura-test-\(UUID().uuidString)")), real = state.ocrService.reader, image = SamplePicture.page
+        defer { board.releaseGlobally(); state.ocrService.reader = real }
+        @Sendable func line(_ text: String) -> RecognizedTextBlock { RecognizedTextBlock(text: text, bounds: CGRect(x: 0, y: 0, width: 300, height: 30), confidence: 1) }
+        func reader(codes: [String] = [], slow: Double = 0, _ accurate: @escaping @Sendable () throws -> [RecognizedTextBlock]) {
+            state.ocrService.reader = TextReader(codes: { _ in codes }, fast: nil, accurate: { _ in try accurate() }, prepare: { try? await Task.sleep(for: .seconds(slow)) })
+        }
+
+        reader { [] }
+        await state.copyText(in: image, to: board)
+        check("nothing there", HUD.message == "No text found" && board.string(forType: .string) == nil, HUD.message)
+        reader { throw Broken() }
+        await state.copyText(in: image, to: board)
+        check("a failure says so", HUD.message == "Could not read the text", HUD.message)
+        await wait(0.4)
+        await picture("text-failed", around: bottomStrip(width: 520))
+        reader(slow: 2.2) { [line("Hello")] }
+        let slow = Task { await state.copyText(in: image, to: board) }
+        await wait(0.6)
+        check("quiet for the first second", HUD.message == "Could not read the text")
+        await wait(1)
+        check("then it says what it does", HUD.message == "Reading text", HUD.message)
+        await picture("text-reading", around: bottomStrip(width: 520))
+        _ = await slow.value
+        check("and the text comes", HUD.message == "Copied 5 characters" && board.string(forType: .string) == "Hello", HUD.message)
+        reader(codes: ["https://example.com/menu"]) { [line("Scan me")] }
+        await state.copyText(in: image, to: board)
+        check("a link", HUD.message == "Link copied" && board.string(forType: .string) == "https://example.com/menu", HUD.message)
+        await wait(0.4)
+        await picture("text-link", around: bottomStrip(width: 520))
+        reader(codes: ["WIFI:S:Lake;T:WPA;P:boat;;"]) { [] }
+        await state.copyText(in: image, to: board)
+        check("another code", HUD.message == "Code copied", HUD.message)
+        await wait(1.2)
+        check("Reading text does not come late", HUD.message == "Code copied", HUD.message)
+        for window in NSApp.windows where window !== backdrop && window is NSPanel { window.orderOut(nil) }
+    }
+
+    /// Files from Finder, sent to this app the way macOS does it, and a copied
+    /// picture on a clipboard of its own.
+    private static func open(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") open: \(name) \(detail)") }
+        func editors() -> [NSWindow] { NSApp.windows.filter { $0.windowController is EditorWindowController && $0.isVisible } }
+        let history = state.historyService, files = TestRun.folder.appendingPathComponent("Finder", isDirectory: true)
+        try? FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        func file(_ name: String, _ image: NSImage) -> URL {
+            let url = files.appendingPathComponent(name)
+            try? ImageEncoder.data(for: image.cgImage(forProposedRect: nil, context: nil, hints: nil)!, pointSize: image.size, options: .init(format: .jpg))?.write(to: url)
+            return url
+        }
+        func send(_ urls: [URL]) async {
+            let list = NSAppleEventDescriptor.list()
+            for (index, url) in urls.enumerated() { list.insert(NSAppleEventDescriptor(fileURL: url), at: index + 1) }
+            let event = NSAppleEventDescriptor.appleEvent(
+                withEventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEOpenDocuments), targetDescriptor: .currentProcess(),
+                returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
+            )
+            event.setParam(list, forKeyword: keyDirectObject)
+            _ = try? event.sendEvent(options: .noReply, timeout: 5)
+            await wait(1.5)
+        }
+        // Opened together with the app, before there was anybody to ask.
+        if let launch = ProcessInfo.processInfo.environment["CAPTURA_TEST_FILE"].map(URL.init(fileURLWithPath:)) {
+            await wait(1)
+            check("the file that started Captura opens", editors().count == 1 && history.items.first?.id == launch.deletingPathExtension().lastPathComponent + ".png", "\(history.items.map(\.id))")
+            return
+        }
+
+        let lake = file("The lake.jpg", SamplePicture.hills(NSSize(width: 900, height: 600))), before = try? Data(contentsOf: lake)
+        await send([lake])
+        check("Open With opens the editor", editors().count == 1, "\(editors().count)")
+        check("it is in Recents under its own name", history.items.map(\.id) == ["The lake.png"], "\(history.items.map(\.id))")
+        await send([lake])
+        check("the same file again is the same picture", editors().count == 1 && history.items.count == 1)
+        await send([file("One.jpg", SamplePicture.page), file("Two.jpg", SamplePicture.page)])
+        let places = Set(editors().map { "\($0.frame.origin)" })
+        check("several files, next to each other", editors().count == 3 && places.count == 3 && history.items.count == 3, "\(places)")
+        await picture("open-several", around: editors().reduce(NSRect.null) { $0.union($1.frame) }.insetBy(dx: -30, dy: -30))
+        if let item = history.items.last, let editor = EditorWindowController.window(documentURL: history.documentURL(for: item))?.windowController as? EditorWindowController {
+            editor.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 0, y: 0, width: 200, height: 100)))
+        }
+        EditorWindowController.closeAll()
+        await RunningWrites.finish()
+        check("the file of the person is not changed", (try? Data(contentsOf: lake)) == before && ((try? FileManager.default.contentsOfDirectory(atPath: files.path)) ?? []).count == 3)
+
+        let broken = files.appendingPathComponent("A very long name of a picture that is not one at all.png")
+        try? Data("no".utf8).write(to: broken)
+        await send([broken])
+        check("a broken file says so", HUD.message.hasSuffix("could not be opened") && HUD.message.count < 60 && editors().isEmpty, HUD.message)
+        await picture("open-broken", around: bottomStrip(width: 620))
+        await send([broken, files.appendingPathComponent("gone.png")])
+        check("two at once are one message", HUD.message == "2 pictures could not be opened", HUD.message)
+
+        // The row in the menu.
+        let board = CopiedPicture.board
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        history.galleryItems(pictures())
+        await window("open-menu-without", panel(MenuBarView().environmentObject(state), radius: 14))
+        board.setData(try! Data(contentsOf: lake), forType: .init("public.jpeg"))
+        await window("open-menu", panel(MenuBarView().environmentObject(state), radius: 14))
+        history.galleryItems([])
+        await state.editCopiedPicture()
+        await wait(0.6)
+        check("the copied picture opens", editors().count == 1 && history.items.first?.id.hasPrefix("Picture 20") == true && history.items.first?.isScreenshot == false, "\(history.items.map(\.id))")
+        EditorWindowController.closeAll()
+        board.clearContents()
+        await state.editCopiedPicture()
+        check("nothing there any more", HUD.message == "The copied picture could not be opened", HUD.message)
+        await RunningWrites.finish()
+        for window in NSApp.windows where window !== backdrop && window is NSPanel { window.orderOut(nil) }
+    }
+
+    /// The actions of the Shortcuts app, with a person who chooses and one
+    /// who changes their mind. Takes a small picture of the real screen.
+    private static func shortcuts(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") shortcuts: \(name) \(detail)") }
+        let board = NSPasteboard(name: .init("captura-test-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        state.preferences.copyToClipboardAfterCapture = false
+        var overlay: SelectionOverlayView? {
+            NSApp.windows.filter { $0.isVisible && !$0.ignoresMouseEvents }.compactMap { $0.contentView as? SelectionOverlayView }.first
+        }
+        func drag() async {
+            for _ in 0..<30 where overlay == nil { await wait(0.1) }
+            await wait(0.3)
+            guard let window = overlay?.window else { return }
+            for (type, point) in [(NSEvent.EventType.leftMouseDown, NSPoint(x: 300, y: 300)), (.leftMouseDragged, NSPoint(x: 350, y: 340)), (.leftMouseDragged, NSPoint(x: 420, y: 380)), (.leftMouseUp, NSPoint(x: 420, y: 380))] {
+                NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                ).map(window.sendEvent)
+                await wait(0.05)
+            }
+        }
+        func problem(_ work: () async throws -> Void) async -> ShortcutProblem? {
+            do { try await work(); return nil } catch { return error as? ShortcutProblem }
+        }
+
+        state.captureService.lastRegion = nil
+        check("no earlier area", await problem { _ = try await state.screenshot(of: .same) } == .noArea)
+        check("nothing to stop", await problem { _ = try await state.endRecording() } == .notRecording)
+
+        let area = Task { try await state.screenshot(of: .area) }
+        for _ in 0..<30 where overlay == nil { await wait(0.1) }
+        check("it asks the person", overlay != nil && CaptureModePicker.selectedMode == .photo)
+        check("a second one hears that Captura is busy", await problem { _ = try await state.screenshot(of: .screen) } == .busy)
+        await wait(1.5)
+        await drag()
+        let file = try? await area.value
+        let size = file.flatMap { NSImage(contentsOf: $0)?.size }
+        check("the picture comes back as a file", size.map { abs($0.width - 120) < 2 && abs($0.height - 80) < 2 } == true && file.map(ScreenshotMark.isOn) == true, "\(file?.lastPathComponent ?? "none") \(String(describing: size))")
+        check("and it is a normal screenshot", state.historyService.items.count == 1)
+        CaptureCard.close()
+        let again = try? await state.screenshot(of: .same)
+        check("the same area again needs no choice", again != nil && again != file && state.historyService.items.count == 2)
+        CaptureCard.close()
+
+        let canceled = Task { await problem { _ = try await state.screenshot(of: .window) } }
+        for _ in 0..<30 where overlay == nil { await wait(0.1) }
+        overlay?.onCancel?()
+        let start = Date(), answer = await canceled.value
+        check("a cancel comes back quickly, in plain words", answer == .canceled && Date().timeIntervalSince(start) < 2, String(localized: ShortcutProblem.canceled.localizedStringResource))
+
+        state.ocrService.reader = TextReader(codes: { _ in [] }, fast: nil, accurate: { _ in
+            [RecognizedTextBlock(text: "Hello", bounds: CGRect(x: 0, y: 0, width: 90, height: 30), confidence: 1)]
+        }, prepare: { try? await Task.sleep(for: .seconds(2)) })
+        let words = Task { try await state.screenText(to: board) }
+        await drag()
+        check("the text comes back, also when it takes long", (try? await words.value) == "Hello" && board.string(forType: .string) == "Hello")
+        state.ocrService.reader = TextReader(codes: { _ in [] }, fast: nil, accurate: { _ in [] }, prepare: {})
+        let none = Task { await problem { _ = try await state.screenText(to: board) } }
+        await drag()
+        check("no text is said", await none.value == .noText)
+
+        let video = Task { await problem { try await state.beginRecording() } }
+        for _ in 0..<30 where overlay == nil { await wait(0.1) }
+        check("recording asks what to record", CaptureModePicker.selectedMode == .video)
+        overlay?.onCancel?()
+        check("and can be canceled", await video.value == .canceled)
+        check("nothing is left waiting", state.request == nil && !state.captureUIBusy)
+        await RunningWrites.finish()
+        for window in NSApp.windows where window !== backdrop && window is NSPanel { window.orderOut(nil) }
     }
 
     /// Quits for real, right after a large screenshot and with marks that are

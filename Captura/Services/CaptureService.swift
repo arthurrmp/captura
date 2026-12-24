@@ -38,8 +38,14 @@ struct Capture {
     /// points on each side. Zero for everything else.
     var shadowMargin: CGFloat = 0
     var date = Date()
+    /// Its own name, for a picture that comes from a file.
+    var title: String?
+    var isScreenshot = true
 
-    var name: String { CaptureName.make(source, date: date) }
+    var name: String {
+        let own = title.map { String($0.drop { $0 == "." }.prefix(100)) } ?? ""
+        return own.isEmpty ? CaptureName.make(source, date: date) : own
+    }
 }
 
 /// A window of Captura that is a normal thing on the screen, so it is in

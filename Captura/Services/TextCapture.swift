@@ -1,0 +1,42 @@
+import AppKit
+
+/// Text and codes from the screen, straight to the clipboard.
+@MainActor
+extension AppState {
+    /// Copies it and says so, or says why there is nothing.
+    @discardableResult
+    func copyText(in image: NSImage, to pasteboard: NSPasteboard = .general) async -> Result<String, ShortcutProblem> {
+        let slow = Task {
+            try await Task.sleep(for: .seconds(1))
+            HUD.show(icon: "text.viewfinder", "Reading text", duration: 180)
+        }
+        let found = try? await ocrService.find(in: image)
+        slow.cancel()
+
+        let text: String
+        switch found {
+        case .text(let words): text = words
+        case .codes(let codes): text = codes.joined(separator: "\n")
+        case .nothing:
+            HUD.show(icon: "text.magnifyingglass", "No text found")
+            return .failure(.noText)
+        case nil:
+            HUD.show(icon: "exclamationmark.triangle", "Could not read the text")
+            return .failure(.unreadable)
+        }
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        if case .codes(let codes) = found {
+            // Never opened by itself: nobody can see where a code leads.
+            let kind = codes.allSatisfy(Self.isLink) ? "Link" : "Code"
+            HUD.show(icon: "qrcode", codes.count == 1 ? "\(kind) copied" : "\(codes.count) \(kind.lowercased())s copied")
+        } else {
+            HUD.show(icon: "doc.on.clipboard.fill", "Copied \(text.count) characters")
+        }
+        return .success(text)
+    }
+
+    private static func isLink(_ text: String) -> Bool {
+        URL(string: text)?.scheme.map { ["http", "https"].contains($0.lowercased()) } == true
+    }
+}

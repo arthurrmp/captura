@@ -9,7 +9,11 @@ import AppKit
 @MainActor
 enum Clipboard {
     private static var current: Promise?
-    private static var changeCount = -1
+    /// The last one in an earlier run counts too.
+    private static var changeCount = UserDefaults.captura.object(forKey: "ownClipboard") as? Int ?? -1
+
+    /// Whether what is copied is a picture from Captura.
+    static func isOurs(_ pasteboard: NSPasteboard) -> Bool { pasteboard.changeCount == changeCount }
 
     static func copy(_ image: NSImage, options: ImageEncoder.Options, to pasteboard: NSPasteboard = .general) {
         guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
@@ -29,6 +33,7 @@ enum Clipboard {
         guard let current, pasteboard.changeCount == changeCount, let data = current.wait() else { return }
         pasteboard.clearContents()
         pasteboard.setData(data, forType: .png)
+        UserDefaults.captura.set(pasteboard.changeCount, forKey: "ownClipboard")
     }
 
     private final class Promise: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable {

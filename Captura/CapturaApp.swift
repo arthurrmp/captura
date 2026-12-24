@@ -3,6 +3,13 @@ import Combine
 import ScreenCaptureKit
 
 @main
+enum Start {
+    @MainActor static func main() {
+        TextPreparation.runIfAsked()
+        CapturaApp.main()
+    }
+}
+
 struct CapturaApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var appState = AppState()
@@ -58,6 +65,11 @@ final class AppState: ObservableObject {
     let ocrService = OCRService()
     let historyService = HistoryService()
 
+    /// For Shortcuts, which has no other way in.
+    static weak var current: AppState?
+    /// The capture that Shortcuts waits for.
+    var request: CaptureRequest?
+
     private var onboardingWindow: NSWindow?
     private var onboardingModel: OnboardingModel?
     private var preferencesWindow: NSWindow?
@@ -65,6 +77,8 @@ final class AppState: ObservableObject {
 
     init() {
         captureDelay = UserDefaults.captura.integer(forKey: "captureDelay")
+        Self.current = self
+        OpenedFiles.open = { [weak self] files in Task { await self?.openPictures(files) } }
 
         let arguments = ProcessInfo.processInfo.arguments
 
@@ -153,6 +167,7 @@ final class AppState: ObservableObject {
         if !isPreview {
             recoverRecordings()
             Updates.shared.start()
+            TextPreparation.startQuietly()
         }
 
         // The app has no visible menu bar (LSUIElement), but an installed main
@@ -342,7 +357,11 @@ final class AppState: ObservableObject {
         showOnboarding(startAtPermission: true)
     }
 
-    private func withDelay(_ action: @escaping () -> Void) {
+    private func withDelay(_ take: @escaping () -> Void) {
+        let action = { [weak self] in
+            self?.request?.isTaking = true
+            take()
+        }
         if captureDelay > 0 {
             CountdownHUD.start(seconds: captureDelay, onFire: action)
         } else {
@@ -355,7 +374,7 @@ final class AppState: ObservableObject {
     /// stack with no dismissal path, so every entry point checks this first.
     private var photoShortcut: KeyPath<Preferences, HotkeyCombo?> = \.areaHotkey
 
-    private var captureUIBusy: Bool {
+    var captureUIBusy: Bool {
         captureService.isSelectionActive
             || ColorPickerOverlay.isActive
             || ScrollCaptureController.active != nil
@@ -369,6 +388,7 @@ final class AppState: ObservableObject {
     /// yet); otherwise it was a transient failure and the permission screen
     /// would only mislead.
     private func captureFailed() {
+        request?.answer = .problem(.failed)
         if ScreenPermissions.hasAccess {
             HUD.show(icon: "exclamationmark.triangle", "Capture failed, please try again")
         } else {
@@ -392,6 +412,7 @@ final class AppState: ObservableObject {
     func handleCapture(_ capture: Capture) {
         let image = capture.image
         let item = historyService.record(capture)
+        request?.answer = item.map(CaptureRequest.Answer.picture) ?? .problem(.failed)
         let saving = item.flatMap { item in preferences.autoSaveToFolder ? Task { await saveToFolder(item) } : nil }
         guard let item, !preferences.openEditorAfterCapture else {
             let controller = openEditor(with: image, documentURL: item.map(historyService.documentURL))
@@ -428,7 +449,7 @@ final class AppState: ObservableObject {
     }
 
     /// Writes the picture to the person's folder. Says so when that fails.
-    func save(_ image: NSImage, name: String) async -> URL? {
+    func save(_ image: NSImage, name: String, isScreenshot: Bool = true) async -> URL? {
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
         let pointSize = image.size
         let options = preferences.fileOptions
@@ -439,7 +460,7 @@ final class AppState: ObservableObject {
         let isSaved = await Task.detached(priority: .utility) { () -> Bool in
             guard let data = ImageEncoder.data(for: cgImage, pointSize: pointSize, options: options) else { return false }
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            return (try? data.write(to: url, options: .withoutOverwriting)) != nil
+            return (try? ScreenshotMark.write(data, to: url, isScreenshot: isScreenshot, replaces: false)) != nil
         }.value
         if !isSaved { HUD.show(icon: "exclamationmark.triangle", "Could not save to \(directory.lastPathComponent)", duration: 3) }
         return isSaved ? url : nil
@@ -457,7 +478,7 @@ final class AppState: ObservableObject {
     }
 
     /// Two shortcuts take a photo. The message shows the one that was used.
-    private func photoHotkey(_ path: KeyPath<Preferences, HotkeyCombo?>) {
+    func photoHotkey(_ path: KeyPath<Preferences, HotkeyCombo?>) {
         if !captureService.isSelectionActive || CaptureModePicker.selectedMode != .photo { photoShortcut = path }
         hotkeyCapture(.photo)
     }
@@ -592,25 +613,24 @@ final class AppState: ObservableObject {
     }
 
     /// Select an area, OCR it, and put the text straight on the clipboard.
-    func startOCRCapture() {
+    func startOCRCapture() { startOCRCapture(to: .general) }
+
+    func startOCRCapture(to pasteboard: NSPasteboard) {
         guard !captureUIBusy else { return }
         requireScreenAccess { [weak self] in
             guard let self else { return }
             captureService.selectRegion(cursor: .textCapture) { [weak self] region in
                 CaptureModePicker.hide()
                 guard let self, let region else { return }
+                request?.isTaking = true
                 Task {
                     guard let image = await self.captureService.captureRegion(region, roundedCorners: false) else {
                         self.captureFailed()
                         return
                     }
-                    let text = await self.ocrService.recognizeAllText(in: image)
-                    if text.isEmpty {
-                        HUD.show(icon: "text.magnifyingglass", "No text found")
-                    } else {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(text, forType: .string)
-                        HUD.show(icon: "doc.on.clipboard.fill", "Copied \(text.count) characters")
+                    switch await self.copyText(in: image, to: pasteboard) {
+                    case .success(let text): self.request?.answer = .text(text)
+                    case .failure(let problem): self.request?.answer = .problem(problem)
                     }
                 }
             }
@@ -716,6 +736,7 @@ final class AppState: ObservableObject {
             return
         }
         let controller = openEditor(with: image, documentURL: document, isNewCapture: false)
+        controller.isScreenshot = item.isScreenshot
         controller.onExportPreview = { [weak self] rendered in
             self?.historyService.updateThumbnail(forCaptureAt: item.url, from: rendered)
         }

@@ -23,6 +23,8 @@ final class EditorWindowController: NSWindowController {
     /// Receives the edited render (annotations + framing) so the Recents
     /// thumbnail can be refreshed. Set by the opener that owns the history item.
     var onExportPreview: ((NSImage) -> Void)?
+    /// Files of screenshots get the mark of macOS.
+    var isScreenshot = true
 
     private static var controllers: [EditorWindowController] = []
 
@@ -39,6 +41,7 @@ final class EditorWindowController: NSWindowController {
     }
 
     static func isOpen(documentURL: URL) -> Bool { controllers.contains { $0.documentURL == documentURL } }
+    static func window(documentURL: URL) -> NSWindow? { controllers.first { $0.documentURL == documentURL }?.window }
 
     /// Closing stores the marks and hands on the finished picture; quitting
     /// alone does neither.
@@ -1105,13 +1108,13 @@ final class EditorWindowController: NSWindowController {
         let image = finalImage()
         guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
         let pointSize = image.size
-        Task { [state] in
+        Task { [state, isScreenshot] in
             let result = await Task.detached(priority: .userInitiated) { () -> Result<Int, Error> in
                 Result {
                     guard let data = ImageEncoder.data(for: source, pointSize: pointSize, options: options) else {
                         throw CocoaError(.fileWriteUnknown)
                     }
-                    try data.write(to: url, options: .atomic)
+                    try ScreenshotMark.write(data, to: url, isScreenshot: isScreenshot)
                     return data.count
                 }
             }.value
@@ -1138,7 +1141,7 @@ final class EditorWindowController: NSWindowController {
               let data = ImageEncoder.data(for: source, pointSize: image.size, options: options) else { return }
         let file = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(name).\(options.format.rawValue)")
-        guard (try? data.write(to: file)) != nil else {
+        guard (try? ScreenshotMark.write(data, to: file, isScreenshot: isScreenshot)) != nil else {
             state.showToast(icon: "exclamationmark.triangle", "Sharing failed. Is the disk full?")
             return
         }

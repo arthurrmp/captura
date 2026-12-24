@@ -6,6 +6,7 @@ struct MenuBarView: View {
     @ObservedObject private var updates = Updates.shared
     @EnvironmentObject var appState: AppState
     @Environment(\.dismiss) private var dismiss
+    @State private var hasCopiedPicture = false
 
     static let width: CGFloat = 332
     fileprivate static let margin: CGFloat = 14
@@ -36,6 +37,11 @@ struct MenuBarView: View {
             RecentCapturesSection(history: appState.historyService)
 
             VStack(spacing: 0) {
+                if hasCopiedPicture {
+                    MenuRow(title: "Edit the copied picture", shortcut: "", icon: "photo") {
+                        capture { Task { await appState.editCopiedPicture() } }
+                    }
+                }
                 MenuRow(title: "The same area again", shortcut: keys(\.repeatLastHotkey), icon: "arrow.counterclockwise") {
                     capture(appState.repeatLastCapture)
                 }
@@ -71,6 +77,9 @@ struct MenuBarView: View {
         .frame(width: Self.width)
         .foregroundStyle(Design.ink)
         .tint(Design.ink)
+        .onAppear { hasCopiedPicture = CopiedPicture.isThere }
+        // The panel stays in memory between two looks.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in hasCopiedPicture = CopiedPicture.isThere }
     }
 
     private var record: some View {

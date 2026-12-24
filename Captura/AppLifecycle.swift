@@ -4,6 +4,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Captura lives in the menu bar: closing a window never means quitting.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        MainActor.assumeIsolated { OpenedFiles.add(urls) }
+    }
+
     /// Quitting loses nothing: open editors store their marks, a recording is
     /// saved, and pictures that are being written get a moment.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

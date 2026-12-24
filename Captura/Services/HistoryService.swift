@@ -16,6 +16,8 @@ struct HistoryItem: Identifiable, Equatable {
     /// Length in seconds; set for screen recordings, nil for captures.
     var duration: TimeInterval?
     var isRecording: Bool { duration != nil }
+    /// False for a picture that was opened from Finder or the clipboard.
+    var isScreenshot = true
 
     /// For VoiceOver: "Screenshot, today 14:05", "Recording, 0:12, yesterday 9:30".
     @MainActor func spokenName(now: Date = Date()) -> String {
@@ -23,7 +25,7 @@ struct HistoryItem: Identifiable, Equatable {
         let day = calendar.isDate(date, inSameDayAs: now) ? "today"
             : calendar.date(byAdding: .day, value: -1, to: now).map { calendar.isDate(date, inSameDayAs: $0) } == true ? "yesterday"
             : date.formatted(.dateTime.day().month(.wide).locale(Locale(identifier: "en")))
-        let kind = duration.map { "Recording, \(RecordingModel.clock($0.rounded()))" } ?? "Screenshot"
+        let kind = duration.map { "Recording, \(RecordingModel.clock($0.rounded()))" } ?? (isScreenshot ? "Screenshot" : "Picture")
         return "\(kind), \(day) \(date.formatted(date: .omitted, time: .shortened))"
     }
 
@@ -106,7 +108,7 @@ final class HistoryService: ObservableObject {
     /// and disk write run in the background.
     @discardableResult
     func record(_ capture: Capture) -> HistoryItem? {
-        let image = capture.image, margin = capture.shadowMargin
+        let image = capture.image, margin = capture.shadowMargin, isScreenshot = capture.isScreenshot
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
 
         // Two in one second: the first may not be on the disk yet.
@@ -118,7 +120,7 @@ final class HistoryService: ObservableObject {
         let url = directory.appendingPathComponent(name)
 
         guard let thumbnail = Self.makeThumbnail(from: cgImage) else { return nil }
-        let item = HistoryItem(id: name, url: url, date: Date(), thumbnail: thumbnail)
+        let item = HistoryItem(id: name, url: url, date: Date(), thumbnail: thumbnail, isScreenshot: isScreenshot)
         items.insert(item, at: 0)
         remember(thumbnailOf: name)
         unsaved[name] = image
@@ -130,6 +132,7 @@ final class HistoryService: ObservableObject {
             let saved = ImageEncoder.losslessPNG(for: cgImage, pointSize: pointSize)
                 .map { (try? $0.write(to: url, options: .atomic)) != nil } ?? false
             if saved { Self.rememberShadowMargin(margin, of: url) }
+            if saved, !isScreenshot { setxattr(url.path, Self.openedKey, "1", 1, 0, 0) }
             return saved
         }
         inOrder(name) { [weak self] in
@@ -184,9 +187,9 @@ final class HistoryService: ObservableObject {
         if isFresh(url, for: item) { return url }
         try? FileManager.default.removeItem(at: url)
         guard let original = image(for: item) else { return nil }
-        guard Self.changed(document) != nil else { return writeExport(original, to: url) ? url : nil }
+        guard Self.changed(document) != nil else { return writeExport(original, of: item) ? url : nil }
         guard let edited = AnnotationStore.render(original, documentURL: document) else { return nil }
-        return writeExport(edited, to: url) ? url : nil
+        return writeExport(edited, of: item) ? url : nil
     }
 
     /// The picture as the person knows it, with every edit. Nil when that
@@ -228,7 +231,7 @@ final class HistoryService: ObservableObject {
             }.value
             guard let data, isNeeded() else { return }
             try? FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
-            try? data.write(to: url, options: .atomic)
+            try? ScreenshotMark.write(data, to: url, isScreenshot: item.isScreenshot)
         }
     }
 
@@ -237,11 +240,11 @@ final class HistoryService: ObservableObject {
             .appendingPathExtension(exportOptions.format.rawValue)
     }
 
-    private func writeExport(_ image: NSImage, to url: URL) -> Bool {
+    private func writeExport(_ image: NSImage, of item: HistoryItem) -> Bool {
         guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
               let data = ImageEncoder.data(for: source, pointSize: image.size, options: exportOptions) else { return false }
         try? FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
-        return (try? data.write(to: url, options: .atomic)) != nil
+        return (try? ScreenshotMark.write(data, to: exportFile(for: item), isScreenshot: item.isScreenshot)) != nil
     }
 
     // MARK: - Recordings
@@ -349,7 +352,7 @@ final class HistoryService: ObservableObject {
         // Dragging it out must give the edited version from now on.
         let item = items[index], file = exportFile(for: item)
         try? FileManager.default.removeItem(at: file)
-        _ = writeExport(image, to: file)
+        _ = writeExport(image, of: item)
         PinnedPicture.refresh(item.id, image)
         let marks = Self.changed(documentURL(for: item))
         inOrder(item.id) { [self] in
@@ -461,6 +464,7 @@ final class HistoryService: ObservableObject {
             let new = room.appendingPathComponent(file.url.lastPathComponent)
             // Keeps the tags and the place on the desktop.
             guard (try? data.write(to: new)) != nil, file.isUntouched else { return false }
+            if item.isScreenshot { ScreenshotMark.put(on: new) }
             return (try? manager.replaceItemAt(file.url, withItemAt: new)) != nil
         }.value
         if isReplaced { remember(SavedFile(file.url, marks: marks), of: item) }
@@ -627,7 +631,10 @@ final class HistoryService: ObservableObject {
                 )) ?? []
                 return urls.filter { $0.pathExtension.lowercased() == "png" }.compactMap { url in
                     (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate.map {
-                        HistoryItem(id: url.lastPathComponent, url: directory.appendingPathComponent(url.lastPathComponent), date: $0)
+                        HistoryItem(
+                            id: url.lastPathComponent, url: directory.appendingPathComponent(url.lastPathComponent), date: $0,
+                            isScreenshot: getxattr(url.path, Self.openedKey, nil, 0, 0, 0) < 0
+                        )
                     }
                 }
             }.value
@@ -652,6 +659,8 @@ final class HistoryService: ObservableObject {
         else { return nil }
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }
+
+    nonisolated private static let openedKey = "dev.arthurmachado.Captura.opened"
 
     // MARK: - Window shots
 

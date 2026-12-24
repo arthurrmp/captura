@@ -11,7 +11,7 @@ import SwiftUI
 enum RegressionTests {
     private static var failures = 0
 
-    private static func check(_ name: String, _ passed: Bool, _ detail: String = "") {
+    static func check(_ name: String, _ passed: Bool, _ detail: String = "") {
         if !passed { failures += 1 }
         print("\(passed ? "PASS" : "FAIL")  \(name)\(detail.isEmpty ? "" : "  (\(detail))")")
     }
@@ -33,6 +33,7 @@ enum RegressionTests {
         await recents(preferences)
         await lifetime(preferences)
         await recordingsAway()
+        await textAndFiles(preferences)
         print("regressions: \(failures) failed")
         return failures == 0
     }
@@ -292,7 +293,7 @@ enum RegressionTests {
 
     // MARK: - Pictures
 
-    fileprivate static func canvas(_ width: Int, _ height: Int, alpha: Bool = false, draw: (CGContext) -> Void) -> CGImage {
+    static func canvas(_ width: Int, _ height: Int, alpha: Bool = false, draw: (CGContext) -> Void) -> CGImage {
         let context = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: ImageEncoder.sRGB,
             bitmapInfo: (alpha ? CGImageAlphaInfo.premultipliedLast : .noneSkipLast).rawValue
@@ -317,7 +318,7 @@ enum RegressionTests {
         }
     }
 
-    fileprivate static func pixels(_ image: CGImage) -> [UInt8] {
+    static func pixels(_ image: CGImage) -> [UInt8] {
         var data = [UInt8](repeating: 0, count: image.width * image.height * 4)
         let context = CGContext(
             data: &data, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
@@ -350,8 +351,8 @@ enum RegressionTests {
             _ = await OCRService().recognizeText(in: NSImage(cgImage: image, size: NSSize(width: width, height: height)))
         }
         check("text recognition survives tiny selections", true)
-        let text = await OCRService().recognizeAllText(in: NSImage(cgImage: interface(), size: NSSize(width: 800, height: 500)))
-        check("text recognition still reads", text.contains("quick brown fox"))
+        let text = await OCRService().recognizeText(in: NSImage(cgImage: interface(), size: NSSize(width: 800, height: 500)))
+        check("text recognition still reads", text.contains { $0.text.contains("quick brown fox") })
     }
 
     private static func encoder() {
