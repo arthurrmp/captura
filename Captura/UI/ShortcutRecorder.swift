@@ -18,7 +18,7 @@ struct ShortcutRow: View {
             Spacer(minLength: 12)
             ShortcutRecorder(
                 combo: Binding(get: { preferences[keyPath: action.path] }, set: { preferences[keyPath: action.path] = $0 }),
-                others: preferences.hotkeys(except: action.path), name: action.title
+                user: { preferences.action(with: $0, except: action.path)?.title }, name: action.title
             )
             // The keys end where the line under them ends.
             .padding(.trailing, -4)
@@ -32,15 +32,19 @@ struct ShortcutRow: View {
 // MARK: - Recorder
 
 /// Click to record: the field lights up, held modifiers appear live as
-/// keycaps, Esc or clicking away cancels, and duplicates shake and stay
-/// unaccepted. Hover shows a clear button.
+/// keycaps, Esc or clicking away cancels, and keys that cannot be used shake
+/// and say why. Keys of macOS and other apps arrive too (`KeyGrab`). Hover
+/// shows a clear button.
 struct ShortcutRecorder: View {
     @Binding var combo: HotkeyCombo?
-    var others: [HotkeyCombo] = []
+    /// The action that already has these keys.
+    var user: (HotkeyCombo) -> String? = { _ in nil }
     var name = "Keyboard shortcut"
 
     @State private var isRecording = false
     @State private var heldModifiers: UInt32 = 0
+    /// Why the last keys were not taken.
+    @State private var refusal: String?
     @State private var shakePhase: CGFloat = 0
     @State private var isHovered = false
     @State private var fieldHovered = false
@@ -76,24 +80,21 @@ struct ShortcutRecorder: View {
 
     /// Global hotkeys need cmd, control, or option; bare keys or shift-only
     /// combos would steal ordinary typing. F-keys are allowed on their own.
-    private static func isAcceptable(_ combo: HotkeyCombo) -> Bool {
-        // F13 is Print Screen on a Windows keyboard.
-        let functionKeys = [
-            kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10, kVK_F11, kVK_F12,
-            kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19,
-        ]
-        if functionKeys.contains(Int(combo.keyCode)) { return true }
-        return combo.modifiers & UInt32(cmdKey | controlKey | optionKey) != 0
+    private func problem(_ combo: HotkeyCombo) -> String? {
+        if !HotkeyCombo.functionKeys.contains(combo.keyCode), combo.modifiers & UInt32(cmdKey | controlKey | optionKey) == 0 {
+            return "Hold \u{2318}, \u{2325} or \u{2303} too"
+        }
+        return user(combo).map { "\u{201C}\($0)\u{201D} uses these keys" }
     }
 
     private var capsField: some View {
         HStack(spacing: 3) {
             if isRecording {
                 let held = HotkeyCombo.modifierParts(from: heldModifiers)
-                if held.isEmpty {
-                    Text("Press the keys")
+                if held.isEmpty || refusal != nil {
+                    Text(refusal ?? "Press the keys")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(refusal == nil ? Design.quiet : Design.ink)
                         .padding(.horizontal, 6)
                 } else {
                     ForEach(Array(held.enumerated()), id: \.offset) { _, symbol in
@@ -137,28 +138,33 @@ struct ShortcutRecorder: View {
         .background(
             RecorderProxy(
                 isRecording: $isRecording,
-                onModifiers: { heldModifiers = $0 },
+                onModifiers: {
+                    // The words stay while the person lets go of the keys.
+                    if $0 & ~heldModifiers != 0 { refusal = nil }
+                    heldModifiers = $0
+                },
                 onAttempt: { attempt in
-                    // Reject duplicates and combos without a real modifier
-                    // (shift-only Shift+A would hijack typing "A" system-wide;
-                    // F-keys are conventionally fine on their own).
-                    guard Self.isAcceptable(attempt), !others.contains(attempt) else {
+                    if let problem = problem(attempt) {
+                        refusal = problem
+                        AccessibilityNotification.Announcement(problem).post()
                         withAnimation(.linear(duration: 0.4)) { shakePhase += 1 }
                         return
                     }
                     combo = attempt
-                    heldModifiers = 0
-                    isRecording = false
+                    stop()
                 },
-                onCancel: {
-                    heldModifiers = 0
-                    isRecording = false
-                }
+                onCancel: stop
             )
             .frame(width: 0, height: 0)
         )
         .animation(.easeOut(duration: 0.15), value: isRecording)
         .hint(isRecording ? "Press the keys, or Esc to cancel" : "Click to change")
+    }
+
+    private func stop() {
+        heldModifiers = 0
+        refusal = nil
+        isRecording = false
     }
 }
 
@@ -205,12 +211,46 @@ private struct RecorderProxy: NSViewRepresentable {
 }
 
 final class RecorderNSView: NSView {
-    var isRecording = false
+    var isRecording = false {
+        didSet {
+            guard isRecording != oldValue else { return }
+            if isRecording {
+                KeyGrab.begin(self) { [weak self] in self?.onAttempt?($0) }
+            } else {
+                KeyGrab.end(ObjectIdentifier(self))
+            }
+        }
+    }
     var onModifiers: ((UInt32) -> Void)?
     var onAttempt: ((HotkeyCombo) -> Void)?
     var onCancel: (() -> Void)?
 
+    private var watch: NSObjectProtocol?
+
     override var acceptsFirstResponder: Bool { true }
+
+    /// Another window or app comes to the front, or the page is gone.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        watch.map(NotificationCenter.default.removeObserver)
+        watch = window.map {
+            NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: $0, queue: nil) { [weak self] _ in
+                self?.cancel()
+            }
+        }
+        if window == nil { cancel() }
+    }
+
+    deinit {
+        watch.map(NotificationCenter.default.removeObserver)
+        KeyGrab.end(ObjectIdentifier(self))
+    }
+
+    private func cancel() {
+        guard isRecording else { return }
+        isRecording = false
+        onCancel?()
+    }
 
     override func keyDown(with event: NSEvent) {
         guard isRecording else { return }
@@ -223,6 +263,7 @@ final class RecorderNSView: NSView {
 
     override func flagsChanged(with event: NSEvent) {
         guard isRecording else { return }
+        KeyGrab.hold(event.modifierFlags.carbonFlags)
         onModifiers?(event.modifierFlags.carbonFlags)
     }
 

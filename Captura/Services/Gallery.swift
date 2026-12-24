@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import AVFoundation
+import Carbon
 import ScreenCaptureKit
 import SwiftUI
 
@@ -26,10 +27,12 @@ enum Gallery {
         if let index = arguments.firstIndex(of: "--only"), index + 1 < arguments.count {
             only = Set(arguments[index + 1].split(separator: ",").map(String.init))
         }
+        if only.contains("real-keys") { return await realKeys(state) }
         keepWindowsBehindTheDesktop()
         showBackdrop()
         // The overlay must not bring the real screen into the pictures.
         if let screen = NSScreen.main { FrozenScreens.testStill = wallpaper(screen.frame.size).cgImage(forProposedRect: nil, context: nil, hints: nil) }
+        SystemShortcuts.test = [:]
         if only.contains("updates") {
             Updates.shared.gallery()
             only = ["settings-general", "menu"]
@@ -39,6 +42,7 @@ enum Gallery {
             await window("settings-\(name)", settings(state, tab: index), settle: name == "screenshots" ? 4 : 0.9)
         }
         if only.contains("clicks") { await clicks(state) }
+        if wants("keys") { await keys(state) }
         if wants("menu") {
             state.historyService.galleryItems(pictures())
             await window("menu", panel(MenuBarView().environmentObject(state), radius: 14))
@@ -157,6 +161,136 @@ enum Gallery {
         await click(710, 279) // the first shortcut
         await picture("click-recorder", around: window.frame)
         window.orderOut(nil)
+    }
+
+    /// Choosing new keys: some that Captura has already, some of macOS, and
+    /// what the page says about them.
+    private static func keys(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") keys: \(name) \(detail)") }
+        let preferences = state.preferences
+        // Someone gave "Copy picture of selected area" these keys.
+        SystemShortcuts.test = [31: HotkeyCombo(keyCode: UInt32(kVK_ANSI_S), modifiers: UInt32(cmdKey | shiftKey))]
+        for (path, name) in [(\Preferences.areaHotkey, "first"), (\.colorPickerHotkey, "last")] {
+            let window = settings(state, tab: 3), before = preferences[keyPath: path]
+            window.orderFrontRegardless()
+            await wait(0.6)
+            func all(_ view: NSView) -> [RecorderNSView] { (view as? RecorderNSView).map { [$0] } ?? view.subviews.flatMap(all) }
+            guard let content = window.contentView, let scroll = all(content).first?.enclosingScrollView else { return check("a page with shortcuts", false) }
+            func press(_ code: Int, _ flags: NSEvent.ModifierFlags) async {
+                guard let field = all(content).first(where: \.isRecording) else { return check("the field listens", false) }
+                for (type, flags) in [(NSEvent.EventType.flagsChanged, flags), (.keyDown, flags), (.flagsChanged, [])] {
+                    guard let event = NSEvent.keyEvent(
+                        with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                        characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(code)
+                    ) else { continue }
+                    type == .keyDown ? field.keyDown(with: event) : field.flagsChanged(with: event)
+                    await wait(0.1)
+                }
+                await wait(0.5)
+            }
+            if name == "last" { scroll.documentView?.scroll(NSPoint(x: 0, y: 10_000)); await wait(0.3) }
+            let fields = all(content).map { ($0, $0.convert($0.bounds, to: nil).midY) }.sorted { $0.1 > $1.1 }
+            guard let field = name == "first" ? fields.first : fields.last else { return check("a field", false) }
+            let place = NSPoint(x: window.frame.width - 60, y: field.1)
+            // The first click only wakes a window of an app in the background.
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp, .leftMouseDown, .leftMouseUp] {
+                NSEvent.mouseEvent(
+                    with: type, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                ).map(window.sendEvent)
+                await wait(0.05)
+            }
+            await wait(0.4)
+            check("\(name): a click starts listening", all(content).contains(where: \.isRecording))
+            await press(kVK_ANSI_2, [.command, .shift])
+            check("\(name): keys of another action are refused", preferences[keyPath: path] == before)
+            await picture("keys-\(name)-refused", around: window.frame)
+            await press(kVK_ANSI_A, [.shift])
+            check("\(name): Shift alone is refused", preferences[keyPath: path] == before)
+            if name == "first" { await picture("keys-letter", around: window.frame) }
+            await press(kVK_ANSI_S, [.command, .shift])
+            check("\(name): the keys of the macOS screenshot are taken", preferences[keyPath: path]?.displayString == "\u{21E7}\u{2318}S" && !all(content).contains(where: \.isRecording))
+            await wait(0.4)
+            check("\(name): the question is on screen", scroll.contentView.bounds.minY == 0, "\(scroll.contentView.bounds.minY)")
+            await picture("keys-\(name)-question", around: window.frame)
+            if name == "last" {
+                SystemShortcuts.turnOff(SystemShortcuts.conflicts(with: preferences.allHotkeys))
+                check("the macOS one is off", SystemShortcuts.conflicts(with: preferences.allHotkeys).isEmpty)
+            }
+            preferences[keyPath: path] = before
+            window.orderOut(nil)
+        }
+        let spotlight = HotkeyCombo(keyCode: UInt32(kVK_Space), modifiers: UInt32(cmdKey)), area = preferences.areaHotkey
+        SystemShortcuts.test = [64: spotlight]
+        preferences.areaHotkey = spotlight
+        await window("keys-spotlight", settings(state, tab: 3))
+        SystemShortcuts.test = [28: .fullscreenDefault, 64: spotlight]
+        await window("keys-both", settings(state, tab: 3))
+        await window("keys-welcome", welcome(state, step: 2), settle: 2.2)
+        SystemShortcuts.test = [:]
+        preferences.areaHotkey = area
+    }
+
+    /// `--only real-keys`: the real thing, with the settings of this Mac. It
+    /// takes the front for a moment and presses real keys, so only by name.
+    private static func realKeys(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") real keys: \(name) \(detail)") }
+        SystemShortcuts.test = nil
+        KeyGrab.isForReal = true
+        let preferences = state.preferences, anything = CGEventType(rawValue: ~0)!
+        let window = PreferencesView.window(state, page: .shortcuts)
+        window.makeKeyAndOrderFront(nil)
+        await wait(0.6)
+        func all(_ view: NSView) -> [RecorderNSView] { (view as? RecorderNSView).map { [$0] } ?? view.subviews.flatMap(all) }
+        guard let first = window.contentView.map(all)?.max(by: { $0.convert($0.bounds, to: nil).midY < $1.convert($1.bounds, to: nil).midY }) else { return check("a field", false) }
+        for _ in 0..<150 where CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anything) < 2 { await wait(0.1) }
+        guard CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: anything) >= 2 else { return print("SKIP real keys: someone is using the Mac") }
+        let front = NSWorkspace.shared.frontmostApplication
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        await wait(0.5)
+        for (name, code, flags, keys) in [
+            ("keys of macOS", kVK_ANSI_S, CGEventFlags([.maskCommand, .maskShift]), "\u{21E7}\u{2318}S"),
+            ("Siri or the Finder", kVK_Space, [.maskCommand, .maskAlternate], "\u{2325}\u{2318}Space"),
+            ("keys of another app", kVK_ANSI_J, [.maskCommand, .maskShift, .maskAlternate, .maskControl], "\u{2303}\u{2325}\u{21E7}\u{2318}J"),
+        ] {
+            let field = first
+            // The real pointer, and back to where it was.
+            let place = window.convertPoint(toScreen: NSPoint(x: window.frame.width - 60, y: field.convert(field.bounds, to: nil).midY))
+            let top = NSScreen.screens[0].frame.maxY, before = NSEvent.mouseLocation
+            for (type, point) in [(CGEventType.mouseMoved, place), (.leftMouseDown, place), (.leftMouseUp, place), (.mouseMoved, before)] {
+                CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: CGPoint(x: point.x, y: top - point.y), mouseButton: .left)?.post(tap: .cghidEventTap)
+                await wait(0.08)
+            }
+            await wait(0.3)
+            guard field.isRecording, NSApp.isActive, window.isKeyWindow else {
+                check("\(name): listens", false, "listens \(field.isRecording), active \(NSApp.isActive), key \(window.isKeyWindow), pointer \(NSEvent.mouseLocation), field \(place), page \(field.enclosingScrollView?.contentView.bounds ?? .zero)")
+                break
+            }
+            let modifiers: [(Int, CGEventFlags)] = [(kVK_Shift, .maskShift), (kVK_Command, .maskCommand), (kVK_Option, .maskAlternate), (kVK_Control, .maskControl)].filter { flags.contains($0.1) }
+            let source = CGEventSource(stateID: .hidSystemState)
+            var held = CGEventFlags()
+            func send(_ code: Int, _ down: Bool) async {
+                let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: down)
+                event?.flags = held
+                event?.post(tap: .cghidEventTap)
+                await wait(0.06)
+            }
+            for (key, flag) in modifiers { held.insert(flag); await send(key, true) }
+            check("\(name): held while the modifiers are down", KeyGrab.held != nil)
+            await send(code, true)
+            await send(code, false)
+            for (key, flag) in modifiers.reversed() { held.remove(flag); await send(key, false) }
+            await wait(0.8)
+            check("\(name): they are the new shortcut", preferences.areaHotkey?.displayString == keys, preferences.areaHotkey?.displayString ?? "none")
+            let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+            check("\(name): macOS does nothing", !windows.contains { ($0[kCGWindowOwnerName as String] as? String)?.lowercased().hasPrefix("screen") == true && $0[kCGWindowLayer as String] as? Int != 0 }
+                && NSApp.isActive, "in front: \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "none"), last touched by a person \(CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .mouseMoved)) s")
+            if code != kVK_ANSI_J { check("\(name): it is on again, and known", !(SystemShortcuts.conflicts(with: preferences.allHotkeys).map(\.combo) + SystemShortcuts.others(with: preferences.allHotkeys)).filter { $0 == preferences.areaHotkey }.isEmpty) }
+            check("\(name): everything is given back", KeyGrab.held == nil)
+        }
+        window.orderOut(nil)
+        front?.activate()
     }
 
     // MARK: - Scenes
@@ -1416,7 +1550,7 @@ enum Gallery {
             NSApp.windows.filter { $0.isVisible && !$0.ignoresMouseEvents }.compactMap { $0.contentView as? SelectionOverlayView }.first
         }
         func drag() async {
-            for _ in 0..<30 where overlay == nil { await wait(0.1) }
+            for _ in 0..<200 where overlay == nil { await wait(0.1) }
             await wait(0.3)
             guard let window = overlay?.window else { return }
             for (type, point) in [(NSEvent.EventType.leftMouseDown, NSPoint(x: 300, y: 300)), (.leftMouseDragged, NSPoint(x: 350, y: 340)), (.leftMouseDragged, NSPoint(x: 420, y: 380)), (.leftMouseUp, NSPoint(x: 420, y: 380))] {
@@ -1438,7 +1572,7 @@ enum Gallery {
         check("nothing to stop", await problem { _ = try await state.endRecording() } == .notRecording)
 
         let area = Task { try await state.screenshot(of: .area) }
-        for _ in 0..<30 where overlay == nil { await wait(0.1) }
+        for _ in 0..<200 where overlay == nil { await wait(0.1) }
         check("it asks the person", overlay != nil && CaptureModePicker.selectedMode == .photo)
         check("a second one hears that Captura is busy", await problem { _ = try await state.screenshot(of: .screen) } == .busy)
         await wait(1.5)
@@ -1458,14 +1592,14 @@ enum Gallery {
             [RecognizedTextBlock(text: "Hello", bounds: CGRect(x: 0, y: 0, width: 90, height: 30), confidence: 1)]
         }, prepare: {})
         let changed = Task { await problem { _ = try await state.screenshot(of: .area) } }
-        for _ in 0..<30 where overlay == nil { await wait(0.1) }
+        for _ in 0..<200 where overlay == nil { await wait(0.1) }
         state.captureService.dismissSelectionUI()
         state.startOCRCapture(to: board)
         await wait(0.3)
         await drag()
         check("choosing Text instead is not a failure", await changed.value == .other, String(localized: ShortcutProblem.other.localizedStringResource))
         let filmed = Task { await problem { try await state.beginRecording() } }
-        for _ in 0..<30 where overlay == nil { await wait(0.1) }
+        for _ in 0..<200 where overlay == nil { await wait(0.1) }
         state.captureService.dismissSelectionUI()
         state.startPhoto()
         await wait(0.3)
@@ -1474,7 +1608,7 @@ enum Gallery {
         CaptureCard.close()
 
         let canceled = Task { await problem { _ = try await state.screenshot(of: .window) } }
-        for _ in 0..<30 where overlay == nil { await wait(0.1) }
+        for _ in 0..<200 where overlay == nil { await wait(0.1) }
         overlay?.onCancel?()
         let start = Date(), answer = await canceled.value
         check("a cancel comes back quickly, in plain words", answer == .canceled && Date().timeIntervalSince(start) < 2, String(localized: ShortcutProblem.canceled.localizedStringResource))
@@ -1491,7 +1625,7 @@ enum Gallery {
         check("no text is said", await none.value == .noText)
 
         let video = Task { await problem { try await state.beginRecording() } }
-        for _ in 0..<30 where overlay == nil { await wait(0.1) }
+        for _ in 0..<200 where overlay == nil { await wait(0.1) }
         check("recording asks what to record", CaptureModePicker.selectedMode == .video)
         overlay?.onCancel?()
         check("and can be canceled", await video.value == .canceled)

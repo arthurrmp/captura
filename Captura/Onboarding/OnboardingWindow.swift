@@ -245,36 +245,39 @@ struct OnboardingWindow: View {
         let lit = actions.first { $0.id == litShortcut } ?? actions[0]
         return VStack(alignment: .leading, spacing: 0) {
             KeyboardStage(used: actions.compactMap { preferences[keyPath: $0.path] }, lit: preferences[keyPath: lit.path], height: 232, drop: 12)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Your shortcuts").font(.system(size: 24, weight: .semibold))
-                    Text("To take a screenshot of an area, a window or the whole screen.")
-                        .font(.system(size: 14))
-                        .foregroundStyle(Design.quiet)
-                        .padding(.top, 5)
-                        .padding(.bottom, 12)
-                    ShortcutConflictNote(preferences: preferences) {
-                        // Seeing the note counts as the one-time offer: don't
-                        // re-raise it as an alert on later launches.
-                        UserDefaults.captura.set(true, forKey: SystemShortcuts.offeredKey)
+            ShowsConflicts(preferences: preferences) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("Your shortcuts").font(.system(size: 24, weight: .semibold))
+                        Text("To take a screenshot of an area, a window or the whole screen.")
+                            .font(.system(size: 14))
+                            .foregroundStyle(Design.quiet)
+                            .padding(.top, 5)
+                            .padding(.bottom, 12)
+                        ShortcutConflictNote(preferences: preferences) {
+                            // Seeing the note counts as the one-time offer: don't
+                            // re-raise it as an alert on later launches.
+                            UserDefaults.captura.set(true, forKey: SystemShortcuts.offeredKey)
+                        }
+                        ForEach(actions) { action in
+                            if action.id != actions[0].id { rule }
+                            ShortcutRow(action: action, preferences: preferences)
+                                .onHover { inside in
+                                    if inside { litShortcut = action.id } else if litShortcut == action.id { litShortcut = nil }
+                                }
+                        }
+                        Text("Click a shortcut to change it. The others are in Settings, and everything is in the menu bar at the top of the screen.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Design.quiet)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, 14)
                     }
-                    ForEach(actions) { action in
-                        if action.id != actions[0].id { rule }
-                        ShortcutRow(action: action, preferences: preferences)
-                            .onHover { inside in
-                                if inside { litShortcut = action.id } else if litShortcut == action.id { litShortcut = nil }
-                            }
-                    }
-                    Text("Click a shortcut to change it. The others are in Settings, and everything is in the menu bar at the top of the screen.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Design.quiet)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 14)
+                    .padding(.horizontal, 36)
+                    .padding(.top, 28)
+                    .id(ShortcutConflictNote.page)
                 }
-                .padding(.horizontal, 36)
-                .padding(.top, 28)
+                .scrollBounceBehavior(.basedOnSize)
             }
-            .scrollBounceBehavior(.basedOnSize)
         }
     }
 

@@ -14,7 +14,12 @@ LOGS="$(mktemp -d)"
 
 run() {
   local log="$LOGS/$(echo "$*" | tr -cd 'a-zA-Z' | cut -c1-20)$RANDOM"
-  "$APP" "$@" > "$log" 2>&1; local code=$?
+  "$APP" "$@" > "$log" 2>&1 & local app=$!
+  # A part that is stuck says where, and does not hold up the others.
+  ( for _ in $(seq 240); do sleep 1; kill -0 $app 2>/dev/null || exit; done
+    sample $app 1 -file "$log.stuck" > /dev/null 2>&1; kill -9 $app ) &
+  wait $app; local code=$?
+  [[ -f "$log.stuck" ]] && echo "stuck, see $log.stuck"
   grep -qE '^FAIL' "$log" && code=1
   echo "$code $(echo "$*" | sed "s#$LOGS/##g; s/ -saveDirectory.*//")" >> "$LOGS/results"
 }
@@ -35,6 +40,7 @@ run --preview-gallery "$LOGS/card-use" --only card-use &
 run --preview-gallery "$LOGS/choose" --only aim,modes &
 run --preview-gallery "$LOGS/scrolling" --only scrolling &
 run --preview-gallery "$LOGS/pinned" --only pinned &
+run --preview-gallery "$LOGS/keys" --only keys &
 run --preview-gallery "$LOGS/recents" --only recents &
 run --preview-gallery "$LOGS/text" --only text &
 run --preview-gallery "$LOGS/open" --only open &

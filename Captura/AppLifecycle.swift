@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated { Clipboard.settle() }
+        SystemShortcuts.quiet(nil)
         AppState.debugLog("app terminating (clean exit)")
     }
 }

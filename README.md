@@ -83,7 +83,7 @@ A full-bleed canvas under floating Liquid Glass palettes:
 
 ### App
 - **0.0% CPU when idle**, measured, not marketing: everything is event-driven (Carbon hotkey handlers, TCC state read on app activation, timers exist only while you capture or record and while the card is on screen, and one cleans Recents once a day). No polling, anywhere
-- Lives in the menu bar; global hotkeys take effect immediately when changed
+- Lives in the menu bar; global hotkeys take effect immediately when changed, also when other apps use the same keys
 - Launch at login via `SMAppService`
 - Onboarding flow for the Screen Recording permission
 
@@ -103,7 +103,9 @@ A full-bleed canvas under floating Liquid Glass palettes:
 | <kbd>⌥⇧⌘5</kbd> | Record the screen, press again to stop |
 | <kbd>⌥⇧⌘E</kbd> | Edit the last screenshot |
 
-All of them can be changed in Settings.
+All of them can be changed in Settings, also to keys that macOS or another app
+uses. Captura answers alone: other apps stay quiet, and for a macOS screenshot
+shortcut it offers to turn that one off.
 
 ### Editor
 

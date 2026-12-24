@@ -126,6 +126,7 @@ private struct SettingsScroll<Stage: View, Content: View>: View {
                 VStack(alignment: .leading, spacing: 26) { content }
                     .padding(.horizontal, 28)
                     .padding(.vertical, 24)
+                    .id(ShortcutConflictNote.page)
             }
             .scrollBounceBehavior(.basedOnSize)
             .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.maxY < $0.contentSize.height - 4 } action: { hasMore = $1 }
@@ -426,9 +427,9 @@ struct ShortcutAction: Identifiable {
 }
 
 extension Preferences {
-    /// Every combo except the one of `path`, to refuse duplicates.
-    func hotkeys(except path: KeyPath<Preferences, HotkeyCombo?>) -> [HotkeyCombo] {
-        (ShortcutAction.screenshots + ShortcutAction.tools).filter { $0.path != path }.compactMap { self[keyPath: $0.path] }
+    /// What these keys already do in Captura, apart from `path`.
+    func action(with combo: HotkeyCombo, except path: KeyPath<Preferences, HotkeyCombo?>) -> ShortcutAction? {
+        (ShortcutAction.screenshots + ShortcutAction.tools).first { $0.path != path && self[keyPath: $0.path] == combo }
     }
 }
 
@@ -437,15 +438,17 @@ private struct ShortcutsPage: View {
     @State private var lit: String?
 
     var body: some View {
-        SettingsScroll {
-            KeyboardStage(used: preferences.allHotkeys, lit: combo)
-        } content: {
-            ShortcutConflictNote(preferences: preferences)
-            SettingsGroup(title: "Take a screenshot", detail: "Click a shortcut to change it.") {
-                ForEach(ShortcutAction.screenshots) { row($0) }
-            }
-            SettingsGroup(title: "Record and tools") {
-                ForEach(ShortcutAction.tools) { row($0) }
+        ShowsConflicts(preferences: preferences) {
+            SettingsScroll {
+                KeyboardStage(used: preferences.allHotkeys, lit: combo)
+            } content: {
+                ShortcutConflictNote(preferences: preferences)
+                SettingsGroup(title: "Take a screenshot", detail: "Click a shortcut to change it.") {
+                    ForEach(ShortcutAction.screenshots) { row($0) }
+                }
+                SettingsGroup(title: "Record and tools") {
+                    ForEach(ShortcutAction.tools) { row($0) }
+                }
             }
         }
     }
@@ -465,42 +468,88 @@ private struct ShortcutsPage: View {
     }
 }
 
-/// Shown while a Captura shortcut is also a macOS screenshot shortcut (both
-/// would fire), and to confirm after the macOS one was turned off.
+/// Scrolls to the top, where the note is, when new keys need an answer: the
+/// changed row may be far down.
+struct ShowsConflicts<Content: View>: View {
+    @ObservedObject var preferences: Preferences
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            content.onChange(of: preferences.allHotkeys) { old, new in
+                let added = new.filter { !old.contains($0) }
+                guard !SystemShortcuts.conflicts(with: added).isEmpty || !SystemShortcuts.others(with: added).isEmpty else { return }
+                // Once the note is there.
+                DispatchQueue.main.async { withAnimation(Design.reducesMotion ? nil : .easeOut(duration: 0.25)) { proxy.scrollTo(ShortcutConflictNote.page, anchor: .top) } }
+            }
+        }
+    }
+}
+
+/// Shown while macOS answers to a Captura shortcut too (both would start),
+/// and to confirm after the macOS one was turned off.
 struct ShortcutConflictNote: View {
+    /// The page it is at the top of.
+    static let page = "page"
     @ObservedObject var preferences: Preferences
     var onShown: () -> Void = {}
-    @State private var fixed: [SystemShortcuts.Conflict] = []
+    @State private var fixed: [HotkeyCombo] = []
+    @State private var reads = 0
 
     var body: some View {
         // Computed on every pass: changing a shortcut below can create or
         // solve a conflict, and a hidden note would never get onAppear.
-        let conflicts = SystemShortcuts.conflicts(with: preferences.allHotkeys)
-        if !conflicts.isEmpty || !fixed.isEmpty {
-            let shown = conflicts.isEmpty ? fixed : conflicts
-            let keys = shown.map(\.combo.displayString).joined(separator: " and ")
-            HStack(spacing: 14) {
-                Image(systemName: conflicts.isEmpty ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .font(.system(size: 17))
-                    .foregroundStyle(Design.ink)
-                RowText(
-                    title: conflicts.isEmpty ? "Only Captura answers to \(keys) now" : "macOS also uses \(keys)",
-                    detail: conflicts.isEmpty
-                        ? "You can turn the macOS shortcut on again in System Settings, under Keyboard."
-                        : "Pressing it starts both apps. Turn off the macOS one?"
-                )
-                Spacer(minLength: 0)
-                if !conflicts.isEmpty {
-                    Button("Turn off") {
-                        fixed = conflicts
-                        SystemShortcuts.turnOff(conflicts)
-                    }
-                    .buttonStyle(.ink)
+        let _ = reads
+        let all = preferences.allHotkeys
+        let conflicts = SystemShortcuts.conflicts(with: all)
+        let others = SystemShortcuts.others(with: all)
+        let solved = fixed.filter(all.contains)
+        VStack(spacing: 8) {
+            if !conflicts.isEmpty {
+                note(
+                    "exclamationmark.triangle.fill", "macOS also uses \(names(conflicts.map(\.combo))) for screenshots",
+                    "One press starts both. Turn off the macOS \(conflicts.count == 1 ? "one" : "ones")?", "Turn off"
+                ) {
+                    fixed = conflicts.map(\.combo)
+                    SystemShortcuts.turnOff(conflicts)
+                    reads += 1
                 }
             }
-            .padding(14)
-            .background(RoundedRectangle.panel.fill(Design.fill))
-            .onAppear(perform: onShown)
+            if !others.isEmpty {
+                note(
+                    "exclamationmark.triangle.fill", "macOS also uses \(names(others))",
+                    "One press starts both. Choose other keys, or turn off the macOS \(others.count == 1 ? "one" : "ones").", "Open System Settings"
+                ) {
+                    URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension?Shortcuts").map { _ = NSWorkspace.shared.open($0) }
+                }
+            }
+            if conflicts.isEmpty, !solved.isEmpty {
+                note(
+                    "checkmark.circle.fill", "Only Captura answers to \(names(solved)) now",
+                    "You can turn the macOS \(solved.count == 1 ? "shortcut" : "shortcuts") on again in System Settings, under Keyboard."
+                )
+            }
         }
+        // The person comes back from System Settings.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reads += 1 }
+    }
+
+    private func names(_ combos: [HotkeyCombo]) -> String {
+        combos.map(\.displayString).formatted(.list(type: .and).locale(Locale(identifier: "en")))
+    }
+
+    private func note(_ icon: String, _ title: String, _ detail: String, _ button: String? = nil, _ action: @escaping () -> Void = {}) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon)
+                .font(.system(size: 17))
+                .foregroundStyle(Design.ink)
+            RowText(title: title, detail: detail)
+            Spacer(minLength: 0)
+            // One filled button: the thing most people do next is choosing other keys.
+            if let button { Button(button, action: action).buttonStyle(button == "Turn off" ? .ink : .quiet) }
+        }
+        .padding(14)
+        .background(RoundedRectangle.panel.fill(Design.fill))
+        .onAppear(perform: onShown)
     }
 }

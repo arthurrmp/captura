@@ -106,6 +106,8 @@ Never put squarish corners on a one-row glass bar.
   text" when it failed. A message about waiting comes only after a second.
 - **News that somebody may miss** uses `HUD.show(..., untilSeen: true)`, and names a
   cause only when it is certain.
+- **Any keys can be a shortcut, and one press starts one thing.** The field takes
+  keys of macOS and other apps too (`KeyGrab`). A refusal says why, in the field.
 - **When unsure, keep the line break** in copied text.
 - **An update never takes away what people have.** `--only old` in the gallery
   checks a copy of a real Recents folder.

@@ -18,6 +18,12 @@ struct HotkeyCombo: Equatable {
         displayParts.joined()
     }
 
+    /// They can be a shortcut on their own. F13 is Print Screen on a Windows keyboard.
+    static let functionKeys = [
+        kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10, kVK_F11, kVK_F12,
+        kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19,
+    ].map(UInt32.init)
+
     static func modifierParts(from modifiers: UInt32) -> [String] {
         var parts: [String] = []
         if modifiers & UInt32(controlKey) != 0 { parts.append("\u{2303}") }

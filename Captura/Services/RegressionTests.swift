@@ -108,6 +108,25 @@ enum RegressionTests {
         let taken = EscapeKey.isTaken
         EscapeKey.release()
         check("Escape is given back", taken && !EscapeKey.isTaken)
+
+        // The shortcuts of macOS, with the keys a person gave them.
+        func keys(_ code: Int, _ flags: NSEvent.ModifierFlags) -> String? { SystemShortcuts.combo(key: UInt16(code), flags: flags)?.displayString }
+        check("no keys are no keys", keys(65535, []) == nil)
+        check("arrows and F keys come with fn, letters only with the globe key",
+              keys(kVK_RightArrow, [.control, .function]) == "\u{2303}\u{2192}" && keys(kVK_F11, .function) == "F11" && keys(kVK_ANSI_F, [.control, .function]) == nil)
+        check("macOS tells its shortcuts", SystemShortcuts.others(with: [
+            HotkeyCombo(keyCode: UInt32(kVK_ANSI_Slash), modifiers: UInt32(cmdKey | shiftKey)), HotkeyCombo(keyCode: UInt32(kVK_ANSI_M), modifiers: UInt32(cmdKey)),
+            HotkeyCombo(keyCode: UInt32(kVK_ANSI_Grave), modifiers: UInt32(cmdKey)), HotkeyCombo(keyCode: UInt32(kVK_F5), modifiers: UInt32(cmdKey)),
+        ]).count > 0)
+        check("keys that do nothing in macOS are free", SystemShortcuts.others(with: [
+            HotkeyCombo(keyCode: UInt32(kVK_F12), modifiers: 0), HotkeyCombo(keyCode: UInt32(kVK_ANSI_F), modifiers: UInt32(cmdKey | shiftKey)), .areaDefault, .recordDefault,
+        ]).isEmpty)
+        SystemShortcuts.test = [28: .fullscreenDefault, 31: .scrollCaptureDefault, 64: .areaDefault]
+        let mine = [HotkeyCombo.areaDefault, .windowDefault, .scrollCaptureDefault]
+        check("changed keys of the macOS screenshots are found", SystemShortcuts.conflicts(with: mine).map(\.id) == [31] && SystemShortcuts.others(with: mine) == [.areaDefault])
+        SystemShortcuts.turnOff(SystemShortcuts.conflicts(with: mine))
+        check("only that one is turned off", SystemShortcuts.conflicts(with: mine).isEmpty && SystemShortcuts.test?.keys.sorted() == [28, 64])
+        SystemShortcuts.test = nil
     }
 
     /// Tests share the app with the installed copy: they must not see or
