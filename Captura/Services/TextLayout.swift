@@ -174,10 +174,12 @@ enum TextLayout {
         func isCell(_ piece: Piece) -> Bool {
             guard piece.text.range(of: #"^(\d{1,3}[.)]\s|[\-\u2013+]\s*\d)"#, options: .regularExpression) != nil else { return false }
             let box = piece.lines[0].box
-            return pieces.contains { other in
+            let beside = pieces.filter { other in
                 let place = other.lines[0].box
                 return other.lines.count == 1 && !isItem(other.text) && abs(place.midY - box.midY) < min(place.height, box.height) * 0.5
             }
+            // One word beside a numbered line can also be a menu next to a list.
+            return beside.count > 1 || beside.count == 1 && (beside[0].text.contains(where: \.isNumber) || !piece.text.contains(where: \.isLetter))
         }
         let lists = pieces.map { $0.lines.count > 1 || isItem($0.text) && !isCell($0) }
         var result = zip(pieces, lists).filter(\.1).map(\.0)

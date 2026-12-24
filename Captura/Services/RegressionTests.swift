@@ -19,6 +19,8 @@ enum RegressionTests {
 
     static func run(preferences: Preferences) async -> Bool {
         failures = 0
+        // What is stuck can be seen.
+        setvbuf(stdout, nil, _IOLBF, 0)
         // Only the part that is being worked on.
         switch CommandLine.arguments.last {
         case "hiding":
@@ -1640,8 +1642,10 @@ enum RegressionTests {
             "https://example.com/u/login?email=maria%40example.com&lang=en": "maria%40example.com", "/invite/joao.silva%40exemplo.com.br/open": "joao.silva%40exemplo.com.br",
             "From o'hara@example.com": "o'hara@example.com", "maria.san...@exa...": "maria.san...@exa...", "very.long.name.of.a.person@subdomain.e\u{2026}": "very.long.name.of.a.person@subdomain.e\u{2026}",
             "write to christopher.montgomery@": "christopher.montgomery@", "ES91 2100 0418 4502 0005 1332 BIC CAIXESBB": "ES91 2100 0418 4502 0005 1332", "PL61 1090 1014 0000 0712 1981 2874 PLN": "PL61 1090 1014 0000 0712 1981 2874",
-            "Room 12, 478 1234": "478 1234", "0 800 123 456": "0 800 123 456",
+            "Room 12, 478 1234": "478 1234", "Tel: 0 532 123 45 67": "0 532 123 45 67", "0 20 7946 0958": "0 20 7946 0958", "Contact 884 6024": "884 6024",
+            "IBAN: ES91 2100 0418 4502 0005 1332 BIC: CAIXESBBXXX": "ES91 2100 0418 4502 0005 1332", "BE68 5390 0754 7034 from Arthur": "BE68 5390 0754 7034", "0 800 123 456": "0 800 123 456",
             "IBAN DE89 3704 0044 0532 0130 00": "DE89 3704 0044 0532 0130 00", "GB82WEST12345698765432": "GB82WEST12345698765432", "FR14 2004 1010 0505 0001 3M02 606": "FR14 2004 1010 0505 0001 3M02 606",
+            "Key sk_live_51 H8xYzAbC3dEfG7hJ": "sk_live_51 H8xYzAbC3dEfG7hJ", "Key sk_live_51H8xYzAbC3dEf G7hJ": "sk_live_51H8xYzAbC3dEf G7hJ",
             "Mobile 021884 6024": "021884 6024", "Phone 555 0199": "555 0199",
         ]
         for (line, part) in hidden.sorted(by: { $0.key < $1.key }) where found(line) != [part] { check("finds \(part)", false, "\(found(line))") }
@@ -1667,7 +1671,7 @@ enum RegressionTests {
             "2023 2024 2025", "2024-2025-2026", "2026-12-24 1015", "24 12 2026 10 15", "04 12 2026 10 15", "01 20261224", "1200 1500 1800", "1024 2048 4096", "250 300 450 500",
             "10 20 30 40 50", "1024 768 1280", "640 1280", "10.20.30.40", "250 300 450", "12000 15000", "Revenue (2024) 1200 1500", "Room 300 2026",
             "10.0.0.12  GET /index.html 200 1534", "0 10 20 30 40", "Error 404 2217", "PID 512 4431", "npm i @types/node@22.1.0 react@18.3.1", "maria@macbook ~ % ls", "@MainActor", "4 apples @ 3 dollars",
-            "npm i react@latest", "uses: actions/checkout@v4", "npx create-next-app@latest", "ssh deploy@server", "0 25 50 75 100", "0 20 40 60 80 100",
+            "npm i react@latest", "npm i vue@next", "uses: actions/checkout@v4", "npx create-next-app@latest", "ssh deploy@server", "0 25 50 75 100", "0 20 40 60 80 100",
             "SSH key /Users/arthur/.ssh/id_ed25519", "Key: production-server-2026", "Token expires 2026-12-24T10:15:30Z", "getUserById2FromDatabase", "node_modules/python3.11/site-packages",
         ]
         for line in stays where !found(line).isEmpty { check("leaves \(line)", false, "\(found(line))") }
@@ -1715,7 +1719,11 @@ enum RegressionTests {
             ("Invoice 24.12.2026", 420, 20), ("maria@example.com", 360, 20), ("Phone +64 21 123 4567", 300, 20),
             ("Card 4242 4242 4242 4242", 240, 20), ("Key sk_live_51H8xYzAbC3dEfG7hJ", 180, 20), ("Total $1,299.00", 120, 20),
         ])
-        let editor = EditorWindowController(image: picture, ocrService: OCRService(), preferences: preferences, copiesOnOpen: false)
+        // The helper has a test of its own (`codes`): macOS can need minutes to
+        // build its reader.
+        let service = OCRService()
+        service.reader.details = { try PrivateDetails.text(in: $0, level: .fast) }
+        let editor = EditorWindowController(image: picture, ocrService: service, preferences: preferences, copiesOnOpen: false)
         let canvas = editor.testCanvas
         editor.hideDetails()
         await wait(100) { editor.testState.toast?.message.hasPrefix("Looking") != true }
@@ -1728,7 +1736,7 @@ enum RegressionTests {
         check("the second press takes them away", canvas.annotations.isEmpty)
         editor.window?.close()
 
-        let plain = EditorWindowController(image: page([("Three nights in March", 200, 24)]), ocrService: OCRService(), preferences: preferences, copiesOnOpen: false)
+        let plain = EditorWindowController(image: page([("Three nights in March", 200, 24)]), ocrService: service, preferences: preferences, copiesOnOpen: false)
         plain.hideDetails()
         await wait(100) { plain.testState.toast?.message.hasPrefix("Looking") != true }
         check("nothing found asks to look", plain.testState.toast?.message == "Nothing found. Please check yourself.")
@@ -1752,7 +1760,7 @@ enum RegressionTests {
             }
             service.reader.faces = { _ in try faces() }
             service.reader.isHealthy = { true }
-            service.reader.repair = { true }
+            service.reader.repair = { _ in true }
             let editor = EditorWindowController(image: picture, ocrService: service, preferences: preferences, copiesOnOpen: false)
             editor.hideDetails()
             return editor
@@ -1784,7 +1792,7 @@ enum RegressionTests {
             service.reader.details = { _ in repairs.value == 0 ? .init(areas: [], lines: Array(seen.prefix(3))) : .init(areas: [two], lines: seen) }
             service.reader.faces = { _ in [] }
             service.reader.isHealthy = { isHealthy }
-            service.reader.repair = { repairs.next() > 0 }
+            service.reader.repair = { _ in repairs.next() > 0 }
             repairs.reset()
             let editor = EditorWindowController(image: picture, ocrService: service, preferences: preferences, copiesOnOpen: false)
             editor.hideDetails()
@@ -1879,6 +1887,7 @@ enum RegressionTests {
             try await Task.sleep(for: .seconds(0.4))
             return [RecognizedTextBlock(text: number == 1 ? "maria@example.com" : "Hello", bounds: CGRect(x: 100, y: 100, width: 400, height: 30), confidence: 1)]
         }
+        service.reader.isHealthy = { true }
         service.reader.quickDetails = { _ in .init(areas: [one]) }
         service.reader.details = { _ in .init(areas: [one]) }
         service.reader.faces = { _ in [] }

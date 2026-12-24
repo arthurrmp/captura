@@ -1563,7 +1563,7 @@ enum Gallery {
             state.ocrService.reader = TextReader(codes: { _ in codes }, fast: nil, accurate: { _ in
                 try await Task.sleep(for: .seconds(slow))
                 return try accurate()
-            }, isHealthy: { true }, repair: { true })
+            }, isHealthy: { true }, repair: { _ in true })
         }
 
         reader { [] }

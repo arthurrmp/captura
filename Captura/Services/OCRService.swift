@@ -62,31 +62,31 @@ struct TextReader: Sendable {
     var faces: @Sendable (TextPage) throws -> [CGRect] = { try PrivateDetails.faces(in: $0.picture) }
     /// Whether it can read a page that is known.
     var isHealthy: @Sendable () async -> Bool = { await TextHelper.isHealthy() }
-    /// Throws the reader of macOS away, so that it is built again.
-    /// False when it did that a moment ago.
-    var repair: @Sendable () async -> Bool = { await TextHelper.repair() }
+    /// Throws the reader of macOS away, so that it is built again. Not when
+    /// that happened since the reading began. False when it did not help before.
+    var repair: @Sendable (Date) async -> Bool = { await TextHelper.repair(since: $0) }
 
     /// For everything accurate. macOS throws the files of the reader away when
     /// the disk is nearly full, also while it is building it. Then it fails, or
     /// worse: it leaves out lines and says nothing. What the quick reading saw
-    /// (`quick`) shows that. The second try is with a new reader. Nil when that
-    /// one leaves out as much, with a reader that is fine.
-    func carefully<Value>(_ quick: [CGRect], _ read: @Sendable () async throws -> Value, lines: @Sendable (Value) -> [CGRect]) async throws -> (value: Value, isWhole: Bool) {
-        func isWhole(_ value: Value) -> Bool { !OCRService.isMuchMissing(from: lines(value), quick) }
-        let first: Value?
+    /// (`quick`) shows that, and when it does not, a page that is known. The
+    /// second try is with a new reader.
+    func carefully<Value>(_ quick: [CGRect]?, _ read: @Sendable () async throws -> Value, lines: @Sendable (Value) -> [CGRect]) async throws -> (value: Value, isWhole: Bool) {
+        let start = Date(), first: Value?
         do { first = try await read() } catch {
-            guard await repair() else { throw error }
+            // Stopped, or the helper did not start: a new reader is no help.
+            guard !(error is TextHelper.Stopped), await repair(start) else { throw error }
             first = nil
         }
         if let first {
-            if isWhole(first) { return (first, true) }
+            if OCRService.isConfirmed(lines(first), by: quick) { return (first, true) }
             // A photo can look like text to the quick one.
             if await isHealthy() { return (first, true) }
-            guard await repair() else { return (first, false) }
+            guard await repair(start) else { return (first, false) }
         }
         try Task.checkCancellation()
         let value = try await read()
-        return (value, isWhole(value))
+        return (value, !OCRService.isMuchMissing(from: lines(value), quick ?? []))
     }
 }
 
@@ -113,11 +113,11 @@ final class OCRService {
     /// the quick one answers for it, when that one can, and also when the
     /// accurate one fails.
     private func lines(in page: TextPage, quick: [RecognizedTextBlock], patience: Duration) async throws -> [RecognizedTextBlock] {
-        let reader = reader, isSure = Self.isSure(quick)
-        let seen = isSure ? Self.boxes(quick) : []
+        // The places are right also when the words are a guess.
+        let reader = reader, isSure = Self.isSure(quick), seen = reader.fast == nil ? nil : Self.boxes(quick)
         let careful = Task.detached(priority: .userInitiated) { () -> [RecognizedTextBlock] in
             let (lines, isWhole) = try await reader.carefully(seen, { try await reader.accurate(page) }, lines: Self.boxes)
-            return isWhole ? lines : Self.joined([lines, quick])
+            return isWhole || !isSure ? lines : Self.joined([lines, quick])
         }
         do {
             return try await withTaskCancellationHandler { try await Self.answer(of: careful, within: isSure ? patience : nil) ?? quick } onCancel: { careful.cancel() }
@@ -132,9 +132,16 @@ final class OCRService {
     /// Where words are. Icons and lines in a photo can look like a letter or two.
     static func boxes(_ lines: [RecognizedTextBlock]) -> [CGRect] { lines.filter { $0.text.filter(\.isLetter).count >= 5 }.map(\.bounds) }
 
-    static func isMuchMissing(from lines: [CGRect], _ quick: [CGRect]) -> Bool {
-        let missing = quick.filter { box in !lines.contains { $0.contains(CGPoint(x: box.midX, y: box.midY)) } }.count
-        return missing > max(2, quick.count / 5)
+    static func isMuchMissing(from lines: [CGRect], _ quick: [CGRect]) -> Bool { missing(from: lines, quick) > max(2, quick.count / 5) }
+
+    /// Of one or two lines every one counts. Nil: there was no quick reading.
+    static func isConfirmed(_ lines: [CGRect], by quick: [CGRect]?) -> Bool {
+        guard let quick else { return false }
+        return missing(from: lines, quick) <= (quick.count < 10 ? 0 : quick.count / 5)
+    }
+
+    private static func missing(from lines: [CGRect], _ quick: [CGRect]) -> Int {
+        quick.filter { box in !lines.contains { $0.contains(CGPoint(x: box.midX, y: box.midY)) } }.count
     }
 
     /// The text or the code in a picture.

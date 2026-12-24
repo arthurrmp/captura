@@ -46,6 +46,8 @@ extension RegressionTests {
         return if case .text(let text) = found { text } else { "\(String(describing: found))" }
     }
 
+    private final class Broken: @unchecked Sendable { var isBroken = true }
+
     private static func paragraphs() async {
         let harbour = "The harbour was quiet that morning, and nobody noticed the small boat until it had already passed the lighthouse. She put down her cup and walked to the window to see who was coming home so early."
         let town = "By noon the whole town knew about it. Some said it was the old captain, others that it was only a fisherman who had lost his way in the fog."
@@ -65,6 +67,16 @@ extension RegressionTests {
         }
         let lists = OCRService.text(from: [cell("1. Milk", 0, 0), cell("2. Bread", 0, 1), cell("1. Rope", 1, 0), cell("2. Nails", 1, 1)])
         check("two lists beside each other do not", !lists.contains("\t"), lists)
+        let steps = OCRService.text(from: [cell("1. Milk", 0, 0), cell("2. Bread", 0, 1), cell("3. Eggs", 0, 2), cell("Home", 1, 0), cell("Lists", 1, 1), cell("Settings", 1, 2)])
+        check("nor a list beside a menu", !steps.contains("\t"), steps)
+        // A reader that leaves out lines, until it is built again.
+        for (name, words, isGuess, left) in [("one line", 1, false, 0), ("three lines", 3, false, 1), ("a language the quick one does not know", 10, true, 2)] {
+            let all = (0..<words).map { RecognizedTextBlock(text: "the harbour was quiet \($0)", bounds: CGRect(x: 0, y: $0 * 60, width: 300, height: 30), confidence: 1) }
+            let state = Broken(), service = OCRService()
+            service.reader = TextReader(codes: { _ in [] }, fast: isGuess ? nil : { _ in all }, accurate: { _ in state.isBroken ? Array(all.prefix(left)) : all }, isHealthy: { !state.isBroken }, repair: { _ in state.isBroken = false; return true })
+            let found = try? await service.lines(in: SamplePicture.page)
+            check("a broken reader is noticed with \(name)", found?.count == words && !state.isBroken, "\(found?.count ?? -1)")
+        }
         let columns = (0..<3).flatMap { [cell("The harbour was quiet that", 0, CGFloat($0) * 0.6)] } + (0..<3).flatMap { [cell("By noon the whole town", 1.5, CGFloat($0) * 0.6)] }
         let translated = EditorWindowController.groupIntoParagraphs(columns, imageSize: CGSize(width: 1000, height: 300), pixelSize: CGSize(width: 1000, height: 300))
         check("columns are translated one after the other", translated.map(\.lines.count) == [3, 3] && translated[0].text.hasPrefix("The harbour"), "\(translated.map(\.text))")
@@ -150,7 +162,7 @@ extension RegressionTests {
             service.reader = TextReader(codes: { _ in codes }, fast: quick.map { fast in { try fast($0.picture) } }, accurate: { _ in
                 try await Task.sleep(for: .seconds(slow))
                 return try accurate()
-            }, isHealthy: { true }, repair: { true })
+            }, isHealthy: { true }, repair: { _ in true })
             return service
         }
         func find(_ service: OCRService) async -> (OCRService.Found?, Double) {

@@ -11,9 +11,12 @@ import Vision
 /// of Captura does it, and Captura itself stays quick and small.
 enum TextHelper {
     enum Job: String {
-        /// Text to copy, private details, or only building the reader.
-        case lines, details, prepare
+        /// Text to copy, private details, whether it reads a page that is
+        /// known, or only building the reader.
+        case lines, details, check, prepare
     }
+    /// Not the fault of the reader.
+    struct Stopped: Error {}
 
     private static let argument = "--read-text"
     /// Before the answer: a framework can print something too.
@@ -29,11 +32,11 @@ enum TextHelper {
         do {
             let answer: Data
             switch job {
-            case .prepare:
+            case .prepare, .check:
                 // Words, code and Chinese each have their own reader.
-                for text in ["func total(_ items: [Item]) -> Int {\n    return sum\n}", "今天早上港口很安静"] {
+                if job == .prepare { for text in ["func total(_ items: [Item]) -> Int {\n    return sum\n}", "今天早上港口很安静"] {
                     guard let picture = sample(text), try !OCRService.recognize(TextPage(picture), level: .accurate).isEmpty else { exit(1) }
-                }
+                } }
                 // A broken one leaves out most of the long lines.
                 let lines = (1...30).map { row in "\(row) " + Array(repeating: "harbour lantern morning", count: row % 3 * 2 + 1).joined(separator: " ") }
                 guard let page = sample(lines.joined(separator: "\n")), try OCRService.recognize(TextPage(page), level: .accurate).count >= 27 else { exit(1) }
@@ -62,7 +65,7 @@ enum TextHelper {
 
     static func lines(in page: TextPage) async throws -> [RecognizedTextBlock] { try JSONDecoder().decode([RecognizedTextBlock].self, from: await run(.lines, page)) }
     static func details(in page: TextPage) async throws -> PrivateDetails.Found { try JSONDecoder().decode(PrivateDetails.Found.self, from: await run(.details, page)) }
-    static func isHealthy() async -> Bool { (try? await run(.prepare)) != nil }
+    static func isHealthy() async -> Bool { (try? await run(.check)) != nil }
 
     /// One after the other: two that build the reader at the same time only take longer.
     @MainActor private static var last: Task<Data, Error>?
@@ -79,13 +82,17 @@ enum TextHelper {
     }
 
     private static func start(_ job: Job, _ page: TextPage?) async throws -> Data {
-        guard let program = Bundle.main.executableURL else { throw CocoaError(.fileNoSuchFile) }
+        // The app can have been moved since it was opened.
+        let places = [Bundle.main.executableURL, Bundle.main.executableURL.flatMap { old in
+            NSRunningApplication.current.bundleURL?.appending(path: "Contents/MacOS/\(old.lastPathComponent)")
+        }]
+        guard let program = places.compactMap({ $0 }).first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else { throw Stopped() }
         let process = Process(), input = Pipe(), output = Pipe()
         process.executableURL = program
         process.arguments = [argument, job.rawValue] + (page.map { ["\($0.picture.width)", "\($0.picture.height)", $0.isSmall ? "small" : "large"] } ?? [])
         process.qualityOfService = job == .prepare ? .utility : .userInitiated
         (process.standardInput, process.standardOutput, process.standardError) = (input, output, FileHandle.nullDevice)
-        try process.run()
+        do { try process.run() } catch { throw Stopped() }
         // Without this Captura would go down with a helper that ends early.
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         let limit = Task {
@@ -100,7 +107,7 @@ enum TextHelper {
             try? input.fileHandleForWriting.close()
             let answer = try output.fileHandleForReading.readToEnd() ?? Data()
             process.waitUntilExit()
-            try Task.checkCancellation()
+            guard !Task.isCancelled, process.terminationReason == .exit else { throw Stopped() }
             guard process.terminationStatus == 0, let start = answer.range(of: mark) else { throw CocoaError(.featureUnsupported) }
             return answer[start.upperBound...]
         }
@@ -135,10 +142,20 @@ enum TextHelper {
     ///
     /// Not again and again: on a full disk the new one can be gone in a minute,
     /// and building it is a lot of work.
-    @MainActor static func repair() -> Bool {
-        guard !TestRun.isActive, let files, lastRepair.map({ Date().timeIntervalSince($0) > 300 }) ?? true else { return false }
+    @MainActor static func repair(since start: Date) async -> Bool {
+        guard !TestRun.isActive, let files else { return false }
+        if let lastRepair, lastRepair > start { return true }
+        guard lastRepair.map({ Date().timeIntervalSince($0) > 300 }) ?? true else { return false }
         lastRepair = Date()
-        try? FileManager.default.removeItem(at: files)
+        // In the same row as the readings: another one may be building it.
+        let before = last
+        let task = Task.detached {
+            _ = await before?.result
+            try? FileManager.default.removeItem(at: files)
+            return Data()
+        }
+        last = Task { await task.value }
+        _ = await task.value
         return true
     }
     @MainActor private static var lastRepair: Date?

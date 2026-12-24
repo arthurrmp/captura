@@ -143,7 +143,7 @@ enum PrivateDetails {
     private static let digits = pattern(#"(?<![\p{L}\p{N}])\d(?:[ \-]?\d){12,18}(?![\p{L}\p{N}])"#)
     /// Keys that say what they are, also when they are read in two parts.
     private static let knownKey = pattern(
-        #"(?<![\p{L}\p{N}])(?:[srp]k[-_](?:live|test|proj|ant)?[-_]?|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|AKIA|ASIA|AIza|ya29\.|eyJ|GOCSPX-|shpat_|npm_|hf_|whsec_)[\w\-.=+/]{10,}(?: (?=\S*\d)[\w\-.=+/]{6,})*"#
+        #"(?<![\p{L}\p{N}])(?:[srp]k[-_](?:live|test|proj|ant)?[-_]?|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|AKIA|ASIA|AIza|ya29\.|eyJ|GOCSPX-|shpat_|npm_|hf_|whsec_)(?:[\w\-.=+/]{10,}|[\w\-.=+/]{1,9} (?=\S*\d)[\w\-.=+/]{8,})(?: (?=\S*\d)[\w\-.=+/]{3,})*"#
     )
     private static let uuid = pattern(#"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"#)
     /// Long, without the signs that names, paths and links are made of.
