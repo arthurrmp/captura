@@ -100,9 +100,13 @@ final class RecordingController {
         case .screen(let id): screen = NSScreen.screens.first { $0.displayID == id } ?? underMouse
         case .window: screen = underMouse
         }
-        source = if case .window(let id) = target { Self.window(id)?.name } else { nil }
+        source = switch target {
+        case .window(let id): Self.window(id)?.name
+        case .region(let region): ScreenWindow.app(over: region)
+        case .screen: nil
+        }
         model.target = switch target {
-        case .region(let region): "\(Int(region.rect.width)) \u{00D7} \(Int(region.rect.height))"
+        case .region(let region): AreaRules.label(region.rect.size)
         case .screen: "Whole screen"
         case .window: source ?? "Window"
         }

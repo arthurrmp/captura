@@ -6,6 +6,7 @@ struct MenuBarView: View {
     @ObservedObject private var updates = Updates.shared
     @EnvironmentObject var appState: AppState
     @Environment(\.dismiss) private var dismiss
+    @State private var hasCopiedPicture = false
 
     static let width: CGFloat = 332
     fileprivate static let margin: CGFloat = 14
@@ -36,6 +37,11 @@ struct MenuBarView: View {
             RecentCapturesSection(history: appState.historyService)
 
             VStack(spacing: 0) {
+                if hasCopiedPicture {
+                    MenuRow(title: "Edit the copied picture", shortcut: "", icon: "photo") {
+                        capture { Task { await appState.editCopiedPicture() } }
+                    }
+                }
                 MenuRow(title: "The same area again", shortcut: keys(\.repeatLastHotkey), icon: "arrow.counterclockwise") {
                     capture(appState.repeatLastCapture)
                 }
@@ -71,6 +77,9 @@ struct MenuBarView: View {
         .frame(width: Self.width)
         .foregroundStyle(Design.ink)
         .tint(Design.ink)
+        .onAppear { hasCopiedPicture = CopiedPicture.isThere }
+        // The panel stays in memory between two looks.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in hasCopiedPicture = CopiedPicture.isThere }
     }
 
     private var record: some View {
@@ -152,15 +161,13 @@ private struct RecentCapturesSection: View {
                     LazyHStack(spacing: 8) {
                         ForEach(history.items) { item in
                             RecentThumbnail(item: item) {
-                                dismiss()
-                                DispatchQueue.main.async {
-                                    appState.openFromHistory(item)
-                                }
-                            } onDelete: {
-                                history.delete(item)
+                                leave { appState.openFromHistory(item) }
                             } export: {
                                 history.exportURL(for: item)
+                            } menu: {
+                                menu(item)
                             }
+                            .task(id: item.thumbnail == nil) { await history.loadThumbnail(of: item) }
                         }
                     }
                     .padding(.horizontal, MenuBarView.margin)
@@ -172,21 +179,51 @@ private struct RecentCapturesSection: View {
             }
         }
     }
+
+    /// The panel goes first, so that it is not in the way.
+    private func leave(_ act: @escaping () -> Void) {
+        dismiss()
+        DispatchQueue.main.async(execute: act)
+    }
+
+    @ViewBuilder
+    private func menu(_ item: HistoryItem) -> some View {
+        if item.isRecording {
+            Button("Open") { leave { appState.openFromHistory(item) } }
+            Button("Copy") { leave { appState.copy(item) } }
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
+        } else {
+            Button("Open in Editor") { leave { appState.openFromHistory(item) } }
+            Button("Copy") { leave { appState.copy(item) } }
+                .modifierKeyAlternate(.option) {
+                    Button("Copy File Path") { leave { Task { await appState.copyPath(item) } } }
+                }
+            Button("Save to \(appState.folderName)") { leave { Task { await appState.saveWithMessage(item) } } }
+            Button("Keep on Top") { leave { appState.keepOnTop(item) } }
+        }
+        Divider()
+        Button(item.isRecording ? "Move to Trash" : "Delete", role: .destructive) { history.delete(item) }
+        Button("Delete All", role: .destructive) { history.clear() }
+    }
 }
 
-private struct RecentThumbnail: View {
+private struct RecentThumbnail<Menu: View>: View {
     let item: HistoryItem
     let onOpen: () -> Void
-    let onDelete: () -> Void
     let export: () -> URL?
+    @ViewBuilder let menu: () -> Menu
 
     @State private var isHovered = false
 
     var body: some View {
         Button(action: onOpen) {
-            Image(nsImage: item.thumbnail)
-                .resizable()
-                .scaledToFill()
+            Group {
+                if let thumbnail = item.thumbnail {
+                    Image(nsImage: thumbnail).resizable().scaledToFill()
+                } else {
+                    Design.fill
+                }
+            }
                 .frame(width: 104, height: 66)
                 .clipShape(.item)
                 .overlay(alignment: .bottomLeading) {
@@ -210,16 +247,9 @@ private struct RecentThumbnail: View {
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .onDrag { export().flatMap { NSItemProvider(contentsOf: $0) } ?? NSItemProvider() }
-        .contextMenu {
-            Button(item.isRecording ? "Open" : "Open in Editor", action: onOpen)
-            Button("Show in Finder") {
-                NSWorkspace.shared.activateFileViewerSelecting([item.url])
-            }
-            Divider()
-            Button(item.isRecording ? "Move to Trash" : "Delete", role: .destructive, action: onDelete)
-        }
+        .contextMenu(menuItems: menu)
         .hint(item.isRecording ? "Click to play, drag out to share" : "Click to edit, drag out to share")
-        .accessibilityLabel(item.isRecording ? "Recording" : "Capture")
+        .accessibilityLabel(item.spokenName())
     }
 }
 

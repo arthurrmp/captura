@@ -4,19 +4,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Captura lives in the menu bar: closing a window never means quitting.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
-    /// Quitting while recording saves the recording first.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        MainActor.assumeIsolated { OpenedFiles.add(urls) }
+    }
+
+    /// Quitting loses nothing: open editors store their marks, a recording is
+    /// saved, and pictures that are being written get a moment.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard RecordingController.active != nil else { return .terminateNow }
-        Task { @MainActor in
-            await RecordingController.finishBeforeQuit()
-            NSApp.reply(toApplicationShouldTerminate: true)
+        EditorWindowController.closeAll()
+        guard RecordingController.active != nil || RunningWrites.count > 0 else { return .terminateNow }
+        Task { @MainActor in await RecordingController.finishBeforeQuit() }
+        var end: Date?
+        // A timer, not a task: when the quit itself comes from a task, no other
+        // task runs any more, and Captura would hang for ever.
+        let timer = Timer(timeInterval: 0.03, repeats: true) { timer in
+            MainActor.assumeIsolated {
+                guard RecordingController.active == nil else { return }
+                // Not for ever: a network disk that is gone must not hold up
+                // a shutdown.
+                let last = end ?? Date().addingTimeInterval(5)
+                end = last
+                guard RunningWrites.count == 0 || Date() > last else { return }
+                timer.invalidate()
+                NSApp.reply(toApplicationShouldTerminate: true)
+            }
         }
+        RunLoop.main.add(timer, forMode: .common)
         return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated { Clipboard.settle() }
         AppState.debugLog("app terminating (clean exit)")
+    }
+}
+
+/// Files that are being written right now. Quitting waits for them.
+@MainActor
+enum RunningWrites {
+    static var count = 0
+
+    static func finish() async {
+        while count > 0 { try? await Task.sleep(for: .milliseconds(30)) }
     }
 }
 

@@ -94,6 +94,12 @@ enum Gallery {
         if wants("card-use") { await card(looks: false) }
         if wants("card-look") { await card(looks: true) }
         if only.contains("card-real") { await realCard(state) }
+        if wants("pinned") { await pinned(state) }
+        if wants("recents") { await recents(state) }
+        if wants("text") { await text(state) }
+        if wants("open") { await open(state) }
+        if only.contains("shortcuts") { await shortcuts(state) }
+        if only.contains("quit") || only.contains("quit-stuck") { await quit(state) }
         if wants("record") { await record(state) }
         if only.contains("record-use") { await recordingUse(state) }
         if wants("scroll") { await scroll() }
@@ -853,6 +859,26 @@ enum Gallery {
         check("Edit opens this picture", editors().count == 1 && EditorWindowController.focus(documentURL: history.documentURL(for: item)) && CaptureCard.current == nil)
         editors().forEach { $0.close() }
         await wait(0.3)
+        // Covered from Recents while its card still waits.
+        let board = NSPasteboard.general.changeCount
+        state.handleCapture(Capture(image: SamplePicture.page, source: "Lake"))
+        if let covered = history.items.first {
+            let cover = AnnotationStore.makeDocument(annotations: [BlurAnnotation(bounds: CGRect(x: 0, y: 0, width: 700, height: 440), blurRadius: 24)], background: .none, padding: 0)
+            try? Data("broken".utf8).write(to: history.documentURL(for: covered))
+            CaptureCard.current?.testCopy()
+            check("Copy never takes the picture without its edits", HUD.message == "The picture could not be made ready" && NSPasteboard.general.changeCount == board)
+            try? JSONEncoder().encode(cover).write(to: history.documentURL(for: covered))
+            state.handleCapture(Capture(image: SamplePicture.page, source: "Lake"))
+            state.openFromHistory(covered)
+            check("the card of another picture stays", CaptureCard.current != nil)
+            if let newest = history.items.first { state.openFromHistory(newest) }
+            check("the card leaves when its picture opens", CaptureCard.current == nil)
+            editors().forEach { $0.close() }
+            await wait(0.3)
+            for made in history.items.prefix(2) { history.delete(made) }
+            await RunningWrites.finish()
+            check("their files are gone too", files().count == 1)
+        }
         // The next screenshot of a set: the old card leaves, both are kept.
         state.handleCapture(Capture(image: SamplePicture.page, source: "Lake"))
         let second = history.items.first
@@ -867,6 +893,523 @@ enum Gallery {
             history.delete(made)
         }
         check("Recents is as before", !history.items.contains(item))
+    }
+
+    /// The card pushed away with two fingers, and kept on top.
+    private static func pinned(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") pinned: \(name) \(detail)") }
+        let history = state.historyService, screen = NSScreen.main!
+        var kept: [String] = []
+        func show(_ image: NSImage = SamplePicture.page, _ item: HistoryItem? = nil) -> CaptureCard {
+            CaptureCard.testPointer = NSPoint(x: 100, y: 500)
+            return CaptureCard.show(image, isCopied: true, isSaving: false, folder: "Desktop", actions: .init(
+                edit: {}, copy: {}, save: { nil }, prepare: {}, file: { nil },
+                keepOnTop: { kept.append("keep"); if let item { state.keepOnTop(item, from: $0) } }, delete: { kept.append("delete") }
+            ))
+        }
+        // Only made for this window, never sent to the system.
+        func swipe(_ card: CaptureCard, _ x: Double, _ y: Double) async {
+            for (phase, part) in [(1, 0.0), (2, 0.5), (2, 0.5), (4, 0)] {
+                guard let made = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 0, wheel2: 0, wheel3: 0) else { return }
+                made.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+                made.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase))
+                made.setDoubleValueField(.scrollWheelEventPointDeltaAxis1, value: y * part)
+                made.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: x * part)
+                guard let event = NSEvent(cgEvent: made) else { return }
+                card.testPanel.sendEvent(event)
+                await wait(0.03)
+                if phase == 2 { moved = card.testPanel.frame.origin }
+            }
+        }
+        var moved = NSPoint.zero
+        for (name, x, y) in [("one side", 90.0, 0.0), ("the other side", -90, 0), ("down", 5, -90), ("down", 5, 90)] {
+            let card = show()
+            await wait(0.4)
+            let home = card.testPanel.frame.origin
+            await swipe(card, x, y)
+            let isDown = x == 5, followed = isDown ? moved.y < home.y - 50 && moved.x == home.x : abs(moved.x - home.x) > 50 && moved.y == home.y
+            if isDown, moved == home {
+                // One of the two ways is up.
+                check("up does nothing", CaptureCard.current === card)
+                CaptureCard.close()
+                continue
+            }
+            check("pushed to \(name)", followed && CaptureCard.current == nil, "\(home) \(moved)")
+        }
+        var card = show()
+        await wait(0.4)
+        let home = card.testPanel.frame.origin
+        await swipe(card, 24, 0)
+        await wait(0.4)
+        check("a small push comes back", moved != home && card.testPanel.frame.origin == home && CaptureCard.current === card)
+        CaptureCard.testVoiceOver = true
+        await wait(7)
+        check("the card waits while VoiceOver runs", CaptureCard.current === card)
+        CaptureCard.testVoiceOver = false
+        CaptureCard.close()
+
+        guard let item = history.record(Capture(image: SamplePicture.page, source: "Lake")),
+              let small = history.record(Capture(image: SamplePicture.hills(NSSize(width: 700, height: 4000)), source: "Lake")) else { return }
+        func menu(_ panel: NSWindow, _ point: NSPoint) -> NSMenu? {
+            guard let event = NSEvent.mouseEvent(
+                with: .rightMouseDown, location: point, modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ) else { return nil }
+            var view = panel.contentView?.hitTest(point)
+            while let here = view { if let menu = here.menu(for: event) { return menu }; view = here.superview }
+            return nil
+        }
+        func mouse(_ panel: NSWindow, _ type: NSEvent.EventType, _ point: NSPoint, clicks: Int = 1) async {
+            NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+                eventNumber: 0, clickCount: clicks, pressure: 1
+            ).map(panel.sendEvent)
+            await wait(0.05)
+        }
+        card = show(SamplePicture.page, item)
+        await wait(0.4)
+        let center = NSPoint(x: card.testPanel.frame.width / 2, y: 90)
+        check("right-click on the card", menu(card.testPanel, center)?.items.map(\.title) == ["Keep on Top", "Delete"])
+        CaptureCard.testPointer = NSPoint(x: card.testPanel.frame.midX, y: card.testPanel.frame.midY)
+        await wait(0.4)
+        let place = card.testPanel.frame.insetBy(dx: CaptureCard.room, dy: CaptureCard.room), size = card.testPanel.frame.size
+        await picture("pinned-before", around: card.testPanel.frame)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { await mouse(card.testPanel, type, NSPoint(x: size.width - 69, y: size.height - 69)) }
+        guard let pin = PinnedPicture.all.first else { return check("the pin keeps it on top", false) }
+        await wait(0.08)
+        await picture("pinned-growing", around: NSRect(x: screen.frame.maxX - 620, y: screen.frame.minY, width: 620, height: 460))
+        await wait(0.6)
+        check("the pin keeps it on top", CaptureCard.current == nil && abs(pin.glass.maxX - place.maxX) < 1 && abs(pin.glass.minY - place.minY) < 1 && pin.glass.width <= 480 + 2 * CaptureCardModel.rim, "\(pin.glass)")
+        check("it never takes the keyboard", !pin.canBecomeKey && !pin.canBecomeMain && pin.level.rawValue < NSWindow.Level.statusBar.rawValue)
+        check("it is in pictures, the card is not", CaptureService.isShown(pin) && !CaptureService.isShown(card.testPanel))
+        await picture("pinned", around: pin.frame)
+
+        guard let handle = pin.contentView.flatMap(find) else { return check("it can be moved", false) }
+        let enter = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: pin.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)!
+        handle.mouseEntered(with: enter)
+        await wait(0.4)
+        await picture("pinned-hover", around: pin.frame)
+        check("right-click on it", menu(pin, NSPoint(x: 200, y: 100))?.items.map(\.title) == ["Copy", "Edit", "Close"])
+        func drag(from: NSPoint, by: CGSize) async {
+            let start = pin.convertPoint(toScreen: from)
+            PinHandleView.testPointer = start
+            await mouse(pin, .leftMouseDown, from)
+            for step in 1...4 {
+                PinHandleView.testPointer = NSPoint(x: start.x + by.width * CGFloat(step) / 4, y: start.y + by.height * CGFloat(step) / 4)
+                await mouse(pin, .leftMouseDragged, from)
+            }
+            await mouse(pin, .leftMouseUp, from)
+        }
+        let room = PinnedPicture.room
+        var before = pin.glass
+        await drag(from: NSPoint(x: 200, y: 100), by: CGSize(width: -300, height: 200))
+        check("it moves from anywhere", pin.glass == before.offsetBy(dx: -300, dy: 200))
+        before = pin.glass
+        await drag(from: NSPoint(x: room + 6, y: room + 6), by: CGSize(width: 160, height: 20))
+        let shape = (pin.glass.width - 16) / (pin.glass.height - 16), wanted = (before.width - 16) / (before.height - 16)
+        check("a corner makes it smaller, in the same shape", pin.glass.width == before.width - 160 && abs(shape - wanted) < 0.02 && pin.glass.maxX == before.maxX && pin.glass.maxY == before.maxY, "\(shape) \(wanted)")
+        await wait(0.2)
+        await picture("pinned-small", around: pin.frame)
+        await drag(from: NSPoint(x: pin.frame.width - room - 8, y: pin.frame.height - room - 8), by: CGSize(width: -2_000, height: -2_000))
+        check("it never gets too small", min(pin.glass.width, pin.glass.height) == 48 + 16, "\(pin.glass.size)")
+
+        // The corner is for resizing, right up to the cross.
+        await wait(0.3)
+        for step in [8.0, 10, 13, 16, 19] {
+            let point = NSPoint(x: room + step, y: pin.frame.height - room - step)
+            let isFree = pin.contentView?.hitTest(point) is PinHandleView
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { await mouse(pin, type, point) }
+            check("a press in the corner does not close it, \(step)", isFree && PinnedPicture.all.count == 1)
+        }
+        check("and the cross is next to it", !(pin.contentView?.hitTest(NSPoint(x: room + 24, y: pin.frame.height - room - 24)) is PinHandleView))
+
+        state.keepOnTop(item)
+        check("the same picture only once", PinnedPicture.all.count == 1)
+        await wait(0.3)
+        for clicks in 1...2 {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { await mouse(pin, type, NSPoint(x: pin.frame.width / 2, y: room + 14), clicks: clicks) }
+        }
+        await wait(0.6)
+        let document = history.documentURL(for: item)
+        check("double-click opens the editor", EditorWindowController.isOpen(documentURL: document))
+        let editor = NSApp.windows.compactMap { $0.windowController as? EditorWindowController }.first
+        editor?.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 0, y: 0, width: 700, height: 440)))
+        editor?.window?.close()
+        await wait(0.3)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { await mouse(pin, type, NSPoint(x: room + 29, y: pin.frame.height - room - 29)) }
+        await wait(0.4)
+        check("the cross closes it", PinnedPicture.all.isEmpty && !pin.isVisible)
+
+        // From Recents, two at the same place, over a white page.
+        let white = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        white.isReleasedWhenClosed = false
+        white.backgroundColor = .white
+        white.orderFrontRegardless()
+        white.level = NSWindow.Level(floor - 1)
+        state.keepOnTop(item)
+        state.keepOnTop(small)
+        await wait(0.6)
+        await picture("pinned-two", around: NSRect(x: screen.frame.maxX - 700, y: screen.frame.minY, width: 700, height: 640))
+        // Pulled larger than it really is, and then edited.
+        if let tiny = history.record(Capture(image: SamplePicture.hills(NSSize(width: 200, height: 100)), source: "Lake")) {
+            state.keepOnTop(tiny)
+            await wait(0.4)
+            if let window = PinnedPicture.all.last {
+                let start = window.glass
+                window.testZoom(2.5)
+                let large = window.glass.size
+                history.updateThumbnail(forCaptureAt: tiny.url, from: SamplePicture.hills(NSSize(width: 200, height: 100)))
+                check("an edit keeps the size the person chose", large.width > start.width * 2 && window.glass.size == large, "\(start.size) \(large) \(window.glass.size)")
+                history.updateThumbnail(forCaptureAt: tiny.url, from: SamplePicture.hills(NSSize(width: 40, height: 40)))
+                check("a small crop is not blown up", window.glass.width < large.width / 2, "\(window.glass.size)")
+            }
+            history.delete(tiny)
+        }
+        history.delete(item)
+        history.delete(small)
+        check("a deleted picture leaves", PinnedPicture.all.isEmpty)
+        white.orderOut(nil)
+        await RunningWrites.finish()
+
+        card = show()
+        await wait(0.3)
+        let last = menu(card.testPanel, center)
+        if let entry = last?.items.last { NSApp.sendAction(entry.action!, to: entry.target, from: entry) }
+        await wait(0.5)
+        check("Delete on the card", kept.last == "delete" && CaptureCard.current == nil)
+        await picture("pinned-deleted", around: bottomStrip(width: 520))
+        CaptureCard.testPointer = nil
+        PinHandleView.testPointer = nil
+        for window in NSApp.windows where window !== backdrop && window is NSPanel { window.orderOut(nil) }
+
+        func find(_ view: NSView) -> PinHandleView? { (view as? PinHandleView) ?? view.subviews.lazy.compactMap(find).first }
+    }
+
+    /// What the right-click menu of Recents does, with its own clipboard and
+    /// folder.
+    private static func recents(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") recents: \(name) \(detail)") }
+        let history = state.historyService, folder = TestRun.folder.appendingPathComponent("Screens", isDirectory: true)
+        let board = NSPasteboard(name: .init("captura-test-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        state.preferences.saveDirectory = folder
+        func files() -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { !$0.hasPrefix(".") } }
+        func reads(_ data: Data?) async -> Bool {
+            guard let data, let image = NSImage(data: data) else { return true }
+            return await OCRService().recognizeText(in: image).map(\.text).joined().contains("8841")
+        }
+        let page = SamplePicture.draw(NSSize(width: 480, height: 300)) { _ in
+            NSColor.white.setFill()
+            NSRect(x: 0, y: 0, width: 480, height: 300).fill()
+            ("PIN 8841" as NSString).draw(at: NSPoint(x: 80, y: 120), withAttributes: [.font: NSFont.boldSystemFont(ofSize: 60), .foregroundColor: NSColor.black])
+        }
+        guard let item = history.record(Capture(image: page, source: "Bank")) else { return }
+        await RunningWrites.finish()
+        state.copy(item, to: board)
+        check("the number can be read before", await reads(board.data(forType: .png)))
+        let cover = AnnotationStore.makeDocument(annotations: [BlurAnnotation(bounds: CGRect(x: 60, y: 100, width: 360, height: 100), blurRadius: 24)], background: .none, padding: 0)
+        try? JSONEncoder().encode(cover).write(to: history.documentURL(for: item))
+        state.copy(item, to: board)
+        check("Copy gives the covered picture", await !reads(board.data(forType: .png)) && board.data(forType: .png) != nil)
+        await state.copyPath(item, to: board)
+        let path = board.string(forType: .string) ?? ""
+        check("Copy File Path saves first", files().count == 1 && path == folder.appendingPathComponent(files().first ?? "").path)
+        check("the saved file is covered", await !reads(try? Data(contentsOf: URL(fileURLWithPath: path))))
+        await state.copyPath(item, to: board)
+        await state.saveWithMessage(item)
+        check("one file is enough", files().count == 1 && board.string(forType: .string) == path)
+        try? Data("broken".utf8).write(to: history.documentURL(for: item))
+        try? FileManager.default.removeItem(atPath: path)
+        let count = board.changeCount
+        state.copy(item, to: board)
+        await state.copyPath(item, to: board)
+        state.keepOnTop(item)
+        check("without the edits nothing leaves", board.changeCount == count && files().isEmpty && PinnedPicture.all.isEmpty && history.exportURL(for: item) == nil)
+        await wait(0.4)
+        await picture("recents-message", around: bottomStrip(width: 520))
+
+        // The menu itself, read without opening it.
+        try? FileManager.default.removeItem(at: history.documentURL(for: item))
+        state.preferences.saveDirectory = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Desktop")
+        history.galleryItems([item] + pictures().filter(\.isRecording))
+        let window = panel(MenuBarView().environmentObject(state), radius: 14)
+        window.isReleasedWhenClosed = false
+        window.orderFrontRegardless()
+        await wait(0.8)
+        func titles(_ x: CGFloat, _ y: CGFloat) -> [String] {
+            let point = NSPoint(x: x, y: window.frame.height - y)
+            guard let event = NSEvent.mouseEvent(
+                with: .rightMouseDown, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ) else { return [] }
+            var view = window.contentView?.hitTest(point)
+            while let here = view {
+                if let menu = here.menu(for: event) {
+                    menu.update()
+                    return menu.items.map { $0.isSeparatorItem ? "-" : $0.title + ($0.isAlternate ? " (Option)" : "") }
+                }
+                view = here.superview
+            }
+            return []
+        }
+        for y in stride(from: 200, to: 320, by: 20) { print("recents menu at \(y): \(titles(60, CGFloat(y))) | \(titles(180, CGFloat(y)))") }
+        await picture("recents-menu", around: window.frame.insetBy(dx: -36, dy: -36))
+        window.orderOut(nil)
+        await self.window("recents-settings", settings(state, tab: 0))
+    }
+
+    /// What people read while text is copied, with made-up readers.
+    private static func text(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") text: \(name) \(detail)") }
+        struct Broken: Error {}
+        let board = NSPasteboard(name: .init("captura-test-\(UUID().uuidString)")), real = state.ocrService.reader, image = SamplePicture.page
+        defer { board.releaseGlobally(); state.ocrService.reader = real }
+        @Sendable func line(_ text: String) -> RecognizedTextBlock { RecognizedTextBlock(text: text, bounds: CGRect(x: 0, y: 0, width: 300, height: 30), confidence: 1) }
+        func reader(codes: [String] = [], slow: Double = 0, _ accurate: @escaping @Sendable () throws -> [RecognizedTextBlock]) {
+            state.ocrService.reader = TextReader(codes: { _ in codes }, fast: nil, accurate: { _ in try accurate() }, prepare: { try? await Task.sleep(for: .seconds(slow)) })
+        }
+
+        reader { [] }
+        await state.copyText(in: image, to: board)
+        check("nothing there", HUD.message == "No text found" && board.string(forType: .string) == nil, HUD.message)
+        reader { throw Broken() }
+        await state.copyText(in: image, to: board)
+        check("a failure says so", HUD.message == "Could not read the text", HUD.message)
+        await wait(0.4)
+        await picture("text-failed", around: bottomStrip(width: 520))
+        reader(slow: 2.2) { [line("Hello")] }
+        let slow = Task { await state.copyText(in: image, to: board) }
+        await wait(0.6)
+        check("quiet for the first second", HUD.message == "Could not read the text")
+        await wait(1)
+        check("then it says what it does", HUD.message == "Reading text", HUD.message)
+        await picture("text-reading", around: bottomStrip(width: 520))
+        _ = await slow.value
+        check("and the text comes", HUD.message == "Copied 5 characters" && board.string(forType: .string) == "Hello", HUD.message)
+        reader(codes: ["https://example.com/menu"]) { [line("Scan me")] }
+        await state.copyText(in: image, to: board)
+        check("a link", HUD.message == "Link copied" && board.string(forType: .string) == "https://example.com/menu", HUD.message)
+        await wait(0.4)
+        await picture("text-link", around: bottomStrip(width: 520))
+        // The answer arrives just before the second is over, and the app is busy.
+        reader(slow: 0.95) { [line("Hello")] }
+        let close = Task { await state.copyText(in: image, to: board) }
+        await wait(0.9)
+        Thread.sleep(forTimeInterval: 0.25)
+        _ = await close.value
+        await wait(0.5)
+        check("Reading text never covers the answer", HUD.message == "Copied 5 characters", HUD.message)
+        reader(codes: ["WIFI:S:Lake;T:WPA;P:boat;;"]) { [] }
+        await state.copyText(in: image, to: board)
+        check("another code", HUD.message == "Code copied", HUD.message)
+        await wait(1.2)
+        check("Reading text does not come late", HUD.message == "Code copied", HUD.message)
+        for window in NSApp.windows where window !== backdrop && window is NSPanel { window.orderOut(nil) }
+    }
+
+    /// Files from Finder, sent to this app the way macOS does it, and a copied
+    /// picture on a clipboard of its own.
+    private static func open(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") open: \(name) \(detail)") }
+        func editors() -> [NSWindow] { NSApp.windows.filter { $0.windowController is EditorWindowController && $0.isVisible } }
+        let history = state.historyService, files = TestRun.folder.appendingPathComponent("Finder", isDirectory: true)
+        try? FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        func file(_ name: String, _ image: NSImage) -> URL {
+            let url = files.appendingPathComponent(name)
+            try? ImageEncoder.data(for: image.cgImage(forProposedRect: nil, context: nil, hints: nil)!, pointSize: image.size, options: .init(format: .jpg))?.write(to: url)
+            return url
+        }
+        func send(_ urls: [URL]) async {
+            let list = NSAppleEventDescriptor.list()
+            for (index, url) in urls.enumerated() { list.insert(NSAppleEventDescriptor(fileURL: url), at: index + 1) }
+            let event = NSAppleEventDescriptor.appleEvent(
+                withEventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEOpenDocuments), targetDescriptor: .currentProcess(),
+                returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
+            )
+            event.setParam(list, forKeyword: keyDirectObject)
+            _ = try? event.sendEvent(options: .noReply, timeout: 5)
+            await wait(1.5)
+        }
+        // Opened together with the app, before there was anybody to ask.
+        if let launch = ProcessInfo.processInfo.environment["CAPTURA_TEST_FILE"].map(URL.init(fileURLWithPath:)) {
+            await wait(1)
+            check("the file that started Captura opens", editors().count == 1 && history.items.first?.id == launch.deletingPathExtension().lastPathComponent + ".png", "\(history.items.map(\.id))")
+            return
+        }
+
+        history.clear()
+        await RunningWrites.finish()
+        let lake = file("The lake.jpg", SamplePicture.hills(NSSize(width: 900, height: 600))), before = try? Data(contentsOf: lake)
+        await send([lake])
+        check("Open With opens the editor", editors().count == 1, "\(editors().count)")
+        check("it is in Recents under its own name", history.items.map(\.id) == ["The lake.png"], "\(history.items.map(\.id))")
+        await send([lake])
+        check("the same file again is the same picture", editors().count == 1 && history.items.count == 1)
+        await send([file("One.jpg", SamplePicture.page), file("Two.jpg", SamplePicture.page)])
+        let places = Set(editors().map { "\($0.frame.origin)" })
+        check("several files, next to each other", editors().count == 3 && places.count == 3 && history.items.count == 3, "\(places)")
+        await picture("open-several", around: editors().reduce(NSRect.null) { $0.union($1.frame) }.insetBy(dx: -30, dy: -30))
+        if let item = history.items.last, let editor = EditorWindowController.window(documentURL: history.documentURL(for: item))?.windowController as? EditorWindowController {
+            editor.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 0, y: 0, width: 200, height: 100)))
+        }
+        EditorWindowController.closeAll()
+        await RunningWrites.finish()
+        check("the file of the person is not changed", (try? Data(contentsOf: lake)) == before && ((try? FileManager.default.contentsOfDirectory(atPath: files.path)) ?? []).count == 3)
+
+        let broken = files.appendingPathComponent("A very long name of a picture that is not one at all.png")
+        try? Data("no".utf8).write(to: broken)
+        await send([broken])
+        check("a broken file says so", HUD.message.hasSuffix("could not be opened") && HUD.message.count < 60 && editors().isEmpty, HUD.message)
+        await picture("open-broken", around: bottomStrip(width: 620))
+        await send([broken, files.appendingPathComponent("gone.png")])
+        check("two at once are one message", HUD.message == "2 pictures could not be opened", HUD.message)
+
+        // The row in the menu.
+        let board = CopiedPicture.board
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        history.galleryItems(pictures())
+        await window("open-menu-without", panel(MenuBarView().environmentObject(state), radius: 14))
+        board.setData(try! Data(contentsOf: lake), forType: .init("public.jpeg"))
+        await window("open-menu", panel(MenuBarView().environmentObject(state), radius: 14))
+        history.galleryItems([])
+        await state.editCopiedPicture()
+        await wait(0.6)
+        check("the copied picture opens", editors().count == 1 && history.items.first?.id.hasPrefix("Picture 20") == true && history.items.first?.isScreenshot == false, "\(history.items.map(\.id))")
+        EditorWindowController.closeAll()
+        board.clearContents()
+        await state.editCopiedPicture()
+        check("nothing there any more", HUD.message == "The copied picture could not be opened", HUD.message)
+        await RunningWrites.finish()
+        for window in NSApp.windows where window !== backdrop && window is NSPanel { window.orderOut(nil) }
+    }
+
+    /// The actions of the Shortcuts app, with a person who chooses and one
+    /// who changes their mind. Takes a small picture of the real screen.
+    private static func shortcuts(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") shortcuts: \(name) \(detail)") }
+        let board = NSPasteboard(name: .init("captura-test-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        state.preferences.copyToClipboardAfterCapture = false
+        var overlay: SelectionOverlayView? {
+            NSApp.windows.filter { $0.isVisible && !$0.ignoresMouseEvents }.compactMap { $0.contentView as? SelectionOverlayView }.first
+        }
+        func drag() async {
+            for _ in 0..<30 where overlay == nil { await wait(0.1) }
+            await wait(0.3)
+            guard let window = overlay?.window else { return }
+            for (type, point) in [(NSEvent.EventType.leftMouseDown, NSPoint(x: 300, y: 300)), (.leftMouseDragged, NSPoint(x: 350, y: 340)), (.leftMouseDragged, NSPoint(x: 420, y: 380)), (.leftMouseUp, NSPoint(x: 420, y: 380))] {
+                NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                ).map(window.sendEvent)
+                await wait(0.05)
+            }
+        }
+        func problem(_ work: () async throws -> Void) async -> ShortcutProblem? {
+            do { try await work(); return nil } catch { return error as? ShortcutProblem }
+        }
+
+        state.historyService.clear()
+        await RunningWrites.finish()
+        state.captureService.lastRegion = nil
+        check("no earlier area", await problem { _ = try await state.screenshot(of: .same) } == .noArea)
+        check("nothing to stop", await problem { _ = try await state.endRecording() } == .notRecording)
+
+        let area = Task { try await state.screenshot(of: .area) }
+        for _ in 0..<30 where overlay == nil { await wait(0.1) }
+        check("it asks the person", overlay != nil && CaptureModePicker.selectedMode == .photo)
+        check("a second one hears that Captura is busy", await problem { _ = try await state.screenshot(of: .screen) } == .busy)
+        await wait(1.5)
+        await drag()
+        let file = try? await area.value
+        let size = file.flatMap { NSImage(contentsOf: $0)?.size }
+        check("the picture comes back as a file", size.map { abs($0.width - 120) < 2 && abs($0.height - 80) < 2 } == true && file.map(ScreenshotMark.isOn) == true, "\(file?.lastPathComponent ?? "none") \(String(describing: size))")
+        check("and it is a normal screenshot", state.historyService.items.count == 1)
+        CaptureCard.close()
+        let again = try? await state.screenshot(of: .same)
+        check("the same area again needs no choice", again != nil && again != file && state.historyService.items.count == 2)
+        CaptureCard.close()
+
+        // The bar offers the other kinds too. As a click there does it, but
+        // with this clipboard.
+        state.ocrService.reader = TextReader(codes: { _ in [] }, fast: nil, accurate: { _ in
+            [RecognizedTextBlock(text: "Hello", bounds: CGRect(x: 0, y: 0, width: 90, height: 30), confidence: 1)]
+        }, prepare: {})
+        let changed = Task { await problem { _ = try await state.screenshot(of: .area) } }
+        for _ in 0..<30 where overlay == nil { await wait(0.1) }
+        state.captureService.dismissSelectionUI()
+        state.startOCRCapture(to: board)
+        await wait(0.3)
+        await drag()
+        check("choosing Text instead is not a failure", await changed.value == .other, String(localized: ShortcutProblem.other.localizedStringResource))
+        let filmed = Task { await problem { try await state.beginRecording() } }
+        for _ in 0..<30 where overlay == nil { await wait(0.1) }
+        state.captureService.dismissSelectionUI()
+        state.startPhoto()
+        await wait(0.3)
+        await drag()
+        check("a photo is not a recording", await filmed.value == .other)
+        CaptureCard.close()
+
+        let canceled = Task { await problem { _ = try await state.screenshot(of: .window) } }
+        for _ in 0..<30 where overlay == nil { await wait(0.1) }
+        overlay?.onCancel?()
+        let start = Date(), answer = await canceled.value
+        check("a cancel comes back quickly, in plain words", answer == .canceled && Date().timeIntervalSince(start) < 2, String(localized: ShortcutProblem.canceled.localizedStringResource))
+
+        state.ocrService.reader = TextReader(codes: { _ in [] }, fast: nil, accurate: { _ in
+            [RecognizedTextBlock(text: "Hello", bounds: CGRect(x: 0, y: 0, width: 90, height: 30), confidence: 1)]
+        }, prepare: { try? await Task.sleep(for: .seconds(2)) })
+        let words = Task { try await state.screenText(to: board) }
+        await drag()
+        check("the text comes back, also when it takes long", (try? await words.value) == "Hello" && board.string(forType: .string) == "Hello")
+        state.ocrService.reader = TextReader(codes: { _ in [] }, fast: nil, accurate: { _ in [] }, prepare: {})
+        let none = Task { await problem { _ = try await state.screenText(to: board) } }
+        await drag()
+        check("no text is said", await none.value == .noText)
+
+        let video = Task { await problem { try await state.beginRecording() } }
+        for _ in 0..<30 where overlay == nil { await wait(0.1) }
+        check("recording asks what to record", CaptureModePicker.selectedMode == .video)
+        overlay?.onCancel?()
+        check("and can be canceled", await video.value == .canceled)
+        check("nothing is left waiting", state.request == nil && !state.captureUIBusy)
+        await RunningWrites.finish()
+        for window in NSApp.windows where window !== backdrop && window is NSPanel { window.orderOut(nil) }
+    }
+
+    /// Quits for real, right after a large screenshot and with marks that are
+    /// not stored yet. With "quit-stuck" from a task, the hard case, and with
+    /// a write that never ends.
+    private static func quit(_ state: AppState) async {
+        let history = state.historyService, isStuck = only.contains("quit-stuck")
+        guard let item = history.record(Capture(image: SamplePicture.page, source: "Lake")) else { return }
+        await RunningWrites.finish()
+        state.openFromHistory(item)
+        let editor = NSApp.windows.compactMap { $0.windowController as? EditorWindowController }.first
+        editor?.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 0, y: 0, width: 200, height: 100)))
+        // Saved in the editor just before.
+        let file = TestRun.folder.appendingPathComponent("Saved.png")
+        editor?.write(to: file, options: .init(format: .png))
+        let large = history.record(Capture(image: SamplePicture.hills(NSSize(width: 1_500, height: 1_000)), source: "Lake"))
+        let start = Date()
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+            MainActor.assumeIsolated {
+                func isThere(_ url: URL?) -> Bool { url.map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
+                print("\(isThere(large?.url) ? "PASS" : "FAIL") quit: the last picture is kept")
+                print("\(isThere(file) ? "PASS" : "FAIL") quit: what was saved in the editor is kept")
+                print("\(isThere(history.documentURL(for: item)) ? "PASS" : "FAIL") quit: the marks are kept")
+                let seconds = Date().timeIntervalSince(start)
+                print("\(seconds < (isStuck ? 9 : 4) ? "PASS" : "FAIL") quit: \(isStuck ? "never waits for ever" : "at once when all is written") (\(seconds) s)")
+            }
+        }
+        if isStuck {
+            RunningWrites.count += 1
+            NSApp.terminate(nil)
+        }
+        // As a click does it.
+        RunLoop.main.add(Timer(timeInterval: 0, repeats: false) { _ in MainActor.assumeIsolated { NSApp.terminate(nil) } }, forMode: .common)
+        await wait(10)
+        print("FAIL quit: it quits")
     }
 
     private static func cardShapes(_ show: (NSImage, Bool, Bool) -> CaptureCard, _ around: (CaptureCard) -> NSRect) async {

@@ -10,6 +10,11 @@ import AppKit
 enum Clipboard {
     /// What Captura put there last. `picture` says which capture it shows.
     private static var last: (promise: Promise, picture: URL?, pasteboard: NSPasteboard, changeCount: Int)?
+    /// The last one in an earlier run counts too.
+    private static var ownCount = UserDefaults.captura.object(forKey: "ownClipboard") as? Int ?? -1
+
+    /// Whether what is copied is a picture from Captura.
+    static func isOurs(_ pasteboard: NSPasteboard) -> Bool { pasteboard.changeCount == ownCount }
 
     /// Test runs have one of their own: they must not touch what someone copied.
     static var pasteboard: NSPasteboard = TestRun.isActive
@@ -24,6 +29,7 @@ enum Clipboard {
         pasteboard.clearContents()
         pasteboard.writeObjects([item])
         last = (promise, picture, pasteboard, pasteboard.changeCount)
+        ownCount = pasteboard.changeCount
     }
 
     static func copy(_ text: String) {
@@ -42,6 +48,8 @@ enum Clipboard {
         guard let last, last.pasteboard.changeCount == last.changeCount, let data = last.promise.wait() else { return }
         last.pasteboard.clearContents()
         last.pasteboard.setData(data, forType: .png)
+        ownCount = last.pasteboard.changeCount
+        UserDefaults.captura.set(ownCount, forKey: "ownClipboard")
     }
 
     private final class Promise: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable {

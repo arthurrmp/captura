@@ -23,6 +23,10 @@ final class EditorWindowController: NSWindowController {
     private var isCopyOld = false
     /// How this picture is known on the clipboard.
     private let pictureID: URL
+    /// Every picture shown so far, and whether it lost its background: a crop
+    /// of such a picture lost it too.
+    private let cutouts = NSMapTable<NSImage, NSNumber>.weakToStrongObjects()
+    private weak var shownImage: NSImage?
 
     /// Receives the edited render (annotations + framing) so the Recents
     /// thumbnail can be refreshed. Set by the opener that owns the history item.
@@ -39,6 +43,8 @@ final class EditorWindowController: NSWindowController {
     /// The capture that is on the disk, and a newer one on its way there.
     private var savedCapture: NSImage
     private var captureFile: CaptureFile?
+    /// Files of screenshots get the mark of macOS.
+    var isScreenshot = true
 
     private static var controllers: [EditorWindowController] = []
 
@@ -46,6 +52,10 @@ final class EditorWindowController: NSWindowController {
     var testCanvas: EditorCanvasView { canvasView }
     var testState: EditorState { state }
     func testKey(_ event: NSEvent) -> Bool { handleKeyEvent(event) }
+    func testRemoveBackground(_ result: NSImage) {
+        cutouts.setObject(true, forKey: result)
+        canvasView.applyImageTransition(to: result, shiftingAnnotationsBy: .zero)
+    }
     #endif
 
     /// Brings an already open editor for this capture forward.
@@ -55,6 +65,13 @@ final class EditorWindowController: NSWindowController {
         NSApp.activate(ignoringOtherApps: true)
         return true
     }
+
+    static func isOpen(documentURL: URL) -> Bool { controllers.contains { $0.documentURL == documentURL } }
+    static func window(documentURL: URL) -> NSWindow? { controllers.first { $0.documentURL == documentURL }?.window }
+
+    /// Closing stores the marks and hands on the finished picture; quitting
+    /// alone does neither.
+    static func closeAll() { controllers.forEach { $0.window?.close() } }
 
     /// `copiesOnOpen` is for new captures only: reopening an old one must not
     /// replace what is on the clipboard.
@@ -146,8 +163,12 @@ final class EditorWindowController: NSWindowController {
             readAgainIfNeeded()
             NSAccessibility.post(element: canvasView, notification: .layoutChanged)
         }
+        shownImage = canvasView.image
+        cutouts.setObject(false, forKey: canvasView.image)
         canvasView.onImageChanged = { [weak self] image in
             guard let self else { return }
+            if cutouts.object(forKey: image) == nil { cutouts.setObject(shownImage.flatMap(cutouts.object) ?? false, forKey: image) }
+            shownImage = image
             state.backdropImage = Self.backdrop(canvasView.pictureForBackground)
             // The glow looks glitchy when built from a transparent image
             // (after subject lift); keep the last opaque one.
@@ -392,6 +413,7 @@ final class EditorWindowController: NSWindowController {
             crop: crop == CGRect(origin: .zero, size: canvasView.capture.size) ? nil : crop
         )
         if document.crop != nil || !cut.isEmpty { document.cut = marks.indices.filter { cut.contains(marks[$0].id) } }
+        if cutouts.object(forKey: canvasView.image) == true || canvasView.annotations.contains(where: { AnnotationStore.encode($0) == nil }) { document.isIncomplete = true }
         if document.isEmpty {
             try? FileManager.default.removeItem(at: documentURL)
             return
@@ -1095,6 +1117,7 @@ final class EditorWindowController: NSWindowController {
             liftSession?.lifted = image
             liftSession?.trimOrigin = origin
             liftSession?.chosen = chosen
+            cutouts.setObject(true, forKey: image)
             canvasView.applyImageTransition(to: image, shiftingAnnotationsBy: origin)
             Haptics.tap()
             state.showToast(icon: "person.and.background.dotted", "Background removed. U restores")
@@ -1330,20 +1353,25 @@ final class EditorWindowController: NSWindowController {
         }
     }
 
-    private func write(to url: URL, options: ImageEncoder.Options) {
+    func write(to url: URL, options: ImageEncoder.Options) {
         let image = finalImage()
         guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
         let pointSize = image.size
-        Task { [state] in
-            let result = await Task.detached(priority: .userInitiated) { () -> Result<Int, Error> in
-                Result {
-                    guard let data = ImageEncoder.data(for: source, pointSize: pointSize, options: options) else {
-                        throw CocoaError(.fileWriteUnknown)
-                    }
-                    try data.write(to: url, options: .atomic)
-                    return data.count
+        // People save and quit right after. Started here and not in the task
+        // below, which cannot start any more when Captura is quitting.
+        RunningWrites.count += 1
+        let writing = Task.detached(priority: .userInitiated) { [isScreenshot] () -> Result<Int, Error> in
+            Result {
+                guard let data = ImageEncoder.data(for: source, pointSize: pointSize, options: options) else {
+                    throw CocoaError(.fileWriteUnknown)
                 }
-            }.value
+                try ScreenshotMark.write(data, to: url, isScreenshot: isScreenshot)
+                return data.count
+            }
+        }
+        Task { [state] in
+            let result = await writing.value
+            RunningWrites.count -= 1
             switch result {
             case .success(let bytes):
                 let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
@@ -1367,7 +1395,7 @@ final class EditorWindowController: NSWindowController {
               let data = ImageEncoder.data(for: source, pointSize: image.size, options: options) else { return }
         let file = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(name).\(options.format.rawValue)")
-        guard (try? data.write(to: file)) != nil else {
+        guard (try? ScreenshotMark.write(data, to: file, isScreenshot: isScreenshot)) != nil else {
             state.showToast(icon: "exclamationmark.triangle", "Sharing failed. Is the disk full?")
             return
         }
@@ -1387,14 +1415,18 @@ final class EditorWindowController: NSWindowController {
         Task { [weak self] in
             guard let self else { return }
             let covers = canvasView.coveredAreas, original = canvasView.image
-            let blocks = await ocrService.recognizeText(in: canvasView.coveredImage())
+            let slow = Task { [state] in
+                try await Task.sleep(for: .seconds(1))
+                try Task.checkCancellation()
+                state.showToast(icon: "text.viewfinder", "Reading text", stays: true)
+            }
+            let blocks = try? await ocrService.lines(in: canvasView.coveredImage())
+            slow.cancel()
             // Something was covered meanwhile: the text may still have it. Or
             // it was cropped, and these places are for another picture.
             guard covers == canvasView.coveredAreas, original === canvasView.image else { return performOCR() }
-            if blocks.isEmpty {
-                state.showToast(icon: "text.magnifyingglass", "No text found")
-                return
-            }
+            guard let blocks else { return state.showToast(icon: "exclamationmark.triangle", "Could not read the text") }
+            guard !blocks.isEmpty else { return state.showToast(icon: "text.magnifyingglass", "No text found") }
             canvasView.enterTextSelection(pixelBlocks: blocks)
             state.showToast(icon: "text.viewfinder", "Drag over text to copy it. Esc when done")
         }

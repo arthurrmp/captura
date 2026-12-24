@@ -413,6 +413,8 @@ struct ScrollStitcher {
 @MainActor
 final class ScrollCaptureController {
     private(set) static var active: ScrollCaptureController?
+    /// The app under the area, read when it was chosen: for the file name.
+    private(set) static var source: String?
 
     private let region: SelectedRegion
     private let completion: (NSImage?) -> Void
@@ -459,6 +461,7 @@ final class ScrollCaptureController {
                 return
             }
             let controller = ScrollCaptureController(region: region, onStopped: onStopped, completion: completion)
+            source = ScreenWindow.app(over: region)
             active = controller
             controller.begin()
         }

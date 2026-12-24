@@ -6,7 +6,8 @@ import AppKit
 /// applied as movable/deletable objects, instead of a flat image.
 ///
 /// Generated annotations (translation patches) are intentionally not persisted;
-/// they are a re-runnable transform, not something the user hand-places.
+/// they are a re-runnable transform, not something the user hand-places. The
+/// document only says that they are missing.
 struct AnnotationDocument: Codable {
     var backgroundID: String
     var backgroundPadding: Double
@@ -17,8 +18,11 @@ struct AnnotationDocument: Codable {
     var crop: [Double]?
     /// Which annotations the crop cut off. Nil in files of older versions.
     var cut: [Int]?
+    /// The person also sees a translation or a removed background, which this
+    /// document cannot bring back.
+    var isIncomplete: Bool?
 
-    var isEmpty: Bool { annotations.isEmpty && crop == nil && backgroundID == CaptureBackground.none.id }
+    var isEmpty: Bool { isIncomplete != true && annotations.isEmpty && crop == nil && backgroundID == CaptureBackground.none.id }
 
     var cropRect: CGRect? {
         guard let crop, crop.count == 4 else { return nil }
@@ -56,12 +60,16 @@ struct CodableAnnotation: Codable {
 
 enum AnnotationStore {
 
+    static func isIncomplete(_ documentURL: URL) -> Bool {
+        (try? Data(contentsOf: documentURL)).flatMap { try? JSONDecoder().decode(AnnotationDocument.self, from: $0) }?.isIncomplete == true
+    }
+
     /// The capture with its saved edits, without opening an editor. Nil when
-    /// the document cannot be read.
+    /// the document cannot be read, or does not have every edit.
     @MainActor
     static func render(_ original: NSImage, documentURL: URL, shadowMargin: CGFloat = 0) -> NSImage? {
         guard let data = try? Data(contentsOf: documentURL),
-              let document = try? JSONDecoder().decode(AnnotationDocument.self, from: data) else { return nil }
+              let document = try? JSONDecoder().decode(AnnotationDocument.self, from: data), document.isIncomplete != true else { return nil }
         let canvas = EditorCanvasView(image: original)
         canvas.shadowMargin = shadowMargin
         canvas.background = background(for: document.backgroundID)

@@ -53,7 +53,7 @@ final class EditorCanvasView: NSView {
     // OCR text-selection mode
     struct TextBlock {
         let rect: CGRect   // view coordinates
-        let text: String
+        let read: RecognizedTextBlock
     }
     private var textBlocks: [TextBlock]?
     private var textSelectionStart: CGPoint?
@@ -1368,7 +1368,7 @@ final class EditorCanvasView: NSView {
                     width: block.bounds.width * scaleX,
                     height: block.bounds.height * scaleY
                 ),
-                text: block.text
+                read: block
             )
         }
         deselectAll()
@@ -1404,14 +1404,8 @@ final class EditorCanvasView: NSView {
             return
         }
 
-        // Reading order: top to bottom, then left to right.
-        let chosen = selectedTextIndices
-            .map { blocks[$0] }
-            .sorted {
-                if abs($0.rect.midY - $1.rect.midY) > 4 { return $0.rect.midY > $1.rect.midY }
-                return $0.rect.minX < $1.rect.minX
-            }
-        onTextSelected?(chosen.map(\.text).joined(separator: "\n"))
+        // Paragraphs, lists and columns the way Copy text gives them.
+        onTextSelected?(OCRService.text(from: selectedTextIndices.sorted().map { blocks[$0].read }))
         needsDisplay = true
     }
 

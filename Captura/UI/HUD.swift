@@ -8,11 +8,14 @@ import SwiftUI
 enum HUD {
     private static var panel: NSPanel?
     private static var dismissTask: Task<Void, Never>?
+    /// The last message, for tests.
+    private(set) static var message = ""
 
     /// `untilSeen` keeps the message until the pointer moves after its time
     /// is up: for news that somebody who is away must not miss.
     static func show(icon: String, _ message: String, swatch: NSColor? = nil, duration: TimeInterval = 1.8, untilSeen: Bool = false) {
         dismissTask?.cancel()
+        self.message = message
         // For VoiceOver: the message is only drawn.
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
             .announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue,

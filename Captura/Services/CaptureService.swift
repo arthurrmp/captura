@@ -61,9 +61,19 @@ struct Capture {
     /// points on each side. Zero for everything else.
     var shadowMargin: CGFloat = 0
     var date = Date()
+    /// Its own name, for a picture that comes from a file.
+    var title: String?
+    var isScreenshot = true
 
-    var name: String { CaptureName.make(source, date: date) }
+    var name: String {
+        let own = title.map { String($0.drop { $0 == "." }.prefix(100)) } ?? ""
+        return own.isEmpty ? CaptureName.make(source, date: date) : own
+    }
 }
+
+/// A window of Captura that is a normal thing on the screen, so it is in
+/// pictures and videos like any other window.
+protocol ShownInPictures: NSWindow {}
 
 @MainActor
 final class CaptureService {
@@ -273,7 +283,7 @@ final class CaptureService {
     /// Everything a person sees on `display`, except what must stay out:
     /// Captura's bars, cards and overlays, notifications in a video, and the
     /// files on the desktop when that is chosen. Captura's normal windows (the
-    /// editor, the player, the settings) are there like any other window: what
+    /// editor, the player, the settings, a picture kept on top) are there like any other window: what
     /// is in the frame is what you get.
     ///
     /// `content` has to be read with `shareableContent()`: Notification Center
@@ -286,7 +296,7 @@ final class CaptureService {
     /// Captura's normal windows, which people can capture like any other.
     @MainActor
     static func documentWindows() -> Set<CGWindowID> {
-        Set(NSApp.windows.filter { $0.isVisible && $0.styleMask.contains(.titled) }.map { CGWindowID($0.windowNumber) })
+        Set(NSApp.windows.filter { $0.isVisible && isShown($0) }.map { CGWindowID($0.windowNumber) })
     }
 
     nonisolated private static func filter(
@@ -306,6 +316,8 @@ final class CaptureService {
         if hidesDesktopFiles { exceptions += onDesktop.filter { $0.owningApplication?.bundleIdentifier == "com.apple.finder" } }
         return SCContentFilter(display: display, excludingApplications: left, exceptingWindows: exceptions)
     }
+
+    static func isShown(_ window: NSWindow) -> Bool { window.styleMask.contains(.titled) || window is ShownInPictures }
 
     nonisolated static func shareableContent() async throws -> SCShareableContent {
         try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
