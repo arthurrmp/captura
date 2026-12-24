@@ -44,6 +44,7 @@ enum RegressionTests {
         await frozenPicture()
         failures += await RecordingTests.run()
         await recents(preferences)
+        await together(preferences)
         await editsWithoutMarks(preferences)
         await lifetime(preferences)
         await recordingsAway()
@@ -108,11 +109,23 @@ enum RegressionTests {
         preferences.backgroundPadding = 48
         let history = HistoryService()
         let item = history.record(Capture(image: SamplePicture.page, source: "Lake", shadowMargin: 40))
-        UserDefaults.captura.removeObject(forKey: "recentsDays")
-        let updated = Preferences().recentsDays
-        UserDefaults.captura.removeObject(forKey: "hasCoreHotkeys")
-        UserDefaults.captura.removeObject(forKey: "areaHotkey")
-        check("an update keeps old pictures for a year", updated == 365 && Preferences().recentsDays == 30, "\(updated)")
+        let store = UserDefaults.captura
+        func start(_ keys: [String], forgets: Bool = true) -> Int {
+            if forgets { for key in ["recentsDays", "hasCoreHotkeys", "areaHotkey", "onboardingCompleted", "exportCacheOptions"] { store.removeObject(forKey: key) } }
+            for key in keys { store.set(true, forKey: key) }
+            return Preferences().recentsDays
+        }
+        check("an update keeps old pictures for a year", start(["hasCoreHotkeys"]) == 365 && start(["onboardingCompleted"]) == 365 && start(["exportCacheOptions"]) == 365)
+        check("a new person starts with a month, and keeps it", start([]) == 30 && start(["onboardingCompleted"], forgets: false) == 30)
+        store.set(false, forKey: "hasEditLastHotkey")
+        let own = Preferences()
+        check("a new shortcut comes by itself", own.editLastHotkey == .editLastDefault)
+        own.scrollCaptureHotkey = .editLastDefault
+        store.set(false, forKey: "hasEditLastHotkey")
+        store.removeObject(forKey: "editLastHotkey")
+        check("but not over one of the person", Preferences().editLastHotkey == nil)
+        store.removeObject(forKey: "scrollCaptureHotkey")
+        store.set(false, forKey: "hasNewToolHotkeys")
         check("tests keep their own Recents", item?.url.path.hasPrefix(TestRun.folder.path) == true)
         for _ in 0..<50 where !FileManager.default.fileExists(atPath: item?.url.path ?? "") { try? await Task.sleep(for: .milliseconds(100)) }
         try? await Task.sleep(for: .milliseconds(200))
@@ -554,6 +567,119 @@ enum RegressionTests {
         if let item = later.items.first(where: { $0.id == large.id }) { await later.loadThumbnail(of: item) }
         let work = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - before) / 1_000_000_000
         check("the menu does not wait for small pictures", later.items.first { $0.id == large.id }?.thumbnail != nil && work < 0.05, "\(work) s")
+    }
+
+    /// The parts together: the editor, the file in the folder and the Trash.
+    private static func together(_ preferences: Preferences) async {
+        let all = CGRect(x: 0, y: 0, width: 400, height: 200)
+        func open(_ box: RecentsBox, _ item: HistoryItem) -> EditorWindowController {
+            let editor = EditorWindowController(
+                image: box.history.image(for: item)!, ocrService: OCRService(), preferences: preferences, documentURL: box.history.documentURL(for: item), copiesOnOpen: false
+            )
+            box.history.follow(editor, of: item)
+            return editor
+        }
+        func cover(_ editor: EditorWindowController) { editor.testCanvas.addAnnotation(BlurAnnotation(bounds: all, blurRadius: 20)) }
+        func translate(_ editor: EditorWindowController) {
+            let grey = canvas(400, 200) { $0.setFillColor(CGColor(gray: 0.5, alpha: 1)); $0.fill(CGRect(x: 0, y: 0, width: 400, height: 200)) }
+            editor.testCanvas.addAnnotation(TranslationPatchAnnotation(bounds: all, text: "", typography: ParagraphTypography(
+                pointSize: 20, weight: .regular, design: .default, isItalic: false, textColor: .black, alignment: .left, linePitch: 24, firstBaselineY: nil,
+                eraseStrips: [EraseStrip(rect: all, top: .gray, bottom: .gray, patchRect: all, patch: grey)]
+            )))
+        }
+        func pressDelete(_ editor: EditorWindowController) {
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: editor.window!.windowNumber, context: nil,
+                characters: "\u{7F}", charactersIgnoringModifiers: "\u{7F}", isARepeat: false, keyCode: UInt16(kVK_Delete)
+            ).map { _ = editor.testKey($0) }
+        }
+
+        // Command-Delete in the editor, at once and later.
+        for (name, edit, seconds) in [("a cover", cover, 0.1), ("a cover", cover, 0.8), ("a translation", translate, 0.1), ("a translation", translate, 0.8)] {
+            let box = RecentsBox(), item = box.history.record(Capture(image: RecentsBox.secret, source: "Bank"))!
+            _ = await box.save(item)
+            let editor = open(box, item)
+            edit(editor)
+            try? await Task.sleep(for: .seconds(seconds))
+            pressDelete(editor)
+            await RunningWrites.finish()
+            check("thrown away in the editor, \(name) stays on it", box.trash.count == 2 && box.trash.allSatisfy { RecentsBox.isReadable($0) == false } && box.left.isEmpty, "\(box.trash.count) \(box.left)")
+        }
+
+        // The Trash does not take it.
+        let full = RecentsBox(), kept = full.history.record(Capture(image: RecentsBox.secret, source: "Bank"))!
+        await RunningWrites.finish()
+        full.history.moveToTrash = { _ in false }
+        full.history.delete(kept)
+        await RunningWrites.finish()
+        check("what the Trash does not take is still there", full.history.items.map(\.id) == [kept.id] && full.history.finished(kept) != nil)
+
+        // The disk does not take the marks.
+        let locked = RecentsBox(), item = locked.history.record(Capture(image: RecentsBox.secret, source: "Bank"))!
+        await RunningWrites.finish()
+        func lock(_ isLocked: Bool, _ folder: URL) { try? FileManager.default.setAttributes([.posixPermissions: isLocked ? 0o555 : 0o755], ofItemAtPath: folder.path) }
+        lock(true, locked.directory)
+        let editor = open(locked, item)
+        cover(editor)
+        try? await Task.sleep(for: .seconds(0.8))
+        check("the editor says that a change could not be kept", editor.testState.toast?.message.contains("could not be kept") == true)
+        check("and Recents does not give the original", RecentsBox.isReadable(locked.history.finished(item)) == false)
+        editor.window?.close()
+        await RunningWrites.finish()
+        let copy = await locked.save(item)
+        check("nor after closing", RecentsBox.isReadable(locked.history.finished(item)) == false && RecentsBox.isReadable(copy) != true && RecentsBox.isReadable(locked.history.exportURL(for: item)) != true)
+        lock(false, locked.directory)
+
+        // A crash with the editor open.
+        let crashed = RecentsBox(), lost = crashed.history.record(Capture(image: RecentsBox.secret, source: "Bank"))!
+        await RunningWrites.finish()
+        let running = open(crashed, lost)
+        translate(running)
+        try? await Task.sleep(for: .seconds(1))
+        await RunningWrites.finish()
+        let later = HistoryService(folder: crashed.folder)
+        for _ in 0..<100 where later.items.isEmpty { try? await Task.sleep(for: .milliseconds(20)) }
+        check("a crash does not cost a translation", RecentsBox.isReadable(later.items.first.flatMap(later.finished)) == false)
+        running.window?.close()
+        await RunningWrites.finish()
+
+        // A joined picture without any marks.
+        let box = RecentsBox(), alone = box.history.record(Capture(image: RecentsBox.secret, source: "Bank"))!
+        let file = await box.save(alone)!
+        func width(_ url: URL) -> CGFloat { NSImage(contentsOf: url)?.size.width ?? 0 }
+        let joining = open(box, alone)
+        joining.join(RecentsBox.secret, at: .right)
+        for _ in 0..<60 where width(alone.url) < 500 { try? await Task.sleep(for: .milliseconds(50)) }
+        let again = await box.save(alone)
+        check("saving gives the joined picture", again == file && width(file) == 816, "\(width(file))")
+        joining.window?.close()
+        await RunningWrites.finish()
+
+        // Closing at once.
+        let quick = open(box, alone)
+        quick.join(RecentsBox.secret, at: .right)
+        quick.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(origin: .zero, size: quick.testCanvas.image.size), blurRadius: 20))
+        let started = Date()
+        quick.window?.close()
+        let seconds = Date().timeIntervalSince(started)
+        check("Recents knows the picture before it is written", box.history.finished(alone)?.size.width == 1232 && RecentsBox.isReadable(box.history.finished(alone)) == false, "\(seconds) s")
+        await RunningWrites.finish()
+        check("and after it", box.history.finished(alone)?.size.width == 1232 && RecentsBox.isReadable(box.history.finished(alone)) == false && width(file) == 1232)
+
+        // The folder does not take the cover.
+        let other = box.history.record(Capture(image: RecentsBox.secret, source: "Bank"))!, saved = await box.save(other)!
+        lock(true, box.saves)
+        let last = open(box, other)
+        cover(last)
+        last.window?.close()
+        await RunningWrites.finish()
+        check("a file that keeps the old picture is mentioned", RecentsBox.isReadable(saved) == false || HUD.message.contains("still shows the old picture") == true)
+        lock(false, box.saves)
+
+        let names = RecentsBox(), big = names.history.record(Capture(image: RecentsBox.secret, title: "Lake"))!
+        let small = names.history.record(Capture(image: NSImage(cgImage: interface(300, 100), size: NSSize(width: 300, height: 100)), title: "lake"))!
+        await RunningWrites.finish()
+        check("Lake and lake are two pictures", names.history.items.count == 2 && names.history.image(for: small)?.size.width == 300 && names.history.image(for: big)?.size.width == 400, "\(names.left)")
     }
 
     private static func recents(_ preferences: Preferences) async {
@@ -1663,7 +1789,7 @@ enum RegressionTests {
         bad.onExportPreview = { _ in previews += 1 }
         bad.testCanvas.addAnnotation(RectangleAnnotation(bounds: CGRect(x: 10, y: 10, width: 50, height: 50), color: .systemRed, strokeWidth: 3))
         _ = bad.testKey(key("\u{7F}", kVK_Delete, .command))
-        check("Command-Delete throws the screenshot away", deleted == 1 && previews == 0 && !FileManager.default.fileExists(atPath: file.path))
+        check("Command-Delete throws the finished screenshot away", deleted == 1 && previews == 1 && bad.window?.isVisible == false)
     }
 
     private static func spoken(_ open: (NSImage?, URL?) -> EditorWindowController) {
@@ -1805,6 +1931,7 @@ enum RegressionTests {
         second.testCanvas.applyCrop()
         second.join(blue, at: .left)
         second.window?.close() // at once: the file is still being made
+        await EditorWindowController.stored(documentURL: history.documentURL(for: older))
         let third = open(older)
         check("also when it is closed at once", third.testCanvas.image.size == NSSize(width: 416, height: 300) && color(third.testCanvas.image, 100, 250) == 0x2040C0 && third.testCanvas.annotations.first?.bounds == CGRect(x: 280, y: 100, width: 100, height: 100), "\(third.testCanvas.image.size) \(third.testCanvas.annotations.map(\.bounds))")
 
@@ -1814,6 +1941,7 @@ enum RegressionTests {
         let written = history.image(for: older)?.size
         third.testCanvas.performUndo()
         third.window?.close()
+        await EditorWindowController.stored(documentURL: history.documentURL(for: older))
         check("undo also counts for Recents", written?.height == 416 && history.image(for: older)?.size == NSSize(width: 416, height: 300), "\(written ?? .zero) \(history.image(for: older)?.size ?? .zero)")
 
         // Faster than the first file is written.
@@ -1832,6 +1960,7 @@ enum RegressionTests {
         lift.join(blue, at: .right)
         let flat = lift.testCanvas.image.size, isOpaque = !lift.testCanvas.imageHasTransparency
         lift.window?.close()
+        await EditorWindowController.stored(documentURL: history.documentURL(for: cut))
         let whole = open(cut)
         check("a cut-out can be joined and opened again", flat == NSSize(width: 316, height: 100) && isOpaque && whole.testCanvas.image.size == flat && whole.testCanvas.frameOrigin == .zero && whole.testCanvas.shadowMargin == 0, "\(flat) \(whole.testCanvas.image.size)")
         whole.window?.close()

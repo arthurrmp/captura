@@ -66,10 +66,11 @@ enum AnnotationStore {
 
     /// The capture with its saved edits, without opening an editor. Nil when
     /// the document cannot be read, or does not have every edit.
+    /// `anyway` gives it without the edits that are missing.
     @MainActor
-    static func render(_ original: NSImage, documentURL: URL, shadowMargin: CGFloat = 0) -> NSImage? {
+    static func render(_ original: NSImage, documentURL: URL, shadowMargin: CGFloat = 0, anyway: Bool = false) -> NSImage? {
         guard let data = try? Data(contentsOf: documentURL),
-              let document = try? JSONDecoder().decode(AnnotationDocument.self, from: data), document.isIncomplete != true else { return nil }
+              let document = try? JSONDecoder().decode(AnnotationDocument.self, from: data), anyway || document.isIncomplete != true else { return nil }
         let canvas = EditorCanvasView(image: original)
         canvas.shadowMargin = shadowMargin
         canvas.background = background(for: document.backgroundID)

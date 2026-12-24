@@ -39,7 +39,13 @@ final class EditorWindowController: NSWindowController {
     var isKept: (() -> Bool)?
     /// The person does not want this screenshot.
     var onDelete: (() -> Void)?
-    private var isDeleted = false
+    /// The picture as it is now, while its edits are not on the disk. Nil once
+    /// they are.
+    var onHold: ((NSImage?) -> Void)?
+    /// The whole picture, for edits that the marks cannot bring back.
+    var onWhole: ((NSImage) -> Void)?
+    /// The disk did not take the last changes.
+    private var isUnstored = false
     /// The capture that is on the disk, and a newer one on its way there.
     private var savedCapture: NSImage
     private var captureFile: CaptureFile?
@@ -71,7 +77,18 @@ final class EditorWindowController: NSWindowController {
 
     /// Closing stores the marks and hands on the finished picture; quitting
     /// alone does neither.
-    static func closeAll() { controllers.forEach { $0.window?.close() } }
+    static func closeAll() {
+        isQuitting = true
+        controllers.forEach { $0.window?.close() }
+        isQuitting = false
+    }
+    private static var isQuitting = false
+
+    /// Closed editors whose picture is still being written.
+    private static var storing: [URL: Task<Void, Never>] = [:]
+    static func isStoring(documentURL: URL) -> Bool { storing[documentURL] != nil }
+    /// Before that, the file and its marks do not belong together.
+    static func stored(documentURL: URL) async { await storing[documentURL]?.value }
 
     /// `copiesOnOpen` is for new captures only: reopening an old one must not
     /// replace what is on the clipboard.
@@ -389,7 +406,11 @@ final class EditorWindowController: NSWindowController {
         saveWorkItem?.cancel()
         saveWorkItem = nil
         guard isKept?() != false else { return }
-        guard saveCapture(waits: waits) else { return }
+        guard saveCapture(waits: waits) else {
+            // Not ready yet, it tries again; or the disk did not take it.
+            if saveWorkItem == nil { markUnstored() }
+            return
+        }
 
         // A removed background is not saved (U redoes it), and removing it
         // also trims the picture; save as if it had not happened, so the
@@ -416,10 +437,21 @@ final class EditorWindowController: NSWindowController {
         if cutouts.object(forKey: canvasView.image) == true || canvasView.annotations.contains(where: { AnnotationStore.encode($0) == nil }) { document.isIncomplete = true }
         if document.isEmpty {
             try? FileManager.default.removeItem(at: documentURL)
-            return
+        } else {
+            guard let data = try? JSONEncoder().encode(document), (try? data.write(to: documentURL, options: .atomic)) != nil else { return markUnstored() }
+            if document.isIncomplete == true { onWhole?(canvasView.picture()) }
         }
-        guard let data = try? JSONEncoder().encode(document) else { return }
-        try? data.write(to: documentURL, options: .atomic)
+        guard isUnstored else { return }
+        isUnstored = false
+        onHold?(nil)
+    }
+
+    /// Without its marks the file still shows what was covered: from now on
+    /// Recents gives the picture as it is here.
+    private func markUnstored() {
+        isUnstored = true
+        onHold?(canvasView.picture())
+        state.showToast(icon: "externaldrive.badge.exclamationmark", "The changes could not be kept. Is the disk full?", stays: true)
     }
 
     /// The marks belong to the picture under them, so a joined picture is
@@ -440,10 +472,8 @@ final class EditorWindowController: NSWindowController {
             return false
         }
         captureFile = nil
-        guard let data = file.wait(), let onCaptureChanged, onCaptureChanged(data, canvasView.shadowMargin) else {
-            if onCaptureChanged != nil { state.showToast(icon: "externaldrive.badge.exclamationmark", "The picture could not be kept. Is the disk full?") }
-            return false
-        }
+        guard let onCaptureChanged else { return false }
+        guard let data = file.wait(), onCaptureChanged(data, canvasView.shadowMargin) else { return false }
         savedCapture = capture
         return true
     }
@@ -1315,11 +1345,10 @@ final class EditorWindowController: NSWindowController {
 
     // MARK: - Actions
 
-    /// Only when somebody keeps the screenshot. The window goes first, or it
-    /// would write the marks of a picture that is gone.
+    /// Only when somebody keeps the screenshot. The window closes as always:
+    /// what goes to the Trash is the finished picture, with its covers.
     private func deleteScreenshot() {
         guard let onDelete else { return }
-        isDeleted = true
         window?.close()
         onDelete()
     }
@@ -1472,16 +1501,43 @@ enum Haptics {
 }
 
 extension EditorWindowController: NSWindowDelegate {
+    /// The last changes, and the finished picture for Recents. A joined
+    /// picture can take a second or two to write, and nobody should look at a
+    /// window that hangs: until then `image` stands in for it.
+    private func store(_ image: NSImage) {
+        func finish() {
+            if saveWorkItem != nil || isUnstored { saveDocument(waits: true) }
+            if isUnstored {
+                onHold?(image)
+                HUD.show(icon: "externaldrive.badge.exclamationmark", "The changes could not be kept. Is the disk full?", duration: 5, untilSeen: true)
+            } else {
+                onHold?(nil)
+            }
+            onExportPreview?(image)
+        }
+        guard !Self.isQuitting, saveWorkItem != nil, canvasView.capture !== savedCapture else { return finish() }
+        saveWorkItem?.cancel()
+        onHold?(image)
+        let capture = canvasView.capture
+        let file = captureFile.flatMap { $0.capture === capture ? $0 : nil } ?? CaptureFile(capture)
+        captureFile = file
+        RunningWrites.count += 1
+        let task = Task {
+            _ = await Task.detached(priority: .userInitiated) { file.wait() }.value
+            if isKept?() != false { finish() }
+            RunningWrites.count -= 1
+            if let documentURL { Self.storing[documentURL] = nil }
+        }
+        if let documentURL { Self.storing[documentURL] = task }
+    }
+
     func windowWillClose(_ notification: Notification) {
         // Flush any pending edits before the session goes away.
         canvasView.commitTextEditing()
-        if isDeleted { saveWorkItem?.cancel() } else if saveWorkItem != nil { saveDocument(waits: true) }
-        // Refresh the Recents thumbnail to the edited result (finalImage()
-        // deselects/commits, which is harmless as the window is closing).
-        let isInRecents = didEdit && !isDeleted && onExportPreview != nil, isOnClipboard = isCopyOld && Clipboard.holds(pictureID)
+        let isInRecents = didEdit && isKept?() != false, isOnClipboard = isCopyOld && Clipboard.holds(pictureID)
         if isInRecents || isOnClipboard {
             let image = finalImage()
-            if isInRecents { onExportPreview?(image) }
+            if isInRecents { store(image) }
             // The clipboard still has this picture as it was, without the
             // changes. Someone who covered a password would paste it.
             if isOnClipboard { Clipboard.copy(image, of: pictureID, options: preferences.clipboardOptions) }

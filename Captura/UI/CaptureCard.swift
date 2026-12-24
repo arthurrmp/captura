@@ -229,7 +229,6 @@ final class CaptureCard {
     private func delete() {
         close(animated: true)
         actions.delete()
-        HUD.show(icon: "trash", "Moved to the Trash")
     }
 
     private func edit() {

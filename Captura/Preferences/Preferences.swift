@@ -249,13 +249,14 @@ final class Preferences: ObservableObject {
 
         self.recordHotkey = defaults.bool(forKey: "hasRecordHotkey")
             ? Self.loadHotkey(defaults, key: "recordHotkey") : .recordDefault
-        self.editLastHotkey = defaults.bool(forKey: "hasEditLastHotkey")
-            ? Self.loadHotkey(defaults, key: "editLastHotkey") : .editLastDefault
+        self.editLastHotkey = Self.loadHotkey(defaults, key: "editLastHotkey")
         self.hidesDesktopFiles = defaults.bool(forKey: "hidesDesktopFiles")
         // Who used Captura before this could be chosen may have pictures that
         // are months old: an update must not take them away.
-        let days = defaults.integer(forKey: "recentsDays")
-        self.recentsDays = Self.recentsChoices.contains { $0.days == days } ? days : hasExisting ? 365 : 30
+        // Shortcuts are only stored once one was changed.
+        let isKnown = hasExisting || ["onboardingCompleted", "exportCacheOptions", "lastCaptureRegion", "recordings"].contains { defaults.object(forKey: $0) != nil }
+        let days = defaults.integer(forKey: "recentsDays"), isChosen = Self.recentsChoices.contains { $0.days == days }
+        self.recentsDays = isChosen ? days : isKnown ? 365 : 30
         self.microphoneID = defaults.string(forKey: "microphoneID") ?? ""
         self.toolStyles = defaults.data(forKey: "toolStyles").flatMap { try? JSONDecoder().decode([String: ToolStyle].self, from: $0) } ?? [:]
         self.backgroundPadding = defaults.object(forKey: "backgroundPadding") as? Double ?? 48
@@ -287,6 +288,11 @@ final class Preferences: ObservableObject {
         self.translationLastSource = defaults.string(forKey: "translationLastSource") ?? "auto"
         self.translationLastTarget = defaults.string(forKey: "translationLastTarget") ?? ""
         self.launchAtLogin = SMAppService.mainApp.status == .enabled
+
+        // New here, unless the person already uses these keys for something.
+        if !defaults.bool(forKey: "hasEditLastHotkey"), !allHotkeys.contains(.editLastDefault) { editLastHotkey = .editLastDefault }
+        // Decided once: the next start would take a new person for an old one.
+        if !isChosen { defaults.set(recentsDays, forKey: "recentsDays") }
     }
 
     private var revertingLaunchAtLogin = false

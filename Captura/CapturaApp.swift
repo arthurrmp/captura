@@ -430,7 +430,7 @@ final class AppState: ObservableObject {
         let saving = item.flatMap { item in preferences.autoSaveToFolder ? Task { await saveToFolder(item) } : nil }
         guard let item, !preferences.openEditorAfterCapture else {
             let controller = openEditor(with: image, documentURL: item.map(historyService.documentURL), shadowMargin: capture.shadowMargin)
-            if let item { connect(controller, to: item) }
+            if let item { historyService.follow(controller, of: item) }
             return
         }
         let isCopied = preferences.copyToClipboardAfterCapture
@@ -723,28 +723,20 @@ final class AppState: ObservableObject {
         let document = historyService.documentURL(for: item)
         // One editor per capture: two would overwrite each other's edits.
         if EditorWindowController.focus(documentURL: document) { return }
+        if EditorWindowController.isStoring(documentURL: document) {
+            Task {
+                await EditorWindowController.stored(documentURL: document)
+                openFromHistory(item)
+            }
+            return
+        }
         guard let image = historyService.image(for: item) else {
-            HUD.show(icon: "exclamationmark.triangle", "Capture file is missing")
+            HUD.show(icon: "exclamationmark.triangle", "The picture is missing")
             return
         }
         let controller = openEditor(with: image, documentURL: document, shadowMargin: historyService.shadowMargin(of: item), isNewCapture: false)
         controller.isScreenshot = item.isScreenshot
-        connect(controller, to: item)
-    }
-
-    /// What happens in the editor also happens to the picture in Recents.
-    private func connect(_ editor: EditorWindowController, to item: HistoryItem) {
-        editor.onExportPreview = { [weak self] rendered in
-            self?.historyService.updateThumbnail(forCaptureAt: item.url, from: rendered)
-        }
-        editor.onCaptureChanged = { [weak self] data, margin in
-            self?.historyService.replacePicture(of: item, with: data, shadowMargin: margin) ?? false
-        }
-        editor.isKept = { [weak self] in self?.historyService.items.contains { $0.id == item.id } ?? false }
-        editor.onDelete = { [weak self] in
-            self?.historyService.delete(item)
-            HUD.show(icon: "trash", "Moved to the Trash")
-        }
+        historyService.follow(controller, of: item)
     }
 
     // MARK: - Preview hooks (UI verification without real captures)

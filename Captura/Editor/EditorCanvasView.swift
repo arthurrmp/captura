@@ -2535,7 +2535,11 @@ final class EditorCanvasView: NSView {
     func renderFinalImage() -> NSImage {
         commitTextEditing()
         deselectAll()
+        return picture()
+    }
 
+    /// The same, without disturbing somebody who is still working on it.
+    func picture() -> NSImage {
         let content = expandedContentRect()
         let frame = background == .none ? content : content.insetBy(dx: -framePadding, dy: -framePadding)
 

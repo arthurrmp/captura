@@ -55,6 +55,10 @@ final class HistoryService: ObservableObject {
     private let exportDirectory: URL
     /// Captures whose file is still being written, with their shadow margin.
     private var unsaved: [String: (image: NSImage, shadowMargin: CGFloat)] = [:]
+    /// Finished pictures whose edits are not on the disk: still being written,
+    /// or the disk did not take them. They stand in for the file, which would
+    /// show what was covered.
+    private var held: [String: NSImage] = [:]
     /// The last thing that happens to the files of each picture.
     private var queue: [String: Task<Void, Never>] = [:]
     /// Pictures with a thumbnail in memory, the oldest first.
@@ -113,7 +117,9 @@ final class HistoryService: ObservableObject {
 
         // Two in one second: the first may not be on the disk yet.
         var name = "\(capture.name).png", counter = 2
-        while items.contains(where: { $0.id == name }) || unsaved[name] != nil || FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path) {
+        // Most disks do not tell "Lake" from "lake".
+        func isTaken(_ id: String) -> Bool { id.caseInsensitiveCompare(name) == .orderedSame }
+        while items.contains(where: { isTaken($0.id) }) || unsaved.keys.contains(where: isTaken) || FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path) {
             name = "\(capture.name) \(counter).png"
             counter += 1
         }
@@ -134,10 +140,11 @@ final class HistoryService: ObservableObject {
             let isNew = ImageEncoder.losslessPNG(for: cgImage, pointSize: pointSize).map { Self.writeNew($0, to: url) } ?? false
             if isNew { Self.rememberShadowMargin(margin, of: url) }
             if isNew, !isScreenshot { setxattr(url.path, Self.openedKey, "1", 1, 0, 0) }
-            return isNew || FileManager.default.fileExists(atPath: url.path)
+            return isNew
         }
         inOrder(name) { [weak self] in
-            let isSaved = await writing.value
+            // Or the editor wrote a joined picture there meanwhile.
+            let isWritten = await writing.value, isSaved = isWritten || self?.unsaved[name] == nil
             self?.unsaved[name] = nil
             guard !isSaved else { return }
             self?.items.removeAll { $0.id == name }
@@ -166,6 +173,8 @@ final class HistoryService: ObservableObject {
         try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: item.url.path)
         removexattr(item.url.path, Self.marginKey, 0)
         Self.rememberShadowMargin(shadowMargin, of: item.url)
+        var joined = Date().timeIntervalSinceReferenceDate
+        setxattr(item.url.path, Self.joinedKey, &joined, MemoryLayout<Double>.size, 0, 0)
         unsaved[item.id] = nil
         try? FileManager.default.removeItem(at: exportFile(for: item))
         return true
@@ -209,7 +218,7 @@ final class HistoryService: ObservableObject {
     func exportURL(for item: HistoryItem) -> URL? {
         guard !item.isRecording else { return item.url }
         let url = exportFile(for: item)
-        if isFresh(url, for: item) { return url }
+        if held[item.id] == nil, isFresh(url, for: item) { return url }
         try? FileManager.default.removeItem(at: url)
         guard let picture = finished(item) else { return nil }
         return writeExport(picture, of: item) ? url : nil
@@ -219,6 +228,7 @@ final class HistoryService: ObservableObject {
     /// cannot be made: then nothing may leave the app, least of all the
     /// original.
     func finished(_ item: HistoryItem) -> NSImage? {
+        if let held = held[item.id] { return held }
         guard let original = image(for: item) else { return nil }
         let document = documentURL(for: item)
         guard Self.changed(document) != nil else { return original }
@@ -229,6 +239,35 @@ final class HistoryService: ObservableObject {
         return AnnotationStore.render(original, documentURL: document, shadowMargin: shadowMargin(of: item))
     }
 
+    /// What happens in the editor also happens to the picture in Recents.
+    func follow(_ editor: EditorWindowController, of item: HistoryItem) {
+        editor.onExportPreview = { [weak self] in self?.updateThumbnail(forCaptureAt: item.url, from: $0) }
+        editor.onCaptureChanged = { [weak self] data, margin in self?.replacePicture(of: item, with: data, shadowMargin: margin) ?? false }
+        editor.isKept = { [weak self] in self?.items.contains { $0.id == item.id } ?? false }
+        editor.onDelete = { [weak self] in self?.delete(item) }
+        editor.onHold = { [weak self] in self?.hold(item, $0) }
+        editor.onWhole = { [weak self] in self?.keepWhole(item, $0) }
+    }
+
+    /// Until its edits are stored, `image` is what this picture is. Nil: they
+    /// are stored now.
+    func hold(_ item: HistoryItem, _ image: NSImage?) {
+        held[item.id] = image
+        if image != nil { try? FileManager.default.removeItem(at: exportFile(for: item)) }
+    }
+
+    /// The finished picture, for edits that the marks cannot bring back. Right
+    /// after the marks, so that a crash does not cost them.
+    func keepWhole(_ item: HistoryItem, _ image: NSImage) {
+        guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        let whole = wholeFile(for: item), points = image.size
+        inOrder(item.id) {
+            await Task.detached(priority: .userInitiated) {
+                _ = try? ImageEncoder.losslessPNG(for: source, pointSize: points)?.write(to: whole, options: .atomic)
+            }.value
+        }
+    }
+
     /// The finished picture in full quality, only when the marks alone cannot
     /// make it again. The files to drag out go when the settings change.
     private func wholeFile(for item: HistoryItem) -> URL {
@@ -236,7 +275,14 @@ final class HistoryService: ObservableObject {
     }
 
     private func isFresh(_ export: URL, for item: HistoryItem) -> Bool {
-        Self.changed(export).map { $0 >= Self.changed(documentURL(for: item)) ?? .distantPast } ?? false
+        Self.changed(export).map { $0 >= version(of: item) ?? .distantPast } ?? false
+    }
+
+    /// When this picture was edited last: its marks, or a picture joined to
+    /// it. Nil when it is still as it was captured.
+    private func version(of item: HistoryItem) -> Date? {
+        let joined = Self.attribute(Self.joinedKey, of: item.url).map { $0.withUnsafeBytes { Date(timeIntervalSinceReferenceDate: $0.loadUnaligned(as: Double.self)) } }
+        return [Self.changed(documentURL(for: item)), joined].compactMap { $0 }.max()
     }
 
     nonisolated private static func changed(_ url: URL) -> Date? {
@@ -249,7 +295,7 @@ final class HistoryService: ObservableObject {
     func prepareExport(_ item: HistoryItem) {
         let url = exportFile(for: item), document = documentURL(for: item), options = exportOptions
         func isNeeded() -> Bool {
-            !FileManager.default.fileExists(atPath: url.path) && !FileManager.default.fileExists(atPath: document.path)
+            held[item.id] == nil && !FileManager.default.fileExists(atPath: url.path) && !FileManager.default.fileExists(atPath: document.path)
                 && options == exportOptions && items.contains { $0.id == item.id }
         }
         guard !item.isRecording, isNeeded(), let image = image(for: item),
@@ -384,14 +430,17 @@ final class HistoryService: ObservableObject {
         try? FileManager.default.removeItem(at: file)
         _ = writeExport(image, of: item)
         PinnedPicture.refresh(item.id, image)
-        let document = documentURL(for: item), marks = Self.changed(document)
+        let document = documentURL(for: item), marks = version(of: item)
         let whole = wholeFile(for: item), needsWhole = AnnotationStore.isIncomplete(document), points = image.size
         inOrder(item.id) { [self] in
             await Task.detached(priority: .userInitiated) {
                 guard needsWhole else { return _ = try? FileManager.default.removeItem(at: whole) }
                 try? ImageEncoder.losslessPNG(for: cgImage, pointSize: points)?.write(to: whole, options: .atomic)
             }.value
-            for file in savedFiles(of: item) { await replace(file, with: image, marks: marks, of: item) }
+            for file in savedFiles(of: item) where !(await replace(file, with: image, marks: marks, of: item)) && file.isUntouched {
+                // Somebody may have covered a password.
+                HUD.show(icon: "exclamationmark.triangle", "The file in \(file.url.deletingLastPathComponent().lastPathComponent) still shows the old picture", duration: 5, untilSeen: true)
+            }
         }
     }
 
@@ -402,7 +451,7 @@ final class HistoryService: ObservableObject {
         var small: NSImage?
         if let duration = item.duration {
             small = await Self.frame(of: url, duration: duration)
-        } else if Self.changed(documentURL(for: item)) != nil {
+        } else if held[item.id] != nil || Self.changed(documentURL(for: item)) != nil {
             // With the edits: a covered password stays covered here too. Only
             // drawing them needs the main thread, and the menu waits for that.
             let made = exportFile(for: item)
@@ -480,7 +529,7 @@ final class HistoryService: ObservableObject {
     /// that is there already.
     func save(_ item: HistoryItem, to folder: URL, write: @escaping (NSImage, String) async -> URL?) async -> URL? {
         await inOrder(item.id) { [self] in
-            let marks = Self.changed(documentURL(for: item))
+            let marks = version(of: item)
             let there = savedFiles(of: item).last { $0.url.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path }
             if let there, there.marks == marks { return there.url }
             guard let image = finished(item) else {
@@ -531,13 +580,23 @@ final class HistoryService: ObservableObject {
     /// To the Trash, with the file Captura saved for it. An edited picture goes
     /// there as the person knows it: a covered password must not come back.
     func delete(_ item: HistoryItem) {
-        if item.isRecording {
-            inOrder(item.id) { [self] in _ = await moveToTrash(item.url) }
-            items.removeAll { $0.id == item.id }
-            saveRecordings()
-            return
+        guard item.isRecording else { return throwAway(item, withSavedFiles: true) }
+        items.removeAll { $0.id == item.id }
+        saveRecordings()
+        inOrder(item.id) { [self] in
+            let isGone = await moveToTrash(item.url)
+            if !isGone, FileManager.default.fileExists(atPath: item.url.path) { bringBack(item) } else { HUD.show(icon: "trash", "Moved to the Trash") }
         }
-        throwAway(item, withSavedFiles: true)
+    }
+
+    /// What did not reach the Trash is not lost.
+    private func bringBack(_ item: HistoryItem) {
+        if !items.contains(where: { $0.id == item.id }) {
+            items.append(item)
+            items.sort { $0.date > $1.date }
+            if item.isRecording { saveRecordings() }
+        }
+        HUD.show(icon: "exclamationmark.triangle", "\(item.isRecording ? "The video" : "The picture") could not be moved to the Trash", duration: 3)
     }
 
     /// Everything in Recents. Files in the person's folder stay, and so do
@@ -559,8 +618,10 @@ final class HistoryService: ObservableObject {
             let files = withSavedFiles ? savedFiles(of: item) : []
             for file in files { _ = await moveToTrash(file.url) }
             // Right after each other: a new picture can take over the name.
-            if await flatten(item) { _ = await moveToTrash(item.url) }
+            guard await flatten(item), await moveToTrash(item.url) else { return bringBack(item) }
             erase(item)
+            held[item.id] = nil
+            if withSavedFiles { HUD.show(icon: "trash", "Moved to the Trash") }
         }
     }
 
@@ -568,9 +629,11 @@ final class HistoryService: ObservableObject {
     /// one can be in the Trash. False when it cannot be made.
     private func flatten(_ item: HistoryItem) async -> Bool {
         let document = documentURL(for: item), url = item.url
-        guard Self.changed(document) != nil else { return true }
-        guard let image = finished(item), let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return false }
-        let points = image.size
+        guard held[item.id] != nil || Self.changed(document) != nil else { return true }
+        // After a crash a translation can be lost; the covers never are.
+        let picture = finished(item) ?? image(for: item).flatMap { AnnotationStore.render($0, documentURL: document, shadowMargin: shadowMargin(of: item), anyway: true) }
+        guard let picture, let source = picture.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return false }
+        let points = picture.size
         let isWritten = await Task.detached(priority: .utility) {
             (try? ImageEncoder.losslessPNG(for: source, pointSize: points)?.write(to: url, options: .atomic)) != nil
         }.value
@@ -631,10 +694,10 @@ final class HistoryService: ObservableObject {
                     erase(item)
                     items.removeAll { $0.id == item.id }
                 }.value
-            } else if isEdited {
+            } else if let marks = version(of: item) {
                 // The app or the Mac went down before the editor was closed,
                 // so these edits never reached the person's folder.
-                let marks = Self.changed(document), late = savedFiles(of: item).filter { $0.marks != marks }
+                let late = savedFiles(of: item).filter { $0.marks != marks }
                 guard !late.isEmpty, let image = finished(item) else { continue }
                 await inOrder(item.id) { [self] in
                     for file in late { await replace(file, with: image, marks: marks, of: item) }
@@ -711,6 +774,7 @@ final class HistoryService: ObservableObject {
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }
 
+    nonisolated private static let joinedKey = "dev.arthurmachado.Captura.joined"
     nonisolated private static let openedKey = "dev.arthurmachado.Captura.opened"
 
     // MARK: - Window shots
