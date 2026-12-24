@@ -229,6 +229,13 @@ enum RegressionTests {
         // stripe, which gives nothing away; the top edge is what leaked.
         let edge = (40..<360).map { data[$0 * 4] }
         check("blur hides detail at its edge", Int(edge.max()!) - Int(edge.min()!) < 70, "range \(edge.min()!)-\(edge.max()!)")
+
+        // Half of a large screen, while it is drawn: every step makes it again.
+        let screen = interface(3600, 2000), context = CIContext()
+        let times = (0..<4).map { _ -> Duration in
+            ContinuousClock().measure { _ = EditorCanvasView.obscured(screen, block: 800, isOpaque: true, context: context) }
+        }
+        check("a large blur is quick", times.min()! < .milliseconds(150), "\(times)")
     }
 
     private static func editor(_ preferences: Preferences) async {
@@ -344,6 +351,26 @@ enum RegressionTests {
         check("a cover hides translated text too", meanError(after, before) == 0, "\(meanError(after, before))")
         canvas.addAnnotation(RectangleAnnotation(bounds: area.insetBy(dx: 60, dy: 15), color: .systemRed, strokeWidth: 4))
         check("a mark on a cover stays on top", meanError(part(canvas.renderFinalImage()), before) > 10)
+        // Cropped while the text is still being read.
+        editor.translateInPlace { $0 } // takes the patches away
+        canvas.annotations.filter { $0 is TranslationPatchAnnotation }.forEach(canvas.removeAnnotation)
+        func crop() {
+            canvas.mode = .crop
+            canvas.setCropSelection(CGRect(x: 0, y: 150, width: 800, height: canvas.image.size.height - 200))
+            canvas.applyCrop()
+        }
+        editor.translateInPlace { $0 }
+        crop()
+        await wait { editor.testState.toast?.message.hasPrefix("The picture changed") == true }
+        check("no translation in the wrong place", editor.testState.toast?.message.hasPrefix("The picture changed") == true && !canvas.annotations.contains { $0 is TranslationPatchAnnotation })
+        canvas.performUndo()
+        editor.performOCR()
+        try? await Task.sleep(for: .milliseconds(30))
+        crop()
+        let cropped = canvas.image
+        await wait { canvas.isTextSelectionActive }
+        let boxes = canvas.testTextBlocks.map(\.rect)
+        check("text is read again after a crop", canvas.isTextSelectionActive && canvas.image === cropped && boxes.count == 1 && abs(boxes[0].minY - 30) < 12, "\(boxes)")
         editor.window?.close()
 
         let code = CIFilter(name: "CIQRCodeGenerator", parameters: ["inputMessage": Data("https://example.com/ticket".utf8)])!.outputImage!
@@ -386,6 +413,20 @@ enum RegressionTests {
             if !text.isEmpty { leaks.append("\(name): \(text)") }
         }
         check("nothing under a blur can be read", leaks.isEmpty, leaks.joined(separator: ", "))
+
+        // Covers on top of each other: the strongest wins, whatever came last.
+        let secret = page([("7F3K-92QX", 60, 90)], CGSize(width: 600, height: 220)), whole = CGRect(x: 30, y: 50, width: 540, height: 130)
+        let rows = stride(from: CGFloat(56), to: 176, by: 12).map { BlurAnnotation(bounds: CGRect(x: 34, y: $0, width: 530, height: 12)) }
+        for (name, first) in [("solid", BlurAnnotation(bounds: whole, color: .black)), ("large", BlurAnnotation(bounds: whole))] {
+            let canvas = EditorCanvasView(image: secret)
+            canvas.addAnnotation(first)
+            let alone = cgImage(canvas.renderFinalImage())
+            canvas.addAnnotations(rows)
+            let both = [canvas.renderFinalImage(), canvas.coveredImage()]
+            check("blurs over a \(name) cover change nothing", both.allSatisfy { meanError(cgImage($0), alone) == 0 })
+            let text = await OCRService().recognizeAllText(in: both[0])
+            check("and nothing can be read", text.isEmpty, text)
+        }
 
         let old = #"{"backgroundID":"none","backgroundPadding":48,"annotations":[{"kind":"blur","bounds":[10,10,60,20],"blurRadius":30},{"kind":"blur","bounds":[10,60,300,200],"blurRadius":10}]}"#
         let opened = (try? JSONDecoder().decode(AnnotationDocument.self, from: Data(old.utf8)))?.annotations.compactMap(AnnotationStore.decode) as? [BlurAnnotation]
@@ -639,15 +680,38 @@ enum RegressionTests {
             "ghp_16C7e42F292c6912E7710c838347Ae178B4a": "ghp_16C7e42F292c6912E7710c838347Ae178B4a",
             "id 550e8400-e29b-41d4-a716-446655440000": "550e8400-e29b-41d4-a716-446655440000",
             "Token: 9f86d081884c7d659a2feaa0c55ad015": "9f86d081884c7d659a2feaa0c55ad015",
+            "07700 900123": "07700 900123", "Mobile 07911 123456": "07911 123456", "01632 960983": "01632 960983", "030 12345678": "030 12345678",
+            "0171 1234567": "0171 1234567", "0151 23456789": "0151 23456789", "021 1234567": "021 1234567", "(020) 79460958": "(020) 79460958",
+            "11 98765-4321": "11 98765-4321", "Tel 612 345 678": "612 345 678", "138 1234 5678": "138 1234 5678", "555-2019": "555-2019", "555 123 4567 250 80": "555 123 4567",
+            "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            "GOCSPX-aB3dEfGhIjKlMnOpQrStUvWx": "GOCSPX-aB3dEfGhIjKlMnOpQrStUvWx",
+            "Token: 123456789:AAHk3-dF_x9Lp2QwErTyUiOpAsDf-GhJkLz": "123456789:AAHk3-dF_x9Lp2QwErTyUiOpAsDf-GhJkLz",
+            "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": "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",
+            "https://example.com/open?token=9f86d081884c7d659a2feaa0c55ad015": "9f86d081884c7d659a2feaa0c55ad015",
         ]
         for (line, part) in hidden.sorted(by: { $0.key < $1.key }) where found(line) != [part] { check("finds \(part)", false, "\(found(line))") }
         check("finds emails, phones, cards and keys", hidden.allSatisfy { found($0.key) == [$0.value] })
+        // Always the same ones, with the signs of both kinds.
+        var seed: UInt64 = 7
+        func next(_ below: Int) -> Int {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Int(seed >> 33) % below
+        }
+        for signs in ["+/", "-_"] {
+            let letters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" + signs)
+            let keys = (0..<500).map { _ in String((0..<40).map { _ in letters[next(64)] }) }
+            let whole = keys.filter { found("Secret key: \($0)") == [$0] }.count
+            check("keys with \(signs) are covered from end to end", whole >= 495, "\(whole) of 500")
+        }
         let stays = [
             "24/12/2026", "2026-12-24 10:15", "24.12.2026", "December 24, 2026", "Dec 24 2026 at 10.15", "12-24-2026", "2025-2026", "20261224T101530Z",
             "$1,299.00", "1.299,00 \u{20AC}", "R$ 12.345.678,90", "$1299 000", "1 299 000 kr", "\u{20AC}640 for 3 nights", "USD 1,250,000",
             "macOS 26.2.1 (25C56)", "Version 10.15.7", "Chrome 142.0.7444.176", "Build 2026.12.24", "v1.2.3-beta.4", "192.168.100.101",
             "Order 4242 4242 4242 4241", "1920 x 1080", "3024x1964", "10:00 - 12:00", "Booking code LK-4471-09", "EditorWindowController", "Screenshot 2026-12-24 at 10.15.30.png",
             "https://example.com/some-long-page-name-2026", "internationalization2026", "twitter @captura", "100% of 1500000",
+            "2023 2024 2025", "2024-2025-2026", "2026-12-24 1015", "24 12 2026 10 15", "04 12 2026 10 15", "01 20261224", "1200 1500 1800", "1024 2048 4096", "250 300 450 500",
+            "10 20 30 40 50", "1024 768 1280", "640 1280", "10.20.30.40", "250 300 450", "12000 15000", "Revenue (2024) 1200 1500", "Room 300 2026",
+            "SSH key /Users/arthur/.ssh/id_ed25519", "Key: production-server-2026", "Token expires 2026-12-24T10:15:30Z", "getUserById2FromDatabase", "node_modules/python3.11/site-packages",
         ]
         for line in stays where !found(line).isEmpty { check("leaves \(line)", false, "\(found(line))") }
         check("leaves dates, prices and versions", stays.allSatisfy { found($0).isEmpty })
@@ -740,6 +804,14 @@ enum RegressionTests {
         let straight = (canvas.annotations.last as? PenAnnotation)?.points ?? []
         check("Shift draws a straight line, and level is easy", straight == [CGPoint(x: 600, y: 300), CGPoint(x: 700, y: 300)] || straight.count == 2 && abs(straight[1].y - 300) < 0.01, "\(straight)")
 
+        // Another tool in the middle of a stroke.
+        NSEvent.mouseEvent(with: .leftMouseDown, location: canvas.convert(CGPoint(x: 700, y: 60), to: nil), modifierFlags: [], timestamp: 0, windowNumber: editor.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1).map(canvas.mouseDown)
+        let isExact = !NSEvent.isMouseCoalescingEnabled
+        _ = editor.testKey(key("a", kVK_ANSI_A))
+        check("a stroke gives the mouse back", isExact && NSEvent.isMouseCoalescingEnabled)
+        NSEvent.mouseEvent(with: .leftMouseUp, location: canvas.convert(CGPoint(x: 700, y: 60), to: nil), modifierFlags: [], timestamp: 0, windowNumber: editor.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1).map(canvas.mouseUp)
+        _ = editor.testKey(key("p", kVK_ANSI_P))
+
         draw(editor, [CGPoint(x: 400, y: 250)]) // on the circle
         check("a click on a line selects it", stroke?.isSelected == true && canvas.annotations.count == 3)
         let place = stroke?.bounds ?? .zero
@@ -826,6 +898,21 @@ enum RegressionTests {
         draw(first, [CGPoint(x: 500, y: 100), CGPoint(x: 600, y: 200)])
         let arrow = canvas.annotations.last
         check("looking at an old mark changes nothing", arrow is ArrowAnnotation && isColor(arrow?.color ?? .clear, .systemRed) && arrow?.strokeWidth == 3)
+        // Changing an old text shows its color, and only as long as that takes.
+        canvas.addAnnotation(TextAnnotation(origin: CGPoint(x: 300, y: 400), text: "Old", color: .systemBlue, fontSize: 30))
+        state.tool = .annotate(.text)
+        for clicks in 1...2 { draw(first, [CGPoint(x: 310, y: 415)], clicks: clicks) }
+        canvas.testTyping?.insertText("er", replacementRange: NSRange(location: 3, length: 0))
+        let wasBlue = canvas.isEditingText && isColor(NSColor(state.color), .systemBlue)
+        canvas.commitTextEditing()
+        let changed = canvas.annotations.last as? TextAnnotation
+        check("after an old text the next one is red again", wasBlue && changed?.text == "Older" && isColor(changed?.color ?? .clear, .systemBlue) && isColor(canvas.currentColor, .systemRed) && isColor(NSColor(state.color), .systemRed))
+        for clicks in 1...2 { draw(first, [CGPoint(x: 310, y: 415)], clicks: clicks) }
+        canvas.cancelTextEditing()
+        check("also when nothing was changed", isColor(canvas.currentColor, .systemRed))
+        canvas.removeAnnotations(ids: Set([changed].compactMap { $0?.id }))
+        state.tool = .annotate(.arrow)
+
         draw(first, [CGPoint(x: 100, y: 150)])
         state.color = Color(nsColor: .systemPink)
         canvas.deselectAll()
@@ -1073,12 +1160,23 @@ enum RegressionTests {
         canvas.performUndo()
         check("undo does bring them back", canvas.annotations.count == 3 && canvas.image === green && canvas.annotations[1].bounds.maxX == 360)
 
+        // A strip that is left of a large blur stays as strong as it was.
+        let strong = EditorCanvasView(image: green)
+        strong.addAnnotation(BlurAnnotation(bounds: CGRect(x: 20, y: 100, width: 360, height: 110)))
+        strong.mode = .crop
+        strong.setCropSelection(CGRect(x: 0, y: 140, width: 400, height: 40))
+        strong.applyCrop()
+        _ = strong.join(blue, at: .right)
+        let strip = strong.annotations.first as? BlurAnnotation
+        check("a blur that was cut stays as strong", strip?.bounds.height == 40 && strip?.blockSize == 44, "\(strip?.bounds ?? .zero) \(strip?.blockSize ?? 0)")
+
         // From the clipboard, and into Recents.
         let previous = Clipboard.pasteboard, board = NSPasteboard(name: .init("captura-test-\(UUID().uuidString)"))
         Clipboard.pasteboard = board
         defer { Clipboard.pasteboard = previous; board.releaseGlobally() }
         let history = HistoryService()
         guard let older = history.record(Capture(image: green, source: "First", shadowMargin: 40)) else { return check("recorded", false) }
+        check("the margin is known before the file is there", history.shadowMargin(of: older) == 40)
         try? await Task.sleep(for: .seconds(1.1)) // dates of files are compared
         let newer = history.record(Capture(image: blue, source: "Second"))
         await wait { FileManager.default.fileExists(atPath: newer?.url.path ?? "") && history.shadowMargin(of: older) == 40 }
@@ -1089,6 +1187,7 @@ enum RegressionTests {
             )
             editor.onExportPreview = { history.updateThumbnail(forCaptureAt: item.url, from: $0) }
             editor.onCaptureChanged = { history.replacePicture(of: item, with: $0, shadowMargin: $1) }
+            editor.isKept = { history.items.contains { $0.id == item.id } }
             return editor
         }
         func date(_ item: HistoryItem) -> Date? { try? FileManager.default.attributesOfItem(atPath: item.url.path)[.modificationDate] as? Date }
@@ -1183,6 +1282,15 @@ enum RegressionTests {
         history.delete(gone)
         try? await Task.sleep(for: .seconds(1))
         check("what was thrown away stays away", !FileManager.default.fileExists(atPath: gone.url.path))
+
+        // Thrown away in Recents while its editor is open.
+        let left = open(cut)
+        left.join(blue, at: .right)
+        left.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 10, y: 10, width: 50, height: 50)))
+        history.delete(cut)
+        check("a deleted picture is not written again", !history.replacePicture(of: cut, with: Data([1]), shadowMargin: 0))
+        left.window?.close()
+        check("not by its editor either", !FileManager.default.fileExists(atPath: cut.url.path) && !FileManager.default.fileExists(atPath: history.documentURL(for: cut).path))
     }
 
     private static func recordingFiles() async {

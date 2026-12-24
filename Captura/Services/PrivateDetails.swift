@@ -48,8 +48,7 @@ enum PrivateDetails {
             found += phones(in: line)
             found += matches(knownKey, in: line)
             found += matches(uuid, in: line)
-            let hasName = !matches(keyName, in: line).isEmpty
-            found += matches(run, in: line).filter { isKey(line[$0], isNamed: hasName) }
+            found += keys(in: line)
             return found.sorted { $0.lowerBound < $1.lowerBound }.reduce(into: []) { all, next in
                 if let last = all.last, next.lowerBound < last.upperBound {
                     all[all.count - 1] = last.lowerBound..<max(last.upperBound, next.upperBound)
@@ -72,15 +71,22 @@ enum PrivateDetails {
     private static let digits = pattern(#"(?<![\p{L}\p{N}])\d(?:[ \-]?\d){12,18}(?![\p{L}\p{N}])"#)
     /// Keys that say what they are, also when they are read in two parts.
     private static let knownKey = pattern(
-        #"(?<![\p{L}\p{N}])(?:[srp]k[-_](?:live|test|proj|ant)?[-_]?|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|AKIA|ASIA|AIza|ya29\.|eyJ|shpat_|npm_|hf_|whsec_)[\w\-.=+/]{10,}(?: (?=\S*\d)[\w\-.=+/]{6,})*"#
+        #"(?<![\p{L}\p{N}])(?:[srp]k[-_](?:live|test|proj|ant)?[-_]?|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|AKIA|ASIA|AIza|ya29\.|eyJ|GOCSPX-|shpat_|npm_|hf_|whsec_)[\w\-.=+/]{10,}(?: (?=\S*\d)[\w\-.=+/]{6,})*"#
     )
     private static let uuid = pattern(#"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"#)
     /// Long, without the signs that names, paths and links are made of.
     private static let run = pattern(#"[a-z0-9]{16,}"#)
+    /// What stands between spaces and quotes: a key can have these signs too.
+    private static let piece = pattern(#"[\w/+=\-.:~]+"#)
+    /// KEY=value and token:value.
+    private static let assigned = pattern(#"^[a-z_][\w.\-]*=(?=[^=])"#)
+    private static let named = pattern(#"^[\w.\-]*(?:key|token|secret|password|passwd|bearer|auth):(?=.)"#)
+    /// The parts of a link or a path.
+    private static let step = pattern(#"[^/=:]+"#)
     private static let keyName = pattern(#"(?:key|token|secret|password|passwd|bearer|auth)\b"#)
 
-    private static func matches(_ pattern: NSRegularExpression, in line: String) -> [Range<String.Index>] {
-        pattern.matches(in: line, range: NSRange(line.startIndex..., in: line)).compactMap { Range($0.range, in: line) }
+    private static func matches(_ pattern: NSRegularExpression, in line: String, _ part: Range<String.Index>? = nil) -> [Range<String.Index>] {
+        pattern.matches(in: line, range: NSRange(part ?? line.startIndex..<line.endIndex, in: line)).compactMap { Range($0.range, in: line) }
     }
 
     // MARK: - Is it one?
@@ -96,6 +102,26 @@ enum PrivateDetails {
         return sum % 10 == 0
     }
 
+    /// Keys are covered from end to end: a piece in the middle hides nothing.
+    private static func keys(in line: String) -> [Range<String.Index>] {
+        let name = matches(keyName, in: line).first
+        return matches(piece, in: line).flatMap { piece -> [Range<String.Index>] in
+            let text = line[piece]
+            // Of a link or a path only the part that is a key.
+            let isPath = text.contains("://") || text.hasPrefix("~/") || text.hasPrefix("/") && name == nil
+            return isPath ? matches(step, in: line, piece) : [value(of: piece, in: line)]
+        }.filter { part in
+            matches(run, in: line, part).contains { isKey(line[$0], isNamed: name != nil) }
+                || isRandom(line[part], isNamed: name.map { part.lowerBound >= $0.upperBound } ?? false)
+        }
+    }
+
+    /// Without the name in front: KEY=..., token:...
+    private static func value(of piece: Range<String.Index>, in line: String) -> Range<String.Index> {
+        let name = matches(assigned, in: line, piece).first ?? matches(named, in: line, piece).first
+        return (name?.upperBound ?? piece.lowerBound)..<piece.upperBound
+    }
+
     /// Letters and digits all mixed up. Names have their digits in one place,
     /// and a time like 20261224T101530Z has almost no letters.
     private static func isKey(_ text: Substring, isNamed: Bool) -> Bool {
@@ -104,12 +130,42 @@ enum PrivateDetails {
         return groups >= (isNamed ? 1 : 2)
     }
 
+    /// Small letters, capitals and digits take turns all the time. In names,
+    /// paths and versions they come in groups.
+    private static func isRandom(_ text: Substring, isNamed: Bool) -> Bool {
+        let kinds = text.filter { $0.isLetter || $0.isNumber }.map { $0.isNumber ? 0 : $0.isUppercase ? 1 : 2 }
+        guard text.count >= (isNamed ? 16 : 20), kinds.contains(0), kinds.filter({ $0 > 0 }).count >= 4 else { return false }
+        guard isNamed || Set(kinds).count == 3 else { return false }
+        let changes = zip(kinds, kinds.dropFirst()).filter { $0 != $1 }.count
+        return Double(changes) >= Double(kinds.count) * (isNamed ? 0.3 : 0.55)
+    }
+
     private static let detector = try! NSDataDetector(types: NSTextCheckingResult.CheckingType.phoneNumber.rawValue)
     private static let foreign = pattern(#"(?<![\p{L}\p{N}+])\+ ?\d[\d ().\-]{6,}\d(?!\d)"#)
-    private static let grouped = pattern(#"(?<![\p{L}\p{N}.,:/+\-])\(?0?\d{1,4}\)?(?:[ .\-]\(?\d{2,5}\)?){1,4}(?![\p{L}\p{N}/:]|[.,\-]\d)"#)
+    /// 07700 900123 and 030 12345678, or in shorter groups.
+    private static let grouped = pattern(
+        #"(?<![\p{L}\p{N}.,:/+\-])(?:\(?0\d{1,4}\)?[ \-]\d{6,8}(?:-\d{1,4})?|\(?0?\d{1,4}\)?(?:[ .\-]\(?\d{2,5}\)?){1,4})(?![\p{L}\p{N}/:]|[.,\-]\d)"#
+    )
+    /// How numbers without a 0 or a + in front are written, and the digits
+    /// they start with. Only these: figures in a table are groups of digits too,
+    /// and the detector of the system takes all of them for phones.
+    private static let shapes: [[Int]: ClosedRange<Character>] = [
+        [3, 4]: "2"..."9", [3, 3, 4]: "1"..."9", [1, 3, 3, 4]: "1"..."1", // 555-123-4567
+        [2, 5, 4]: "1"..."9", [2, 4, 4]: "1"..."9", [5, 4]: "9"..."9", // 11 98765-4321
+        [3, 4, 4]: "1"..."1", [5, 5]: "6"..."9", [1, 3, 3, 2, 2]: "7"..."8", // China, India, Russia
+        [3, 3, 3]: "5"..."9", [3, 2, 2, 2]: "6"..."9", [2, 3, 2, 2]: "1"..."9", [3, 7]: "3"..."3", // Spain, Poland, Italy
+    ]
 
     private static func phones(in line: String) -> [Range<String.Index>] {
-        matches(foreign, in: line) + (matches(detector, in: line) + matches(grouped, in: line)).filter { isPhone($0, in: line) }
+        matches(foreign, in: line) + (matches(detector, in: line) + matches(grouped, in: line)).compactMap { range in
+            // The next number in the row may have been taken for a part of it.
+            var range = range
+            while !isPhone(range, in: line) {
+                guard let end = line[range].lastIndex(where: { !$0.isNumber }), line[range.lowerBound..<end].split(whereSeparator: { !$0.isNumber }).count > 2 else { return nil }
+                range = range.lowerBound..<end
+            }
+            return range
+        }
     }
 
     /// Dates, prices, versions and addresses of computers are digits in groups
@@ -123,18 +179,25 @@ enum PrivateDetails {
         let before = line[..<range.lowerBound].last { $0 != " " }, after = line[range.upperBound...].drop { $0 == " " }
         let isMoney = { (sign: Character?) in sign.map { $0.isCurrencySymbol || $0 == "%" } ?? false }
         if isMoney(before) || isMoney(after.first) || ["kr", "usd", "eur", "gbp", "brl", "nzd"].contains(where: after.lowercased().hasPrefix) { return false }
-        if text.hasPrefix("+") || text.contains("(") { return true }
+        func isYear(_ group: String) -> Bool { group.count == 4 && (group.hasPrefix("19") || group.hasPrefix("20")) }
+        if text.hasPrefix("+") { return true }
+        if text.contains("(") { return !isYear(groups[0]) }
         guard groups.count > 1 else { return count >= 10 && text.first != "1" || count == 9 && text.first == "0" }
-        if sizes[0] <= 2, sizes.dropFirst().allSatisfy({ $0 == 3 }), groups[0].first != "0" { return false }
-        // 2026-12-24, 24.12.2026, 2025 - 2026
-        if sizes.contains(4), groups.contains(where: { $0.count == 4 && ($0.hasPrefix("19") || $0.hasPrefix("20")) }),
-           groups.count <= 3, count == 8 { return false }
-        if text.contains(".") {
-            // 142.0.7444.176 is a version, 555.123.4567 and 01.23.45.67.89 are not.
-            return sizes == [3, 3, 4] || groups.count >= 4 && sizes.allSatisfy { $0 == 2 }
+
+        if text.first == "0" {
+            // 04 12 2026 10 15, 01 20261224, 0.12.345.678
+            if sizes.count > 2, sizes[0] == 2, sizes[1] == 2, isYear(groups[2]) { return false }
+            if sizes == [2, 8], groups[1].hasPrefix("20") || groups[1].hasPrefix("19") { return false }
+            if text.contains("."), sizes[0] == 1 { return false }
+            return count >= 9 && groups.count <= 5 && (sizes.allSatisfy { $0 <= 5 } || (6...8).contains(sizes[1]) && count <= 12)
         }
-        // Three digits and four at least somewhere, or pairs: 021 123 4567, 06 12 34 56 78.
-        return sizes == [3, 4] || count >= 9 && groups.count <= 5 && sizes.allSatisfy { $0 <= 5 }
+        guard shapes[sizes]?.contains(text.first!) == true else { return false }
+        // 142.0.7444.176 is a version, 555.123.4567 is not.
+        if text.contains(".") { return sizes == [3, 3, 4] }
+        // 250 300 450 and 640 2026 are figures and years, 555-2026 is not.
+        let isSpaced = !text.contains("-")
+        if isSpaced, groups.allSatisfy({ $0.hasSuffix("0") }) { return false }
+        return !groups.contains(where: isYear) || sizes.suffix(3) == [3, 3, 4] || sizes == [3, 4] && !isSpaced
     }
 }
 

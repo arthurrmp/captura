@@ -720,6 +720,7 @@ final class AppState: ObservableObject {
         editor.onCaptureChanged = { [weak self] data, margin in
             self?.historyService.replacePicture(of: item, with: data, shadowMargin: margin) ?? false
         }
+        editor.isKept = { [weak self] in self?.historyService.items.contains { $0.id == item.id } ?? false }
         editor.onDelete = { [weak self] in
             self?.historyService.delete(item)
             HUD.show(icon: "trash", "Moved to the Trash")

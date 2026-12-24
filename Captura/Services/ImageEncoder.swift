@@ -37,8 +37,9 @@ enum ImageEncoder {
         return redraw(image, width: image.width, height: image.height, alpha: hasAlpha) ?? image
     }
 
-    static func scaled(_ image: CGImage, width: Int, height: Int) -> CGImage {
-        redraw(image, width: max(1, width), height: max(1, height), alpha: hasTransparency(image)) ?? image
+    /// `alpha`: whether it is see-through somewhere, when that is known already.
+    static func scaled(_ image: CGImage, width: Int, height: Int, alpha: Bool? = nil) -> CGImage {
+        redraw(image, width: max(1, width), height: max(1, height), alpha: alpha ?? hasTransparency(image)) ?? image
     }
 
     /// True when any pixel is see-through. Exact: a sampled check would miss

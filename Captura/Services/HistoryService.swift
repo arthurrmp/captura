@@ -31,8 +31,8 @@ final class HistoryService: ObservableObject {
     private let directory: URL
     /// Ready-to-share versions (small, with the edits) for dragging out.
     private let exportDirectory: URL
-    /// Captures whose file is still being written.
-    private var unsaved: [String: NSImage] = [:]
+    /// Captures whose file is still being written, with their shadow margin.
+    private var unsaved: [String: (image: NSImage, shadowMargin: CGFloat)] = [:]
 
     /// What dragging out of Recents produces. Changing it drops the cache.
     var exportOptions = ImageEncoder.Options() {
@@ -77,7 +77,7 @@ final class HistoryService: ObservableObject {
         guard let thumbnail = Self.makeThumbnail(from: cgImage) else { return nil }
         let item = HistoryItem(id: name, url: url, date: Date(), thumbnail: thumbnail)
         items.insert(item, at: 0)
-        unsaved[name] = image
+        unsaved[name] = (image, margin)
         prune()
 
         let pointSize = image.size
@@ -110,6 +110,8 @@ final class HistoryService: ObservableObject {
     /// In the editor another picture was joined to this one: `data` is the
     /// capture now. It keeps its place in Recents, which goes by the date.
     func replacePicture(of item: HistoryItem, with data: Data, shadowMargin: CGFloat) -> Bool {
+        // Thrown away meanwhile: writing it would bring it back.
+        guard items.contains(where: { $0.id == item.id }) else { return false }
         let date = (try? FileManager.default.attributesOfItem(atPath: item.url.path))?[.modificationDate] as? Date ?? item.date
         guard (try? data.write(to: item.url, options: .atomic)) != nil else { return false }
         try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: item.url.path)
@@ -145,7 +147,7 @@ final class HistoryService: ObservableObject {
     }
 
     func image(for item: HistoryItem) -> NSImage? {
-        unsaved[item.id] ?? NSImage(contentsOf: item.url)
+        unsaved[item.id]?.image ?? NSImage(contentsOf: item.url)
     }
 
     // MARK: - Sharing
@@ -374,6 +376,7 @@ final class HistoryService: ObservableObject {
     /// The see-through room around the picture of a window, kept with its
     /// file: a background replaces it.
     func shadowMargin(of item: HistoryItem) -> CGFloat {
+        if let unsaved = unsaved[item.id] { return unsaved.shadowMargin }
         var value: Double = 0
         let read = getxattr(item.url.path, Self.marginKey, &value, MemoryLayout<Double>.size, 0, 0)
         return read == MemoryLayout<Double>.size ? CGFloat(value) : 0

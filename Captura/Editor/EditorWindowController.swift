@@ -30,6 +30,9 @@ final class EditorWindowController: NSWindowController {
     /// A picture was joined to the capture (or that was undone): this file is
     /// the capture now, with this shadow margin. False when it was not kept.
     var onCaptureChanged: ((Data, CGFloat) -> Bool)?
+    /// False once the capture was thrown away in Recents: then nothing of it
+    /// is written any more, or it would come back.
+    var isKept: (() -> Bool)?
     /// The person does not want this screenshot.
     var onDelete: (() -> Void)?
     private var isDeleted = false
@@ -364,6 +367,7 @@ final class EditorWindowController: NSWindowController {
         guard let documentURL else { return }
         saveWorkItem?.cancel()
         saveWorkItem = nil
+        guard isKept?() != false else { return }
         guard saveCapture(waits: waits) else { return }
 
         // A removed background is not saved (U redoes it), and removing it
@@ -907,7 +911,7 @@ final class EditorWindowController: NSWindowController {
         if removeTranslationPatches() { return }
 
         state.showToast(icon: "translate", "Reading text\u{2026}")
-        let image = canvasView.coveredImage(), covers = canvasView.coveredAreas
+        let image = canvasView.coveredImage(), covers = canvasView.coveredAreas, original = canvasView.image
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
 
         Task { [weak self] in
@@ -939,6 +943,11 @@ final class EditorWindowController: NSWindowController {
                         }
                     }.value
                     guard let self else { return }
+                    // Cropped or joined meanwhile: these places are for another picture.
+                    guard canvasView.image === original else {
+                        state.showToast(icon: "translate", "The picture changed. Please translate it again")
+                        return
+                    }
                     let patches = zip(zip(paragraphs, typography), translated).map { pair, text in
                         TranslationPatchAnnotation(bounds: pair.0.rect, text: text, typography: pair.1)
                     }
@@ -1377,10 +1386,11 @@ final class EditorWindowController: NSWindowController {
         }
         Task { [weak self] in
             guard let self else { return }
-            let covers = canvasView.coveredAreas
+            let covers = canvasView.coveredAreas, original = canvasView.image
             let blocks = await ocrService.recognizeText(in: canvasView.coveredImage())
-            // Something was covered meanwhile: the text may still have it.
-            guard covers == canvasView.coveredAreas else { return performOCR() }
+            // Something was covered meanwhile: the text may still have it. Or
+            // it was cropped, and these places are for another picture.
+            guard covers == canvasView.coveredAreas, original === canvasView.image else { return performOCR() }
             if blocks.isEmpty {
                 state.showToast(icon: "text.magnifyingglass", "No text found")
                 return

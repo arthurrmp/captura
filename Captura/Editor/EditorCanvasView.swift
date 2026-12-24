@@ -141,6 +141,7 @@ final class EditorCanvasView: NSView {
     var mode: EditorMode = .tool(.arrow) {
         didSet {
             commitTextEditing()
+            endStroke()
             if case .tool = mode {
                 deselectAll()
             }
@@ -398,8 +399,16 @@ final class EditorCanvasView: NSView {
     /// Bottom first. A cover hides translated text too, but an arrow or a word
     /// that someone puts on a cover stays on top of it.
     private var inDrawingOrder: [Annotation] {
-        func layer(_ mark: Annotation) -> Int { mark is TranslationPatchAnnotation ? 0 : mark is BlurAnnotation ? 1 : 2 }
-        return (0...2).flatMap { index in annotations.filter { layer($0) == index } }
+        annotations.filter { $0 is TranslationPatchAnnotation } + Self.covers(in: annotations)
+            + annotations.filter { !($0 is TranslationPatchAnnotation || $0 is BlurAnnotation) }
+    }
+
+    /// The strongest last, whatever was drawn last: a blur is made from the
+    /// original, so on top of a stronger cover it would bring back what that
+    /// one hides.
+    private static func covers(in marks: [Annotation]) -> [BlurAnnotation] {
+        let covers = marks.compactMap { $0 as? BlurAnnotation }
+        return covers.filter { !$0.isSolid }.sorted { $0.blockSize < $1.blockSize } + covers.filter(\.isSolid)
     }
 
     /// What the pointer can find: not the marks that a crop left outside.
@@ -656,7 +665,7 @@ final class EditorCanvasView: NSView {
         }
 
         let marks = inDrawingOrder + [temp].compactMap { $0 }
-        let covers = marks.compactMap { $0 as? BlurAnnotation }
+        let covers = Self.covers(in: marks)
         // A cover replaces what is under it. In its own layer, or it would
         // take away the background as well.
         let isLayered = imageHasTransparency && !covers.isEmpty
@@ -897,7 +906,7 @@ final class EditorCanvasView: NSView {
     /// The picture with only the covers on it, at full pixel size. Everything
     /// that reads the picture reads this one, or it gives away what is hidden.
     func coveredImage() -> NSImage {
-        let covers = annotations.compactMap { $0 as? BlurAnnotation }
+        let covers = Self.covers(in: annotations)
         guard !covers.isEmpty, let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
               let ctx = CGContext(
                   data: nil, width: cgImage.width, height: cgImage.height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -971,9 +980,15 @@ final class EditorCanvasView: NSView {
     /// because a blur that fades to transparent there let the original show
     /// through.
     static func obscured(_ image: CGImage, block: CGFloat, isOpaque: Bool, context: CIContext) -> CGImage? {
-        let source = CIImage(cgImage: image)
-        let extent = source.extent
-        let block = max(4, block)
+        // Large blocks are made on a small copy, where they are 8 pixels: it
+        // looks the same, and a blur over the whole screen is as fast as one
+        // over a word.
+        let shrink = min(1, 8 / max(4, block)), block = max(4, block) * shrink
+        let small = shrink == 1 ? image : ImageEncoder.scaled(
+            image, width: Int((CGFloat(image.width) * shrink).rounded(.up)), height: Int((CGFloat(image.height) * shrink).rounded(.up)), alpha: !isOpaque
+        )
+        let source = CIImage(cgImage: small)
+        let full = CGRect(x: 0, y: 0, width: image.width, height: image.height), extent = source.extent
         // CIPixellate samples rather than averages, so smooth before it too.
         let result = source.clampedToExtent()
             .applyingGaussianBlur(sigma: Double(block * 0.5))
@@ -982,9 +997,10 @@ final class EditorCanvasView: NSView {
                 kCIInputCenterKey: CIVector(x: extent.midX, y: extent.midY),
             ])
             .applyingGaussianBlur(sigma: Double(block * 0.6))
-            .cropped(to: extent)
+            .transformed(by: CGAffineTransform(scaleX: full.width / extent.width, y: full.height / extent.height))
+            .cropped(to: full)
         // Rounding leaves some of it at 254 of 255: a trace of the original.
-        return context.createCGImage(isOpaque ? result.settingAlphaOne(in: extent) : result, from: extent, format: .RGBA8, colorSpace: ImageEncoder.sRGB)
+        return context.createCGImage(isOpaque ? result.settingAlphaOne(in: full) : result, from: full, format: .RGBA8, colorSpace: ImageEncoder.sRGB)
     }
 
     // MARK: - Mouse Events
@@ -1086,6 +1102,11 @@ final class EditorCanvasView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        defer {
+            // Whatever the tool is by now.
+            tempAnnotation = nil
+            endStroke()
+        }
 
         if isTextSelectionActive {
             finishTextSelection(at: point)
@@ -1799,7 +1820,8 @@ final class EditorCanvasView: NSView {
         var moving: [Annotation] = [], marks: [Annotation] = []
         for mark in annotations where seen.contains(mark.id) {
             if mark.staysInPicture, !imageRect.contains(mark.bounds) {
-                let part = mark.duplicated()
+                // Its blocks go with its size, and must not get smaller now.
+                let part = (mark as? BlurAnnotation).map { BlurAnnotation(bounds: $0.bounds, blurRadius: $0.blockSize, color: $0.color) } ?? mark.duplicated()
                 part.bounds = mark.bounds.intersection(imageRect).offsetBy(dx: shift.width, dy: shift.height)
                 marks.append(part)
             } else {
@@ -1910,6 +1932,14 @@ final class EditorCanvasView: NSView {
     }
 
     private var isDotUnwanted = false
+
+    /// Also when another tool was chosen in the middle of it: the setting of
+    /// the mouse counts for the whole app.
+    private func endStroke() {
+        NSEvent.isMouseCoalescingEnabled = true
+        penPoints = []
+        isDotUnwanted = false
+    }
 
     private func beginDrawing(_ tool: AnnotationTool, at point: CGPoint) {
         switch tool {
@@ -2037,12 +2067,9 @@ final class EditorCanvasView: NSView {
             return
         }
         if tool == .pen {
-            NSEvent.isMouseCoalescingEnabled = true
             if tempAnnotation == nil, let place = penPoints.first, !isDotUnwanted {
                 tempAnnotation = PenAnnotation(points: [place], color: currentColor, strokeWidth: currentStrokeWidth)
             }
-            penPoints = []
-            isDotUnwanted = false
         }
         guard let temp = tempAnnotation else { return }
         defer { tempAnnotation = nil }
@@ -2124,6 +2151,8 @@ final class EditorCanvasView: NSView {
         view.isHidden = true
         DispatchQueue.main.async { view.removeFromSuperview() }
         needsDisplay = true
+        // The palette showed the look of this text.
+        onSelectionChanged?()
     }
 
     func commitTextEditing() {
@@ -2173,6 +2202,7 @@ final class EditorCanvasView: NSView {
 
     #if DEBUG
     var testTyping: TypingView? { typingView }
+    var testTextBlocks: [TextBlock] { textBlocks ?? [] }
     var testTypedText: TextAnnotation? { typedText }
     #endif
 
