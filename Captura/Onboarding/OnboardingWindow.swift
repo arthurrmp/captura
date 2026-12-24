@@ -153,7 +153,7 @@ struct OnboardingWindow: View {
             .clipped()
             VStack(alignment: .leading, spacing: 0) {
                 Text("What Captura needs").font(.system(size: 24, weight: .semibold))
-                Text("Everything stays on this Mac. Nothing is captured until you ask for it.")
+                Text("Your pictures never leave this Mac. Nothing is captured until you ask for it.")
                     .font(.system(size: 14))
                     .foregroundStyle(Design.quiet)
                     .padding(.top, 5)
@@ -175,6 +175,12 @@ struct OnboardingWindow: View {
                         .buttonStyle(.ink)
                     }
                 }
+                Text("macOS asks again now and then. That is normal. If the switch is on and it still does not work, remove Captura from the list with the minus button and add it again.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Design.quiet)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 40)
+                    .padding(.bottom, 15)
                 rule
                 permission(
                     "accessibility", "Accessibility (optional)",

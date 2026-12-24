@@ -1,5 +1,4 @@
 import AppKit
-import ScreenCaptureKit
 
 final class ColorPickerOverlay {
     private static var instance: ColorPickerOverlay?
@@ -14,17 +13,20 @@ final class ColorPickerOverlay {
     private var loupeWindow: NSWindow?
     private var timer: Timer?
     private var snapshots: [DisplaySnapshot] = []
-    private var onFailure: (() -> Void)?
+    private var onFailure: ((Error?) -> Void)?
+    private var hidesDesktopFiles = false
+    private var error: Error?
 
     /// True while a picker session is on screen (or capturing its snapshots).
     static var isActive: Bool { instance != nil }
 
-    static func start(onFailure: (() -> Void)? = nil) {
+    static func start(hidesDesktopFiles: Bool = false, onFailure: ((Error?) -> Void)? = nil) {
         // A second session would orphan the first one's windows and leak its
         // 60fps loupe timer, the running session already owns the screen.
         guard instance == nil else { return }
         let picker = ColorPickerOverlay()
         picker.onFailure = onFailure
+        picker.hidesDesktopFiles = hidesDesktopFiles
         instance = picker
         picker.beginPicking()
     }
@@ -37,7 +39,7 @@ final class ColorPickerOverlay {
                     // Nothing captured (permission revoked or SCK failure):
                     // presenting the overlay would swallow the click silently.
                     ColorPickerOverlay.instance = nil
-                    onFailure?()
+                    onFailure?(error)
                     return
                 }
                 showOverlay()
@@ -48,25 +50,24 @@ final class ColorPickerOverlay {
     @MainActor
     private func captureScreens() async {
         do {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            var captured: [DisplaySnapshot] = []
-
-            for screen in NSScreen.screens {
-                guard let display = content.displays.first(where: { $0.displayID == screen.displayID }) else { continue }
-
-                let filter = SCContentFilter(display: display, excludingWindows: [])
-                let scale = CGFloat(filter.pointPixelScale)
-                let config = CaptureService.screenshotConfiguration()
-                config.width = Int(CGFloat(display.width) * scale)
-                config.height = Int(CGFloat(display.height) * scale)
-
-                let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-                captured.append(DisplaySnapshot(frame: screen.frame, image: cgImage))
+            try await CaptureService.stills(
+                hidesDesktopFiles: hidesDesktopFiles, documents: CaptureService.documentWindows()
+            ) { [weak self] id, still in
+                await self?.add(still.map(ImageEncoder.normalized), of: id)
             }
-
-            snapshots = captured
         } catch {
-            print("Screen capture for color picker failed: \(error)")
+            self.error = error
+        }
+        if let error { AppState.debugLog("Screen capture for color picker failed: \(error)") }
+    }
+
+    @MainActor
+    private func add(_ still: Result<CGImage, Error>, of id: CGDirectDisplayID) {
+        switch still {
+        case .success(let image):
+            guard let screen = NSScreen.screens.first(where: { $0.displayID == id }) else { return }
+            snapshots.append(DisplaySnapshot(frame: screen.frame, image: image))
+        case .failure(let error): self.error = error
         }
     }
 
@@ -270,15 +271,21 @@ final class LoupeView: NSView {
     static let side: CGFloat = 148, height: CGFloat = 190
     var capturedImage: NSImage?
     var currentColor: NSColor = .clear
+    /// For the corner of an area: no color and no code, and a cross instead of
+    /// the pixel, because a corner lies between pixels.
+    var isForAreas = false
+
+    /// It lies on top of the overlay, which gets the mouse.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
-        let circle = NSRect(x: 2, y: 42, width: bounds.width - 4, height: bounds.width - 4)
+        let circle = NSRect(x: 2, y: isForAreas ? 2 : 42, width: bounds.width - 4, height: bounds.width - 4)
         Design.hex(0x17181B).setFill()
         NSBezierPath(ovalIn: circle).fill()
-        currentColor.setFill()
+        (isForAreas ? .white : currentColor).setFill()
         NSBezierPath(ovalIn: circle.insetBy(dx: 1.5, dy: 1.5)).fill()
 
-        let glass = circle.insetBy(dx: 9, dy: 9)
+        let glass = circle.insetBy(dx: isForAreas ? 5 : 9, dy: isForAreas ? 5 : 9)
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(ovalIn: glass).addClip()
         NSColor.black.setFill()
@@ -291,6 +298,8 @@ final class LoupeView: NSView {
         rim.lineWidth = 1
         rim.stroke()
 
+        if isForAreas { return drawCross(in: glass) }
+
         // The pixel that gets picked.
         let side = glass.width / 11
         let pixel = NSBezierPath(rect: NSRect(x: glass.midX - side / 2, y: glass.midY - side / 2, width: side, height: side))
@@ -302,6 +311,14 @@ final class LoupeView: NSView {
         pixel.stroke()
 
         OverlayLabel.draw([.text(currentColor.hexString)], center: NSPoint(x: bounds.midX, y: 18))
+    }
+
+    private func drawCross(in glass: NSRect) {
+        for (width, color) in [(3.0, NSColor.white.withAlphaComponent(0.8)), (1, Design.hex(0x17181B))] {
+            color.setFill()
+            NSRect(x: glass.midX - width / 2, y: glass.minY + 1, width: width, height: glass.height - 2).fill()
+            NSRect(x: glass.minX + 1, y: glass.midY - width / 2, width: glass.width - 2, height: width).fill()
+        }
     }
 }
 

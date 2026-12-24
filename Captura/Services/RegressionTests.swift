@@ -30,6 +30,11 @@ enum RegressionTests {
         names()
         keys()
         await isolation(preferences)
+        areas()
+        appNames()
+        await permission()
+        selecting()
+        await frozenPicture()
         print("regressions: \(failures) failed")
         return failures == 0
     }
@@ -92,6 +97,287 @@ enum RegressionTests {
         check("a window shot remembers its margin", item.map(history.shadowMargin) == 40)
         let twin = history.record(Capture(image: SamplePicture.page, source: "Lake", date: item?.date ?? Date()))
         check("two in one second are two", twin?.url != item?.url)
+    }
+
+    // MARK: - Choosing what to capture
+
+    private static func areas() {
+        let rules = AreaRules(bounds: CGRect(x: 0, y: 0, width: 1000, height: 600), scale: 2)
+        typealias Drag = (from: CGPoint, to: CGPoint, square: Bool, middle: Bool, area: CGRect)
+        let drags: [Drag] = [
+            (.init(x: 100.2, y: 100.3), .init(x: 200.4, y: 150.8), false, false, .init(x: 100, y: 100.5, width: 100.5, height: 50.5)),
+            (.init(x: 200, y: 200), .init(x: 100, y: 50), false, false, .init(x: 100, y: 50, width: 100, height: 150)),
+            // Off the screen.
+            (.init(x: 900, y: 500), .init(x: 1400, y: 900), false, false, .init(x: 900, y: 500, width: 100, height: 100)),
+            (.init(x: 50, y: 50), .init(x: -300, y: -10), false, false, .init(x: 0, y: 0, width: 50, height: 50)),
+            // Shift, also at the edge, where the side gets shorter.
+            (.init(x: 100, y: 100), .init(x: 160, y: 300), true, false, .init(x: 100, y: 100, width: 200, height: 200)),
+            (.init(x: 900, y: 100), .init(x: 950, y: 500), true, false, .init(x: 900, y: 100, width: 100, height: 100)),
+            (.init(x: 50, y: 300), .init(x: 10, y: 100), true, false, .init(x: 0, y: 250, width: 50, height: 50)),
+            (.init(x: 1000, y: 100), .init(x: 1000, y: 180), true, false, .init(x: 920, y: 100, width: 80, height: 80)),
+            // Option: the nearest edge is the limit.
+            (.init(x: 100, y: 300), .init(x: 400, y: 350), false, true, .init(x: 0, y: 250, width: 200, height: 100)),
+            (.init(x: 100, y: 300), .init(x: 400, y: 350), true, true, .init(x: 0, y: 200, width: 200, height: 200)),
+            (.init(x: 500, y: 580), .init(x: 520, y: 300), true, true, .init(x: 480, y: 560, width: 40, height: 40)),
+        ]
+        for (index, drag) in drags.enumerated() {
+            let area = rules.area(from: drag.from, to: drag.to, isSquare: drag.square, fromMiddle: drag.middle)
+            check("area \(index + 1) is whole pixels on the screen", area == drag.area, "\(area)")
+        }
+        let plain = AreaRules(bounds: rules.bounds, scale: 1).area(from: .init(x: 10.4, y: 10.6), to: .init(x: 20.5, y: 30))
+        check("no half points on a plain display", plain == CGRect(x: 10, y: 11, width: 11, height: 19), "\(plain)")
+        check("an area that moves stays on the screen", rules.move(CGRect(x: 10, y: 10, width: 100, height: 100), by: CGSize(width: -50, height: 900)) == CGSize(width: -10, height: 490))
+        check("the label is the true size", AreaRules.label(CGSize(width: 640, height: 480.5)) == "640 \u{00D7} 480.5")
+
+        // A second display, left of the first and a little lower.
+        let frame = NSRect(x: -1000, y: -200, width: 1000, height: 600)
+        let region = SelectedRegion(localRect: NSRect(x: 900.3, y: -20, width: 300, height: 120), displayID: 7, frame: frame, scale: 2)
+        check("the frame and the file are the same area", region.rect == CGRect(x: 900.5, y: 500, width: 99.5, height: 100)
+            && region.cocoaRect == CGRect(x: -99.5, y: -200, width: 99.5, height: 100), "\(region)")
+
+        check("the last area comes back in the same place", SelectedRegion.today(region, on: [(1, .zero, 2), (7, frame, 2)]) == .region(region))
+        let moved = SelectedRegion.today(region, on: [(7, frame.offsetBy(dx: 3000, dy: 0), 2)])
+        if case .region(let now) = moved { check("also when the display has moved", now.rect == region.rect && now.cocoaRect.minX == 2900.5) } else { check("also when the display has moved", false) }
+        check("a display that is gone", SelectedRegion.today(region, on: [(1, frame, 2)]) == .noDisplay)
+        check("an area that no longer fits", SelectedRegion.today(region, on: [(7, NSRect(x: 0, y: 0, width: 800, height: 500), 2)]) == .tooLarge)
+    }
+
+    private static func appNames() {
+        func window(_ id: Int, _ app: String, _ frame: CGRect, pid: Int = 5, layer: Int = 0) -> [String: Any] {
+            [kCGWindowNumber as String: CGWindowID(id), kCGWindowLayer as String: layer, kCGWindowAlpha as String: 1.0,
+             kCGWindowOwnerPID as String: pid_t(pid), kCGWindowBounds as String: frame.dictionaryRepresentation as NSDictionary, kCGWindowOwnerName as String: app]
+        }
+        let list = ScreenWindow.visible(in: [
+            window(1, "Captura", CGRect(x: 0, y: 0, width: 2000, height: 1000), pid: 9),
+            window(2, "Dock", CGRect(x: 0, y: 0, width: 2000, height: 1000), layer: 20),
+            window(3, "Captura", CGRect(x: 0, y: 0, width: 300, height: 300), pid: 9),
+            window(4, "Notes", CGRect(x: 400, y: 0, width: 300, height: 600)),
+            window(5, "Safari", CGRect(x: 300, y: 0, width: 900, height: 800)),
+        ], own: 9, documents: [3])
+        check("the editor can be clicked, bars and overlays cannot", list.map(\.id) == [3, 4, 5], "\(list.map(\.id))")
+        func app(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> String? {
+            ScreenWindow.app(over: CGRect(x: x, y: y, width: width, height: height), in: list)
+        }
+        check("an area is named after the app in front", app(420, 100, 200, 200) == "Notes" && app(300, 0, 900, 800) == "Safari")
+        check("no name without a clear answer", app(200, 0, 300, 100) == nil && app(1300, 100, 300, 300) == nil)
+    }
+
+    private static func permission() async {
+        let declined = SCStreamError(.userDeclined), other = SCStreamError(.internalError)
+        check("a refusal by macOS opens the permission page", await ScreenPermissions.isReason(for: declined, hasAccess: true) { true })
+        check("so does a check that fails", await ScreenPermissions.isReason(for: other, hasAccess: true) { false })
+        check("another error does not", !(await ScreenPermissions.isReason(for: other, hasAccess: true) { true }))
+        check("a window that is gone does not", !(await ScreenPermissions.isReason(for: nil, hasAccess: true) { false }))
+        let started = Date()
+        let works = await ScreenPermissions.works(within: 0.2) { try await Task.sleep(for: .seconds(5)) }
+        check("no answer in time is a no", !works && Date().timeIntervalSince(started) < 1)
+    }
+
+    /// The selection with made-up events, in a window that is never shown.
+    private static func selecting() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 600), styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let scale = window.backingScaleFactor, pixel = 1 / scale
+        var picked: [NSRect] = [], clicked: [Bool] = []
+        var view = SelectionOverlayView(frame: .zero)
+        func open() {
+            view = SelectionOverlayView(frame: NSRect(x: 0, y: 0, width: 1000, height: 600))
+            view.clickableWindows = [.init(id: 1, rect: NSRect(x: 300, y: 300, width: 200, height: 200))]
+            view.onSelection = { picked.append($0) }
+            view.onWindow = { clicked.append($1) }
+            view.onWholeScreen = {}
+            view.magnify = { _, count, done in done(canvas(count, count) { $0.fill(CGRect(x: 0, y: 0, width: count, height: count)) }) }
+            window.contentView = view
+            picked = []
+            clicked = []
+        }
+        func mouse(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat, _ flags: NSEvent.ModifierFlags = []) {
+            guard let event = NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: x, y: y), modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ) else { return }
+            switch type {
+            case .leftMouseDown: view.mouseDown(with: event)
+            case .leftMouseDragged: view.mouseDragged(with: event)
+            case .leftMouseUp: view.mouseUp(with: event)
+            default: view.mouseMoved(with: event)
+            }
+        }
+        func key(_ code: Int, _ flags: NSEvent.ModifierFlags = [], isDown: Bool = true) {
+            NSEvent.keyEvent(
+                with: isDown ? .keyDown : .keyUp, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: UInt16(code)
+            ).map { isDown ? view.keyDown(with: $0) : view.keyUp(with: $0) }
+        }
+        var loupe: LoupeView? { view.subviews.compactMap { $0 as? LoupeView }.first }
+
+        open()
+        mouse(.leftMouseDown, 100, 100)
+        mouse(.leftMouseDragged, 200, 180)
+        key(kVK_Space)
+        mouse(.leftMouseDragged, 250, 280)
+        key(kVK_Space)
+        mouse(.leftMouseDragged, 260, 300)
+        key(kVK_Space, isDown: false)
+        mouse(.leftMouseDragged, 300, 320)
+        mouse(.leftMouseUp, 300, 320)
+        check("Space moves the area, then it grows on", picked == [NSRect(x: 160, y: 220, width: 140, height: 100)], "\(picked)")
+
+        open()
+        mouse(.leftMouseDown, 100, 100)
+        mouse(.leftMouseDragged, 200, 200)
+        key(kVK_Space)
+        mouse(.leftMouseDragged, 50, 200)
+        key(kVK_Space, isDown: false)
+        mouse(.leftMouseUp, 50, 200)
+        check("a moved area stops at the edge with its size", picked == [NSRect(x: 0, y: 100, width: 100, height: 100)], "\(picked)")
+
+        open()
+        mouse(.leftMouseDown, 200, 200, .option)
+        mouse(.leftMouseDragged, 250, 230, .option)
+        key(kVK_Space, .option)
+        mouse(.leftMouseDragged, 260, 240, .option)
+        key(kVK_Space, .option, isDown: false)
+        mouse(.leftMouseDragged, 270, 240, .option)
+        mouse(.leftMouseUp, 270, 240, .option)
+        check("Space works together with Option", picked == [NSRect(x: 150, y: 180, width: 120, height: 60)], "\(picked)")
+
+        open()
+        mouse(.mouseMoved, 100, 100)
+        check("no magnifier on its own", loupe == nil)
+        key(kVK_RightArrow)
+        key(kVK_UpArrow, .shift)
+        check("an arrow key brings the magnifier", loupe != nil && loupe.map { !$0.frame.contains(NSPoint(x: 100, y: 100)) } == true)
+        // The hand shakes a little on the button.
+        mouse(.leftMouseDown, 101, 104)
+        mouse(.leftMouseDragged, 300, 300)
+        check("the magnifier leaves with the mouse", loupe == nil)
+        key(kVK_LeftArrow)
+        key(kVK_DownArrow, .shift)
+        key(kVK_RightArrow, .shift)
+        mouse(.leftMouseDragged, 303, 296)
+        mouse(.leftMouseUp, 303, 296)
+        let wanted = NSRect(x: 100 + pixel, y: 100 + 10 * pixel, width: 200 + 8 * pixel, height: 200 - 20 * pixel)
+        check("arrow keys move by one pixel, or ten", picked == [wanted], "\(picked), wanted \(wanted)")
+
+        open()
+        mouse(.leftMouseDown, 400, 400, .option)
+        mouse(.leftMouseUp, 401, 400, .option)
+        let flipped = clicked
+        open()
+        mouse(.leftMouseDown, 400, 400)
+        mouse(.leftMouseUp, 401, 400)
+        check("Option while clicking a window is noticed", flipped == [true] && clicked == [false] && picked.isEmpty)
+        for flags in [NSEvent.ModifierFlags.option, []] {
+            open()
+            mouse(.leftMouseDown, 400, 400, flags)
+            mouse(.leftMouseDragged, 402, 402, flags)
+            mouse(.leftMouseUp, 402, 402, flags)
+            check("a shaking hand still clicks the window", clicked == [flags == .option] && picked.isEmpty, "\(clicked), \(picked)")
+        }
+        open()
+        mouse(.leftMouseDown, 400, 400)
+        mouse(.leftMouseDragged, 440, 440)
+        mouse(.leftMouseDragged, 401, 400)
+        mouse(.leftMouseUp, 401, 400)
+        check("a drag that comes back picks nothing", clicked.isEmpty && picked.isEmpty)
+        open()
+        mouse(.leftMouseDown, 400, 400)
+        for _ in 0..<6 { key(kVK_RightArrow); key(kVK_UpArrow) }
+        mouse(.leftMouseUp, 400, 400)
+        check("a tiny area drawn with the arrow keys counts", clicked.isEmpty && picked == [NSRect(x: 400, y: 400, width: 6 * pixel, height: 6 * pixel)], "\(picked)")
+
+        // Shift and an arrow key: ten pixels, and the shape stays.
+        func shift(_ isDown: Bool) {
+            NSEvent.keyEvent(
+                with: .flagsChanged, location: .zero, modifierFlags: isDown ? .shift : [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(kVK_Shift)
+            ).map(view.flagsChanged)
+        }
+        for letsGoFirst in [false, true] {
+            open()
+            mouse(.leftMouseDown, 100, 100)
+            mouse(.leftMouseDragged, 400, 200)
+            shift(true)
+            // The hand on the button is never quite still.
+            mouse(.leftMouseDragged, 401, 200, .shift)
+            mouse(.leftMouseDragged, 400, 200, .shift)
+            key(kVK_RightArrow, .shift)
+            if letsGoFirst { shift(false) }
+            mouse(.leftMouseUp, 400, 200, letsGoFirst ? [] : .shift)
+            check("Shift with an arrow key keeps the shape", picked == [NSRect(x: 100, y: 100, width: 300 + 10 * pixel, height: 100)], "\(picked)")
+        }
+        open()
+        mouse(.leftMouseDown, 100, 100, .shift)
+        mouse(.leftMouseDragged, 300, 180, .shift)
+        key(kVK_RightArrow, .shift)
+        mouse(.leftMouseUp, 300, 180, .shift)
+        check("a square stays a square", picked == [NSRect(x: 100, y: 100, width: 200 + 10 * pixel, height: 200 + 10 * pixel)], "\(picked)")
+        open()
+        mouse(.leftMouseDown, 100, 100)
+        mouse(.leftMouseDragged, 400, 200)
+        shift(true)
+        mouse(.leftMouseUp, 400, 200, .shift)
+        check("Shift alone still makes a square", picked == [NSRect(x: 100, y: 100, width: 300, height: 300)], "\(picked)")
+
+        // The first moment of the flash.
+        func flash(calm: Bool) -> CGFloat {
+            open()
+            view.reducesMotion = calm
+            mouse(.leftMouseDown, 100, 100)
+            mouse(.leftMouseDragged, 300, 300)
+            mouse(.leftMouseUp, 300, 300)
+            guard let picture = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return -1 }
+            view.cacheDisplay(in: view.bounds, to: picture)
+            return picture.colorAt(x: picture.pixelsWide / 5, y: picture.pixelsHigh * 2 / 3)?.alphaComponent ?? -1
+        }
+        let normal = flash(calm: false), calm = flash(calm: true)
+        check("no white flash for who asked for less motion", normal > 0.1 && calm == 0, "\(normal), \(calm)")
+
+        open()
+        view.showMessage()
+        check("VoiceOver hears what to do", view.isAccessibilityElement() && view.accessibilityLabel() == "Choose what to capture"
+            && view.accessibilityHelp()?.contains("shortcut again") == true)
+        window.close()
+    }
+
+    /// The picture is cut from the still, not from the screen of now.
+    private static func frozenPicture() async {
+        guard let screen = NSScreen.screens.first else { return }
+        let scale = screen.backingScaleFactor, size = screen.frame.size
+        let width = Int(size.width * scale), height = Int(size.height * scale)
+        // Blue in the colors of the display, with a red piece at the top left.
+        let still = canvas(width, height) { context in
+            context.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+            context.fill(CGRect(x: Int(100 * scale), y: height - Int(150 * scale), width: Int(200 * scale), height: Int(100 * scale)))
+        }
+        FrozenScreens.testStill = still
+        defer { FrozenScreens.testStill = nil }
+        var frozen: FrozenScreens? = FrozenScreens(hidesDesktopFiles: false)
+        for _ in 0..<50 where frozen?.stills.isEmpty == true { try? await Task.sleep(for: .milliseconds(10)) }
+        let service = CaptureService()
+        let region = SelectedRegion(localRect: NSRect(x: 100, y: size.height - 150, width: 200, height: 100), on: screen)
+        let choice = CaptureChoice(target: .region(region), still: frozen?.stills[screen.displayID], source: "Lake")
+        let capture = await service.capture(choice)
+        let picture = capture?.image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        let red = picture.map { image in
+            let data = pixels(image)
+            return stride(from: 0, to: data.count, by: 4).allSatisfy { data[$0] == 255 && data[$0 + 1] == 0 && data[$0 + 2] == 0 }
+        }
+        check("an area is cut from the frozen screen, to the pixel", red == true && picture?.width == Int(200 * scale) && capture?.image.size == NSSize(width: 200, height: 100))
+        check("the name of the app comes along", capture?.name.hasPrefix("Lake ") == true)
+        let whole = await service.capture(CaptureChoice(target: .screen(screen.displayID), still: still))
+        check("the whole screen is cut from it too", whole?.image.size == size)
+        weak var gone = frozen
+        frozen?.release()
+        check("the memory is given back", frozen?.stills.isEmpty == true)
+        frozen = nil
+        check("nothing holds on to the stills", gone == nil)
+        check("a black still is not used", FrozenScreens.isBlack(canvas(500, 300) { $0.setFillColor(CGColor(gray: 0, alpha: 1)); $0.fill(CGRect(x: 0, y: 0, width: 500, height: 300)) }) && !FrozenScreens.isBlack(still))
+        let corner = FrozenScreens.pixels(of: still, CGRect(x: -7, y: -7, width: 14, height: 14)).map(pixels)
+        check("the magnifier is black past the edge", corner.map { $0[2] == 0 && $0[(13 * 14 + 13) * 4 + 2] == 255 } == true)
     }
 
     // MARK: - Pictures

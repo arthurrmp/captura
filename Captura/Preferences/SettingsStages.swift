@@ -106,7 +106,7 @@ struct GeneralStage: View {
 // MARK: - Screenshots
 
 /// What the row pointed at is about.
-enum ScreenshotsHint { case file, window, area, copy, save, editor }
+enum ScreenshotsHint { case file, window, area, desktop, copy, save, editor }
 
 /// A small desktop right after a screenshot: what was captured, and what
 /// Captura does with it. Like the keyboard, it follows the row pointed at.
@@ -118,7 +118,9 @@ struct ScreenshotsStage: View {
     private var isArea: Bool { lit == .area }
     /// The file is on the desktop when it is saved there, and while its
     /// settings are being chosen.
-    private var showsFile: Bool { preferences.autoSaveToFolder || lit == .file || lit == .save }
+    private var showsFile: Bool { lit != .desktop && (preferences.autoSaveToFolder || lit == .file || lit == .save) }
+    /// What lies on the desktop, while that is the question.
+    private var showsDesktop: Bool { lit == .desktop && !preferences.hidesDesktopFiles }
 
     /// Like the keys of the keyboard: the part a row is about stays bright.
     private func light(_ rows: ScreenshotsHint...) -> Double {
@@ -136,6 +138,7 @@ struct ScreenshotsStage: View {
                     .padding(.top, 10)
                 VStack(alignment: .trailing, spacing: 0) {
                     if showsFile { file.opacity(preferences.autoSaveToFolder ? light(.file, .save) : lit == .save ? 0.4 : 1).transition(.scale(scale: 0.7).combined(with: .opacity)) }
+                    if showsDesktop { desktop.transition(.scale(scale: 0.7).combined(with: .opacity)) }
                     Spacer(minLength: 0)
                     if !preferences.openEditorAfterCapture {
                         card.opacity(light(.copy, .editor)).transition(.offset(x: 24).combined(with: .opacity))
@@ -145,6 +148,7 @@ struct ScreenshotsStage: View {
                 .padding(12)
             }
             .animation(.snappy, value: showsFile)
+            .animation(.snappy, value: showsDesktop)
             .animation(.snappy, value: isArea)
             .animation(.easeOut(duration: 0.14), value: lit)
             .animation(.snappy, value: preferences.includeWindowShadow)
@@ -226,6 +230,27 @@ struct ScreenshotsStage: View {
         .clipShape(.item)
         .padding(CaptureCardModel.rim)
         .floatingPanel()
+    }
+
+    /// A folder and a photo, as people leave them there.
+    private var desktop: some View {
+        HStack(spacing: 0) {
+            onDesktop("Holiday") { Image(nsImage: NSWorkspace.shared.icon(for: .folder)).resizable().frame(width: 48, height: 48) }
+            onDesktop("Lake.jpg") {
+                Image(nsImage: SamplePicture.lake(.noon)).resizable().scaledToFill().frame(width: 52, height: 35).clipShape(.rect(cornerRadius: 2))
+            }
+        }
+        .foregroundStyle(.white)
+        .shadow(color: .black.opacity(0.5), radius: 2, y: 1)
+        .frame(width: 160)
+    }
+
+    private func onDesktop(_ name: String, @ViewBuilder _ icon: () -> some View) -> some View {
+        VStack(spacing: 2) {
+            icon().frame(height: 48)
+            Text(name).font(.system(size: 11, weight: .medium))
+        }
+        .frame(width: 76)
     }
 
     /// As the desktop of the Mac shows a file, with its size under the name.
