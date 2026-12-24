@@ -9,11 +9,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         EditorWindowController.closeAll()
         guard RecordingController.active != nil || RunningWrites.count > 0 else { return .terminateNow }
-        Task { @MainActor in
-            await RecordingController.finishBeforeQuit()
-            await RunningWrites.finish()
-            NSApp.reply(toApplicationShouldTerminate: true)
+        Task { @MainActor in await RecordingController.finishBeforeQuit() }
+        var end: Date?
+        // A timer, not a task: when the quit itself comes from a task, no other
+        // task runs any more, and Captura would hang for ever.
+        let timer = Timer(timeInterval: 0.03, repeats: true) { timer in
+            MainActor.assumeIsolated {
+                guard RecordingController.active == nil else { return }
+                // Not for ever: a network disk that is gone must not hold up
+                // a shutdown.
+                let last = end ?? Date().addingTimeInterval(5)
+                end = last
+                guard RunningWrites.count == 0 || Date() > last else { return }
+                timer.invalidate()
+                NSApp.reply(toApplicationShouldTerminate: true)
+            }
         }
+        RunLoop.main.add(timer, forMode: .common)
         return .terminateLater
     }
 
@@ -28,10 +40,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 enum RunningWrites {
     static var count = 0
 
-    /// Not for ever: a network disk that is gone must not hold up a shutdown.
-    static func finish(within seconds: Double = 5) async {
-        let end = Date().addingTimeInterval(seconds)
-        while count > 0, Date() < end { try? await Task.sleep(for: .milliseconds(30)) }
+    static func finish() async {
+        while count > 0 { try? await Task.sleep(for: .milliseconds(30)) }
     }
 }
 

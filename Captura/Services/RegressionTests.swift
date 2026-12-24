@@ -211,11 +211,6 @@ enum RegressionTests {
         check("quitting knows about running writes", RunningWrites.count > 0)
         await RunningWrites.finish()
         check("quitting stores the marks of an open editor", FileManager.default.fileExists(atPath: history.documentURL(for: last).path) && RecentsBox.isReadable(file) == false && RunningWrites.count == 0)
-        RunningWrites.count += 1
-        let start = Date()
-        await RunningWrites.finish(within: 0.2)
-        RunningWrites.count -= 1
-        check("quitting does not wait for ever", Date().timeIntervalSince(start) < 1)
     }
 
     private static func lifetime(_ preferences: Preferences) async {

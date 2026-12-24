@@ -89,6 +89,7 @@ enum Gallery {
         if only.contains("card-real") { await realCard(state) }
         if wants("pinned") { await pinned(state) }
         if wants("recents") { await recents(state) }
+        if only.contains("quit") || only.contains("quit-stuck") { await quit(state) }
         if wants("record") { await record(state) }
         if wants("scroll") { await scroll() }
         if wants("player") { await player() }
@@ -729,6 +730,37 @@ enum Gallery {
         await picture("recents-menu", around: window.frame.insetBy(dx: -36, dy: -36))
         window.orderOut(nil)
         await self.window("recents-settings", settings(state, tab: 0))
+    }
+
+    /// Quits for real, right after a large screenshot and with marks that are
+    /// not stored yet. With "quit-stuck" from a task, the hard case, and with
+    /// a write that never ends.
+    private static func quit(_ state: AppState) async {
+        let history = state.historyService, isStuck = only.contains("quit-stuck")
+        guard let item = history.record(Capture(image: SamplePicture.page, source: "Lake")) else { return }
+        await RunningWrites.finish()
+        state.openFromHistory(item)
+        let editor = NSApp.windows.compactMap { $0.windowController as? EditorWindowController }.first
+        editor?.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 0, y: 0, width: 200, height: 100)))
+        let large = history.record(Capture(image: SamplePicture.hills(NSSize(width: 1_500, height: 1_000)), source: "Lake"))
+        let start = Date()
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+            MainActor.assumeIsolated {
+                func isThere(_ url: URL?) -> Bool { url.map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
+                print("\(isThere(large?.url) ? "PASS" : "FAIL") quit: the last picture is kept")
+                print("\(isThere(history.documentURL(for: item)) ? "PASS" : "FAIL") quit: the marks are kept")
+                let seconds = Date().timeIntervalSince(start)
+                print("\(seconds < (isStuck ? 9 : 4) ? "PASS" : "FAIL") quit: \(isStuck ? "never waits for ever" : "at once when all is written") (\(seconds) s)")
+            }
+        }
+        if isStuck {
+            RunningWrites.count += 1
+            NSApp.terminate(nil)
+        }
+        // As a click does it.
+        RunLoop.main.add(Timer(timeInterval: 0, repeats: false) { _ in MainActor.assumeIsolated { NSApp.terminate(nil) } }, forMode: .common)
+        await wait(10)
+        print("FAIL quit: it quits")
     }
 
     private static func cardShapes(_ show: (NSImage, Bool, Bool) -> CaptureCard, _ around: (CaptureCard) -> NSRect) async {

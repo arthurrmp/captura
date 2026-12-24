@@ -30,6 +30,8 @@ run --test-recording crash &
 run --preview-gallery "$LOGS/card-use" --only card-use &
 run --preview-gallery "$LOGS/pinned" --only pinned &
 run --preview-gallery "$LOGS/recents" --only recents &
+run --preview-gallery "$LOGS/quit" --only quit &
+run --preview-gallery "$LOGS/stuck" --only quit-stuck &
 mkdir -p "$LOGS/captura-card-test"
 # These settings are for this run only, nothing is stored.
 run --preview-gallery "$LOGS/card-real" --only card-real -saveDirectory "file://$LOGS/captura-card-test/" \

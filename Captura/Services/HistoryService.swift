@@ -124,14 +124,16 @@ final class HistoryService: ObservableObject {
         unsaved[name] = image
 
         let pointSize = image.size
+        // At once and quickly: until it is written, the picture can be lost.
+        let writing = Task.detached(priority: .userInitiated) {
+            // Full quality here: edits always start from the original.
+            let saved = ImageEncoder.losslessPNG(for: cgImage, pointSize: pointSize)
+                .map { (try? $0.write(to: url, options: .atomic)) != nil } ?? false
+            if saved { Self.rememberShadowMargin(margin, of: url) }
+            return saved
+        }
         inOrder(name) { [weak self] in
-            let isSaved = await Task.detached(priority: .utility) {
-                // Full quality here: edits always start from the original.
-                let saved = ImageEncoder.losslessPNG(for: cgImage, pointSize: pointSize)
-                    .map { (try? $0.write(to: url, options: .atomic)) != nil } ?? false
-                if saved { Self.rememberShadowMargin(margin, of: url) }
-                return saved
-            }.value
+            let isSaved = await writing.value
             self?.unsaved[name] = nil
             guard !isSaved else { return }
             self?.items.removeAll { $0.id == name }
