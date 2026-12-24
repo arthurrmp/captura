@@ -2871,9 +2871,9 @@ private final class FakeDrag: NSObject, NSDraggingInfo {
         searchOptions: [NSPasteboard.ReadingOptionKey: Any], using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
     ) {}
 }
-#endif
 
 extension OCRService {
     /// Only the accurate reading, however long it takes, nothing when it fails.
     func recognizeText(in image: NSImage) async -> [RecognizedTextBlock] { (try? await lines(in: image, patience: .seconds(120))) ?? [] }
 }
+#endif
