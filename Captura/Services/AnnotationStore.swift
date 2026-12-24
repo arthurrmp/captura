@@ -15,6 +15,8 @@ struct AnnotationDocument: Codable {
     /// the bottom left). The file on disk is never cropped, and the
     /// annotations are relative to the crop, so both are needed to reopen.
     var crop: [Double]?
+    /// Which annotations the crop cut off. Nil in files of older versions.
+    var cut: [Int]?
 
     var isEmpty: Bool { annotations.isEmpty && crop == nil && backgroundID == CaptureBackground.none.id }
 
@@ -28,7 +30,7 @@ struct AnnotationDocument: Codable {
 /// interpreted per `kind`; unknown kinds are skipped on load.
 struct CodableAnnotation: Codable {
     enum Kind: String, Codable {
-        case arrow, line, rectangle, ellipse, text, blur, highlight, number
+        case arrow, line, rectangle, ellipse, pen, text, blur, highlight, number
     }
 
     var kind: Kind
@@ -46,6 +48,10 @@ struct CodableAnnotation: Codable {
     var text: String?
     var filled: Bool?
     var number: Int?
+    /// Width of the circle of a number. Nil in files of older versions.
+    var size: Double?
+    /// Of a line drawn by hand: x, y, x, y, ...
+    var points: [Double]?
 }
 
 enum AnnotationStore {
@@ -53,14 +59,16 @@ enum AnnotationStore {
     /// The capture with its saved edits, without opening an editor. Nil when
     /// the document cannot be read.
     @MainActor
-    static func render(_ original: NSImage, documentURL: URL) -> NSImage? {
+    static func render(_ original: NSImage, documentURL: URL, shadowMargin: CGFloat = 0) -> NSImage? {
         guard let data = try? Data(contentsOf: documentURL),
               let document = try? JSONDecoder().decode(AnnotationDocument.self, from: data) else { return nil }
         let canvas = EditorCanvasView(image: original)
+        canvas.shadowMargin = shadowMargin
+        canvas.background = background(for: document.backgroundID)
+        canvas.backgroundPadding = CGFloat(document.backgroundPadding)
         canvas.loadAnnotations(document.annotations.compactMap(decode))
-        if let crop = document.cropRect { canvas.restoreCrop(crop) }
-        return background(for: document.backgroundID)
-            .render(around: canvas.renderFinalImage(), padding: CGFloat(document.backgroundPadding))
+        if let crop = document.cropRect { canvas.restoreCrop(crop, cut: document.cut) } else if let cut = document.cut { canvas.restoreCut(cut) }
+        return canvas.renderFinalImage()
     }
 
     // MARK: - Encode
@@ -102,6 +110,12 @@ enum AnnotationStore {
                 kind: .ellipse, color: rgba(e.color), strokeWidth: Double(e.strokeWidth),
                 bounds: rect(e.bounds)
             )
+        case let p as PenAnnotation:
+            // A hundredth of a point is enough, and keeps the file small.
+            return CodableAnnotation(
+                kind: .pen, color: rgba(p.color), strokeWidth: Double(p.strokeWidth),
+                points: p.points.flatMap { point($0).map { ($0 * 100).rounded() / 100 } }
+            )
         case let t as TextAnnotation:
             return CodableAnnotation(
                 kind: .text, color: rgba(t.color),
@@ -109,7 +123,7 @@ enum AnnotationStore {
             )
         case let b as BlurAnnotation:
             return CodableAnnotation(
-                kind: .blur, bounds: rect(b.bounds), blurRadius: Double(b.blurRadius)
+                kind: .blur, color: b.isSolid ? rgba(b.color) : nil, bounds: rect(b.bounds), blurRadius: Double(b.blurRadius)
             )
         case let h as HighlightAnnotation:
             return CodableAnnotation(
@@ -121,7 +135,7 @@ enum AnnotationStore {
                 kind: .number, color: rgba(n.color),
                 target: n.tailPoint.map(point),
                 badgeCenter: point(CGPoint(x: n.badgeRect.midX, y: n.badgeRect.midY)),
-                number: n.number
+                number: n.number, size: Double(n.badgeRect.width)
             )
         default:
             return nil // translation patches and any future generated types
@@ -150,19 +164,23 @@ enum AnnotationStore {
         case .ellipse:
             guard let b = cgRect(item.bounds) else { return nil }
             return EllipseAnnotation(bounds: b, color: color(item.color), strokeWidth: stroke(item.strokeWidth))
+        case .pen:
+            guard let all = item.points, all.count >= 2 else { return nil }
+            let points = stride(from: 0, to: all.count - 1, by: 2).map { CGPoint(x: all[$0], y: all[$0 + 1]) }
+            return PenAnnotation(points: points, color: color(item.color), strokeWidth: stroke(item.strokeWidth))
         case .text:
             guard let b = cgRect(item.bounds), let text = item.text else { return nil }
             return TextAnnotation(origin: b.origin, text: text, color: color(item.color), fontSize: item.fontSize.map { CGFloat($0) } ?? 16)
         case .blur:
             guard let b = cgRect(item.bounds) else { return nil }
-            return BlurAnnotation(bounds: b, blurRadius: item.blurRadius.map { CGFloat($0) } ?? 10)
+            return BlurAnnotation(bounds: b, blurRadius: item.blurRadius.map { CGFloat($0) } ?? 10, color: item.color.map(color) ?? .clear)
         case .highlight:
             guard let b = cgRect(item.bounds) else { return nil }
             return HighlightAnnotation(bounds: b, color: color(item.color), strokeWidth: stroke(item.strokeWidth) == 0 ? 20 : stroke(item.strokeWidth))
         case .number:
             let badge = cgPoint(item.badgeCenter) ?? CGPoint(x: 100, y: 100)
             let target = cgPoint(item.target) ?? CGPoint(x: badge.x, y: badge.y - 32)
-            return NumberAnnotation(target: target, badgeCenter: badge, number: item.number ?? 1, color: color(item.color))
+            return NumberAnnotation(target: target, badgeCenter: badge, number: item.number ?? 1, color: color(item.color), size: item.size.map { CGFloat($0) } ?? 28)
         }
     }
 
@@ -172,11 +190,11 @@ enum AnnotationStore {
 
     // MARK: - Primitive conversions
 
-    private static func rgba(_ c: NSColor) -> [Double] {
+    static func rgba(_ c: NSColor) -> [Double] {
         let s = c.usingColorSpace(.sRGB) ?? c
         return [s.redComponent, s.greenComponent, s.blueComponent, s.alphaComponent].map(Double.init)
     }
-    private static func color(_ a: [Double]?) -> NSColor {
+    static func color(_ a: [Double]?) -> NSColor {
         guard let a, a.count == 4 else { return .systemRed }
         return NSColor(srgbRed: CGFloat(a[0]), green: CGFloat(a[1]), blue: CGFloat(a[2]), alpha: CGFloat(a[3]))
     }

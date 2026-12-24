@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import SwiftUI
+import UniformTypeIdentifiers
 import Vision
 
 final class EditorWindowController: NSWindowController {
@@ -18,16 +19,33 @@ final class EditorWindowController: NSWindowController {
     /// Whether the user changed anything this session (annotations or framing),
     /// gating the Recents thumbnail refresh on close.
     private var didEdit = false
-    private let originalSize: CGSize
+    /// Changes that a copy made from here does not have yet.
+    private var isCopyOld = false
+    /// How this picture is known on the clipboard.
+    private let pictureID: URL
 
     /// Receives the edited render (annotations + framing) so the Recents
     /// thumbnail can be refreshed. Set by the opener that owns the history item.
     var onExportPreview: ((NSImage) -> Void)?
+    /// A picture was joined to the capture (or that was undone): this file is
+    /// the capture now, with this shadow margin. False when it was not kept.
+    var onCaptureChanged: ((Data, CGFloat) -> Bool)?
+    /// False once the capture was thrown away in Recents: then nothing of it
+    /// is written any more, or it would come back.
+    var isKept: (() -> Bool)?
+    /// The person does not want this screenshot.
+    var onDelete: (() -> Void)?
+    private var isDeleted = false
+    /// The capture that is on the disk, and a newer one on its way there.
+    private var savedCapture: NSImage
+    private var captureFile: CaptureFile?
 
     private static var controllers: [EditorWindowController] = []
 
     #if DEBUG
     var testCanvas: EditorCanvasView { canvasView }
+    var testState: EditorState { state }
+    func testKey(_ event: NSEvent) -> Bool { handleKeyEvent(event) }
     #endif
 
     /// Brings an already open editor for this capture forward.
@@ -40,12 +58,14 @@ final class EditorWindowController: NSWindowController {
 
     /// `copiesOnOpen` is for new captures only: reopening an old one must not
     /// replace what is on the clipboard.
-    init(image: NSImage, ocrService: OCRService, preferences: Preferences, documentURL: URL? = nil, copiesOnOpen: Bool = true) {
+    init(image: NSImage, ocrService: OCRService, preferences: Preferences, documentURL: URL? = nil, shadowMargin: CGFloat = 0, copiesOnOpen: Bool = true) {
         self.ocrService = ocrService
         self.preferences = preferences
         self.documentURL = documentURL
-        self.originalSize = image.size
+        self.savedCapture = image
+        self.pictureID = documentURL ?? URL(fileURLWithPath: "/\(UUID().uuidString)")
         self.canvasView = EditorCanvasView(image: image)
+        canvasView.shadowMargin = shadowMargin
 
         let windowSize = Self.windowSize(for: image.size)
         let window = NSWindow(
@@ -71,6 +91,7 @@ final class EditorWindowController: NSWindowController {
         setupUI()
         bindState()
         restoreDocument()
+        detectQRCode()
 
         // The app has no main menu (menu bar agent), so command shortcuts are
         // dispatched with a local monitor; SwiftUI's hosting view would
@@ -110,9 +131,10 @@ final class EditorWindowController: NSWindowController {
         canvasView.currentColor = NSColor(state.color)
         canvasView.currentStrokeWidth = CGFloat(state.strokeWidth)
         canvasView.background = state.background
+        state.backgroundPadding = min(128, max(16, preferences.backgroundPadding))
         canvasView.backgroundPadding = CGFloat(state.backgroundPadding)
 
-        state.backdropImage = Self.backdrop(canvasView.image)
+        state.backdropImage = Self.backdrop(canvasView.pictureForBackground)
         state.glow = Self.backdrop(canvasView.image, side: 8)
 
         canvasView.onAnnotationsChanged = { [weak self] in
@@ -120,16 +142,25 @@ final class EditorWindowController: NSWindowController {
             state.canUndo = !canvasView.undoActions.isEmpty
             state.canRedo = !canvasView.redoActions.isEmpty
             scheduleDocumentSave()
+            showSelectedCover()
+            readAgainIfNeeded()
+            NSAccessibility.post(element: canvasView, notification: .layoutChanged)
         }
         canvasView.onImageChanged = { [weak self] image in
             guard let self else { return }
-            // The blurred backdrop echo looks glitchy when built from a
-            // transparent image (after subject lift); keep the last opaque one.
+            state.backdropImage = Self.backdrop(canvasView.pictureForBackground)
+            // The glow looks glitchy when built from a transparent image
+            // (after subject lift); keep the last opaque one.
             if !canvasView.imageHasTransparency {
-                state.backdropImage = Self.backdrop(image)
                 state.glow = Self.backdrop(image, side: 8)
             }
             state.isSubjectLifted = image === liftSession?.lifted
+            showStyle() // sizes go with the size of the picture
+        }
+        canvasView.onStrokeWidthChosen = { [weak self] mark in
+            guard let self, let tool = mark.tool else { return }
+            let width = Double(mark.strokeWidth / canvasView.markScale)
+            remember(tool) { $0.strokeWidth = width }
         }
         canvasView.onSelectionChanged = { [weak self] in
             self?.syncStateFromSelection()
@@ -139,7 +170,7 @@ final class EditorWindowController: NSWindowController {
         }
         canvasView.onAdjustStrokeWidth = { [weak self] delta in
             guard let self else { return }
-            let newWidth = min(12, max(1, state.strokeWidth + delta))
+            let widths = canvasView.strokeWidths, newWidth = min(widths.upperBound, max(widths.lowerBound, state.strokeWidth + delta))
             guard newWidth != state.strokeWidth else { return }
             state.strokeWidth = newWidth
             state.showToast(icon: "lineweight", "Stroke \(Int(newWidth)) pt")
@@ -161,14 +192,12 @@ final class EditorWindowController: NSWindowController {
             ocr: { [weak self] in self?.performOCR() },
             liftSubject: { [weak self] in self?.liftSubject() },
             openQR: { [weak self] in self?.openQR() },
-            blurFaces: { [weak self] in self?.blurFaces() },
+            hideDetails: { [weak self] in self?.hideDetails() },
             translate: { [weak self] in self?.translateCapture() },
             performTranslate: { [weak self] source, target in
                 self?.performTranslate(source: source, target: target)
             }
         )
-
-        detectQRCode()
 
         let rootView = EditorRootView(state: state, canvasView: canvasView, actions: actions)
         let hosting = NSHostingView(rootView: rootView)
@@ -190,6 +219,9 @@ final class EditorWindowController: NSWindowController {
     }
 
     private func bindState() {
+        // The first values are what was remembered, not a choice.
+        isShowingSelection = true
+        defer { isShowingSelection = false }
         state.$tool
             .removeDuplicates()
             .sink { [weak self] tool in
@@ -197,6 +229,8 @@ final class EditorWindowController: NSWindowController {
                 if canvasView.isTextSelectionActive {
                     canvasView.exitTextSelection()
                 }
+                if case .annotate(let annotationTool) = tool { styledTool = annotationTool }
+                defer { showStyle() }
                 switch tool {
                 case .select:
                     canvasView.mode = .select
@@ -221,7 +255,24 @@ final class EditorWindowController: NSWindowController {
                 guard let self else { return }
                 canvasView.currentColor = NSColor(color)
                 guard !isShowingSelection else { return }
+                let tool = chosenKind
                 canvasView.applyColorToSelection(NSColor(color))
+                if let tool { remember(tool) { $0.color = AnnotationStore.rgba(NSColor(color)) } }
+            }
+            .store(in: &cancellables)
+
+        chosenCover = preferences.toolStyles["blur"]?.color.map { Color(nsColor: AnnotationStore.color($0)) }
+        state.coverColor = chosenCover
+        state.$coverColor
+            .removeDuplicates()
+            .sink { [weak self] color in
+                guard let self else { return }
+                let cover = Self.cover(color)
+                canvasView.currentCoverColor = cover
+                guard !isShowingSelection, color != chosenCover else { return }
+                chosenCover = color
+                canvasView.applyCoverToSelection(cover)
+                rememberCover()
             }
             .store(in: &cancellables)
 
@@ -231,6 +282,8 @@ final class EditorWindowController: NSWindowController {
                 canvasView.currentStrokeWidth = CGFloat(width)
                 guard !isShowingSelection else { return }
                 canvasView.applyStrokeWidthToSelection(CGFloat(width))
+                let share = width / Double(canvasView.markScale)
+                if let tool = chosenKind { remember(tool) { $0.strokeWidth = share } }
             }
             .store(in: &cancellables)
 
@@ -254,8 +307,12 @@ final class EditorWindowController: NSWindowController {
         state.$backgroundPadding
             .dropFirst()
             .sink { [weak self] padding in
-                self?.canvasView.backgroundPadding = CGFloat(padding)
-                self?.scheduleDocumentSave()
+                guard let self else { return }
+                canvasView.backgroundPadding = CGFloat(padding)
+                scheduleDocumentSave()
+                guard !isRestoring else { return }
+                newPadding = padding
+                saveLooksSoon()
             }
             .store(in: &cancellables)
     }
@@ -269,26 +326,33 @@ final class EditorWindowController: NSWindowController {
               let data = try? Data(contentsOf: documentURL),
               let document = try? JSONDecoder().decode(AnnotationDocument.self, from: data)
         else { return }
+        isRestoring = true
+        defer { isRestoring = false }
 
         let restored = document.annotations.compactMap(AnnotationStore.decode)
         if !restored.isEmpty {
             canvasView.loadAnnotations(restored)
         }
         if let crop = document.cropRect {
-            canvasView.restoreCrop(crop)
+            canvasView.restoreCrop(crop, cut: document.cut)
+        } else if let cut = document.cut {
+            canvasView.restoreCut(cut)
         }
-        // Framing flows to the canvas through the state bindings.
-        state.backgroundPadding = document.backgroundPadding
+        // Framing flows to the canvas through the state bindings. A border
+        // without a background was never chosen for this picture.
+        if document.backgroundID != CaptureBackground.none.id { state.backgroundPadding = document.backgroundPadding }
         state.background = AnnotationStore.background(for: document.backgroundID)
 
         // Restoring is not editing.
         saveWorkItem?.cancel()
         saveWorkItem = nil
         didEdit = false
+        isCopyOld = false
     }
 
     /// Coalesces rapid edits into a single write shortly after activity settles.
     private func scheduleDocumentSave() {
+        isCopyOld = true
         guard documentURL != nil else { return }
         didEdit = true
         saveWorkItem?.cancel()
@@ -299,10 +363,12 @@ final class EditorWindowController: NSWindowController {
 
     /// Writes the current annotations + framing to the sidecar, or removes it
     /// when there is nothing worth restoring.
-    private func saveDocument() {
+    private func saveDocument(waits: Bool = false) {
         guard let documentURL else { return }
         saveWorkItem?.cancel()
         saveWorkItem = nil
+        guard isKept?() != false else { return }
+        guard saveCapture(waits: waits) else { return }
 
         // A removed background is not saved (U redoes it), and removing it
         // also trims the picture; save as if it had not happened, so the
@@ -311,18 +377,21 @@ final class EditorWindowController: NSWindowController {
         let size = state.isSubjectLifted ? liftSession?.original.size ?? canvasView.image.size : canvasView.image.size
         let origin = CGPoint(x: canvasView.frameOrigin.x - trim.x, y: canvasView.frameOrigin.y - trim.y)
         let crop = CGRect(origin: origin, size: size)
-        let annotations = canvasView.annotations.map { annotation -> Annotation in
-            guard trim != .zero, !(annotation is TranslationPatchAnnotation) else { return annotation }
+        let marks = canvasView.annotations.filter { !($0 is TranslationPatchAnnotation) } // these are not saved
+        let cut = canvasView.cutMarks(in: crop)
+        let annotations = marks.map { annotation -> Annotation in
+            guard trim != .zero else { return annotation }
             let moved = annotation.duplicated()
             moved.move(by: CGSize(width: trim.x, height: trim.y))
             return moved
         }
-        let document = AnnotationStore.makeDocument(
+        var document = AnnotationStore.makeDocument(
             annotations: annotations,
             background: state.background,
             padding: state.backgroundPadding,
-            crop: crop == CGRect(origin: .zero, size: originalSize) ? nil : crop
+            crop: crop == CGRect(origin: .zero, size: canvasView.capture.size) ? nil : crop
         )
+        if document.crop != nil || !cut.isEmpty { document.cut = marks.indices.filter { cut.contains(marks[$0].id) } }
         if document.isEmpty {
             try? FileManager.default.removeItem(at: documentURL)
             return
@@ -331,22 +400,133 @@ final class EditorWindowController: NSWindowController {
         try? data.write(to: documentURL, options: .atomic)
     }
 
+    /// The marks belong to the picture under them, so a joined picture is
+    /// written first, and until then both stay as they were. True when the
+    /// marks can be written now.
+    private func saveCapture(waits: Bool) -> Bool {
+        let capture = canvasView.capture
+        guard capture !== savedCapture else { captureFile = nil; return true }
+        let file: CaptureFile
+        if let captureFile, captureFile.capture === capture { file = captureFile } else {
+            file = CaptureFile(capture)
+            captureFile = file
+        }
+        guard waits || file.isReady else {
+            let work = DispatchWorkItem { [weak self] in self?.saveDocument() }
+            saveWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
+            return false
+        }
+        captureFile = nil
+        guard let data = file.wait(), let onCaptureChanged, onCaptureChanged(data, canvasView.shadowMargin) else {
+            if onCaptureChanged != nil { state.showToast(icon: "externaldrive.badge.exclamationmark", "The picture could not be kept. Is the disk full?") }
+            return false
+        }
+        savedCapture = capture
+        return true
+    }
+
     /// Reflects the selected annotation's style into the palette controls so
     /// editing the sliders/swatches tweaks what's selected.
     private var isShowingSelection = false
+
+    private func showSelectedCover() {
+        let wasShowing = isShowingSelection
+        isShowingSelection = true
+        defer { isShowingSelection = wasShowing }
+        let isCover = canvasView.hasSelection ? canvasView.selectedAnnotations.allSatisfy { $0 is BlurAnnotation } : nil
+        if state.selectionIsCover != isCover { state.selectionIsCover = isCover }
+        // Looking at an old blur must not turn the next cover into one.
+        let shown = isCover == true ? canvasView.selectedAnnotations.first as? BlurAnnotation : nil
+        let cover = shown.map { $0.isSolid ? Color(nsColor: $0.color) : nil } ?? chosenCover
+        if state.coverColor != cover { state.coverColor = cover }
+    }
+
+    /// One fixed, opaque value: nothing may shine through.
+    private static func cover(_ color: Color?) -> NSColor {
+        color.map { NSColor($0) }.map { ($0.usingColorSpace(.sRGB) ?? $0).withAlphaComponent(1) } ?? .clear
+    }
+
+    /// The last choice for covers, kept for the next ones.
+    private var chosenCover: Color?
+
+    private func rememberCover() {
+        remember(.blur) { $0 = ToolStyle(color: chosenCover.map { AnnotationStore.rgba(NSColor($0)) }) }
+    }
+
+    // MARK: - What each tool remembers
+
+    /// The tool whose color and thickness are shown, also while cropping.
+    private var styledTool = AnnotationTool.arrow
+    /// Choices that are not in the settings yet.
+    private var newStyles: [String: ToolStyle] = [:]
+    private var newPadding: Double?
+    private var isRestoring = false
+    private var lookSave: DispatchWorkItem?
+
+    private func style(of tool: AnnotationTool) -> ToolStyle {
+        newStyles[tool.rawValue] ?? preferences.toolStyles[tool.rawValue] ?? ToolStyle()
+    }
+
+    /// What a new color or thickness is for: the kind of mark that is
+    /// selected or typed, or else the tool. Nil when several kinds are
+    /// selected: then it is only for those marks.
+    private var chosenKind: AnnotationTool? {
+        if canvasView.isEditingText { return .text }
+        let kinds = Set(canvasView.selectedAnnotations.map(\.tool))
+        return kinds.isEmpty ? styledTool : kinds.count == 1 ? kinds.first! : nil
+    }
+
+    private func remember(_ tool: AnnotationTool, _ change: (inout ToolStyle) -> Void) {
+        var style = style(of: tool)
+        change(&style)
+        newStyles[tool.rawValue] = style
+        saveLooksSoon()
+    }
+
+    /// Not at once: the color wheel and the slider send dozens of values.
+    private func saveLooksSoon() {
+        lookSave?.cancel()
+        let save = DispatchWorkItem { [weak self] in self?.saveLooks() }
+        lookSave = save
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: save)
+    }
+
+    private func saveLooks() {
+        lookSave?.cancel()
+        lookSave = nil
+        if !newStyles.isEmpty { preferences.toolStyles.merge(newStyles) { $1 } }
+        newStyles = [:]
+        if let newPadding { preferences.backgroundPadding = newPadding }
+        newPadding = nil
+    }
+
+    /// The look of the tool, when no mark is selected that has its own.
+    private func showStyle() {
+        guard !canvasView.hasSelection, !canvasView.isEditingText else { return }
+        let wasShowing = isShowingSelection
+        isShowingSelection = true
+        defer { isShowingSelection = wasShowing }
+        let style = style(of: styledTool), scale = canvasView.markScale
+        if styledTool != .blur {
+            state.color = Color(nsColor: style.color.map(AnnotationStore.color) ?? (styledTool == .highlight ? .systemYellow : .systemRed))
+        }
+        state.strokeWidth = min(12, max(1, style.strokeWidth ?? 3)) * Double(scale)
+        state.arrowHeadLength = 18 * Double(scale)
+    }
 
     private func syncStateFromSelection() {
         // Showing a style in the palette must not apply it: with several
         // annotations selected, all of them took the first one's color.
         isShowingSelection = true
         defer { isShowingSelection = false }
-        guard let selected = canvasView.selectedAnnotations.first else { return }
+        showSelectedCover()
+        guard let selected = canvasView.selectedAnnotations.first else { return showStyle() }
         if !(selected is BlurAnnotation) {
             state.color = Color(nsColor: selected.color)
         }
-        let width = Double(selected.strokeWidth)
-        if (1...12).contains(width) {
-            state.strokeWidth = width
+        if selected.supportsStrokeControl {
+            state.strokeWidth = Double(selected.strokeWidth)
         }
         if let arrow = selected as? ArrowAnnotation {
             state.arrowHeadLength = Double(arrow.headLength)
@@ -366,11 +546,18 @@ final class EditorWindowController: NSWindowController {
             return false
         }
 
-        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        // The place of the key counts when the letters are not Latin ones.
+        // Plus and minus as they are typed: on a French keyboard they share a
+        // key with a digit.
+        let typed = event.charactersIgnoringModifiers ?? "", key = ["-", "+", "="].contains(typed) ? typed : KeyNames.latin(event)
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
         if mods.contains(.command) {
             guard mods.subtracting([.command, .shift]).isEmpty else { return false }
+            if event.keyCode == 51 || event.keyCode == 117 {
+                if !event.isARepeat { deleteScreenshot() }
+                return true
+            }
             switch key {
             case "z":
                 mods.contains(.shift) ? canvasView.performRedo() : canvasView.performUndo()
@@ -380,6 +567,8 @@ final class EditorWindowController: NSWindowController {
                 canvasView.duplicateSelected()
             case "c":
                 copyToClipboard()
+            case "v":
+                pastePicture()
             case "s":
                 saveToFile()
             case "r":
@@ -458,7 +647,7 @@ final class EditorWindowController: NSWindowController {
             liftSubject()
             return true
         case "f":
-            blurFaces()
+            hideDetails()
             return true
         case "q":
             guard state.qrPayload != nil else { return false }
@@ -634,57 +823,45 @@ final class EditorWindowController: NSWindowController {
         }
     }
 
-    /// Toggle: blurs every detected face as one undoable batch; pressing
-    /// again removes those blurs.
-    private var faceBlurIds: Set<UUID> = []
+    /// The covers that the last "Hide private details" made.
+    private var detailCovers: Set<UUID> = []
+    private var isLookingForDetails = false
 
-    func blurFaces() {
-        // Toggle off: our face blurs are still present.
-        let existing = faceBlurIds.filter { id in canvasView.annotations.contains { $0.id == id } }
+    /// Covers faces and private text (see `PrivateDetails`) as one undoable
+    /// step. The covers are like any other; pressing again takes them away.
+    func hideDetails() {
+        let existing = detailCovers.filter { id in canvasView.annotations.contains { $0.id == id } }
         if !existing.isEmpty {
             canvasView.removeAnnotations(ids: existing)
-            faceBlurIds = []
+            detailCovers = []
             Haptics.tap()
-            state.showToast(icon: "face.dashed", "Face blur removed")
+            state.showToast(icon: "eye", "Covers removed")
             return
         }
-
-        state.showToast(icon: "face.dashed", "Looking for faces\u{2026}")
+        guard !isLookingForDetails else { return }
+        isLookingForDetails = true
+        state.showToast(icon: "eye.slash", "Looking for private details\u{2026}", stays: true)
         let image = canvasView.image
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
-        let size = image.size
+        let picture = canvasView.coveredImage().cgImage(forProposedRect: nil, context: nil, hints: nil)
 
         Task { [weak self] in
-            let faces = await Task.detached(priority: .userInitiated) { () -> [CGRect] in
-                let request = VNDetectFaceRectanglesRequest()
-                let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-                try? handler.perform([request])
-                return (request.results ?? []).map { observation in
-                    // Vision boxes are normalized, bottom-left origin like the
-                    // canvas. Pad generously so hair and chin are covered.
-                    let box = observation.boundingBox
-                    let rect = CGRect(
-                        x: box.minX * size.width,
-                        y: box.minY * size.height,
-                        width: box.width * size.width,
-                        height: box.height * size.height
-                    )
-                    return rect.insetBy(dx: -rect.width * 0.22, dy: -rect.height * 0.28)
-                }
-            }.value
-
+            let found = await Task.detached(priority: .userInitiated) { picture.map { PrivateDetails.find(in: $0, size: image.size) } }.value
             guard let self else { return }
-            guard !faces.isEmpty else {
-                state.showToast(icon: "face.dashed", "No faces found")
+            isLookingForDetails = false
+            // Cropped or undone meanwhile: these places are for another picture.
+            guard canvasView.image === image else { return hideDetails() }
+            let inside = CGRect(origin: .zero, size: image.size)
+            let solid = Self.cover(chosenCover ?? .black)
+            let covers = (found?.text ?? []).map { BlurAnnotation(bounds: $0.intersection(inside), color: solid) }
+                + (found?.faces ?? []).map { BlurAnnotation(bounds: $0.intersection(inside), blurRadius: max(12, $0.width / 6)) }
+            guard !covers.isEmpty else {
+                state.showToast(icon: "eye", "Nothing found. Please check yourself.")
                 return
             }
-            let blurs = faces.map { rect in
-                BlurAnnotation(bounds: rect, blurRadius: max(12, rect.width / 6))
-            }
-            canvasView.addAnnotations(blurs)
-            faceBlurIds = Set(blurs.map(\.id))
+            canvasView.addAnnotations(covers)
+            detailCovers = Set(covers.map(\.id))
             Haptics.tap()
-            state.showToast(icon: "face.dashed", faces.count == 1 ? "Blurred 1 face. F removes" : "Blurred \(faces.count) faces. F removes")
+            state.showToast(icon: "eye.slash", "\(covers.count) covered. Please check the rest.")
         }
     }
 
@@ -734,7 +911,7 @@ final class EditorWindowController: NSWindowController {
         if removeTranslationPatches() { return }
 
         state.showToast(icon: "translate", "Reading text\u{2026}")
-        let image = canvasView.image
+        let image = canvasView.coveredImage(), covers = canvasView.coveredAreas, original = canvasView.image
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
 
         Task { [weak self] in
@@ -766,14 +943,19 @@ final class EditorWindowController: NSWindowController {
                         }
                     }.value
                     guard let self else { return }
+                    // Cropped or joined meanwhile: these places are for another picture.
+                    guard canvasView.image === original else {
+                        state.showToast(icon: "translate", "The picture changed. Please translate it again")
+                        return
+                    }
                     let patches = zip(zip(paragraphs, typography), translated).map { pair, text in
                         TranslationPatchAnnotation(bounds: pair.0.rect, text: text, typography: pair.1)
                     }
                     canvasView.addAnnotations(patches)
                     AppState.debugLog("translate: \(patches.count) patches applied")
                     translationPatchIds = Set(patches.map(\.id))
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(translated.joined(separator: "\n\n"), forType: .string)
+                    // Not when something of it was covered meanwhile.
+                    if covers == canvasView.coveredAreas { Clipboard.copy(translated.joined(separator: "\n\n")) }
                     Haptics.tap()
                     state.showToast(icon: "translate", "Translated in place. \u{2318}T restores")
                 }
@@ -950,13 +1132,28 @@ final class EditorWindowController: NSWindowController {
         )
     }
 
-    /// Detects QR codes in the capture; the action bar shows an Open button
+    /// The picture and the covers as they were read last.
+    private var lastRead: (image: NSImage, covers: [CGRect])?
+    private var qrTask: Task<Void, Never>?
+
+    /// A new cover hides what was read before.
+    private func readAgainIfNeeded() {
+        guard let lastRead, lastRead.image !== canvasView.image || lastRead.covers != canvasView.coveredAreas else { return }
+        if canvasView.isTextSelectionActive { canvasView.exitTextSelection() }
+        detectQRCode()
+    }
+
+    /// Detects QR codes in the capture; the toolbar shows an Open button
     /// when any are present.
     private func detectQRCode() {
-        let image = canvasView.image
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
-        let size = image.size
-        Task { [weak self] in
+        lastRead = (canvasView.image, canvasView.coveredAreas)
+        qrTask?.cancel()
+        qrTask = Task { [weak self] in
+            // Several changes in a row are read once.
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled, let picture = self?.canvasView.coveredImage(),
+                  let cgImage = picture.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+            let size = picture.size
             let codes = await Task.detached(priority: .utility) { () -> [(String, CGRect)] in
                 let request = VNDetectBarcodesRequest()
                 request.symbologies = [.qr]
@@ -976,9 +1173,11 @@ final class EditorWindowController: NSWindowController {
                     return (payload, rect)
                 }
             }.value
-            guard let self, !codes.isEmpty else { return }
+            guard let self, !Task.isCancelled else { return }
+            let known = Set(qrCodes.map(\.0))
             qrCodes = codes
-            state.qrPayload = codes[0].0
+            if state.qrPayload != codes.first?.0 { state.qrPayload = codes.first?.0 }
+            guard codes.contains(where: { !known.contains($0.0) }) else { return }
             state.showToast(
                 icon: "qrcode",
                 codes.count == 1 ? "QR code detected. Q opens it" : "\(codes.count) QR codes detected. Q to choose"
@@ -1060,20 +1259,56 @@ final class EditorWindowController: NSWindowController {
     }
 
 
+    // MARK: - Joining a picture
+
+    private func pastePicture() {
+        guard let picture = Self.picture(on: Clipboard.pasteboard) else {
+            state.showToast(icon: "photo", "There is no picture to paste")
+            return
+        }
+        join(picture, at: .right)
+    }
+
+    func join(_ picture: NSImage, at side: EditorCanvasView.Side) {
+        guard canvasView.join(picture, at: side) else {
+            state.showToast(icon: "exclamationmark.triangle", "This picture is too large to add")
+            return
+        }
+        Haptics.tap()
+        state.showToast(icon: "plus.rectangle.on.rectangle", "Picture added")
+    }
+
+    /// A picture file, or a picture that was copied out of another app.
+    static func picture(on board: NSPasteboard) -> NSImage? {
+        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true, .urlReadingContentsConformToTypes: [UTType.image.identifier]]
+        if let file = board.readObjects(forClasses: [NSURL.self], options: options)?.first as? URL {
+            return NSImage(contentsOf: file).flatMap { $0.size.width >= 1 && $0.size.height >= 1 ? $0 : nil }
+        }
+        // Copying a file of another kind puts its icon there.
+        guard board.availableType(from: [.fileURL]) == nil,
+              let picture = NSImage(pasteboard: board), picture.size.width >= 1, picture.size.height >= 1 else { return nil }
+        return picture
+    }
+
     // MARK: - Actions
 
-    /// The annotated capture wrapped in the chosen export background.
-    private func finalImage() -> NSImage {
-        state.background.render(
-            around: canvasView.renderFinalImage(),
-            padding: CGFloat(state.backgroundPadding)
-        )
+    /// Only when somebody keeps the screenshot. The window goes first, or it
+    /// would write the marks of a picture that is gone.
+    private func deleteScreenshot() {
+        guard let onDelete else { return }
+        isDeleted = true
+        window?.close()
+        onDelete()
     }
+
+    /// The annotated capture wrapped in the chosen export background.
+    private func finalImage() -> NSImage { canvasView.renderFinalImage() }
 
     /// User-invoked copy confirms via the global HUD and dismisses the editor
     /// (copy is the "I'm done" action). The silent variant runs on open.
     func copyToClipboard(showToast: Bool = true) {
-        Clipboard.copy(finalImage(), options: preferences.clipboardOptions)
+        Clipboard.copy(finalImage(), of: pictureID, options: preferences.clipboardOptions)
+        isCopyOld = false
         if showToast {
             HUD.show(icon: "doc.on.doc.fill", "Picture copied")
             window?.close()
@@ -1151,7 +1386,11 @@ final class EditorWindowController: NSWindowController {
         }
         Task { [weak self] in
             guard let self else { return }
-            let blocks = await ocrService.recognizeText(in: canvasView.image)
+            let covers = canvasView.coveredAreas, original = canvasView.image
+            let blocks = await ocrService.recognizeText(in: canvasView.coveredImage())
+            // Something was covered meanwhile: the text may still have it. Or
+            // it was cropped, and these places are for another picture.
+            guard covers == canvasView.coveredAreas, original === canvasView.image else { return performOCR() }
             if blocks.isEmpty {
                 state.showToast(icon: "text.magnifyingglass", "No text found")
                 return
@@ -1167,6 +1406,30 @@ final class EditorWindowController: NSWindowController {
     }
 }
 
+/// A capture as the file that Recents keeps, made in the background: a large
+/// one takes most of a second.
+private final class CaptureFile: @unchecked Sendable {
+    let capture: NSImage
+    private let ready = DispatchGroup()
+    private var data: Data?
+
+    init(_ capture: NSImage) {
+        self.capture = capture
+        guard let image = capture.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        let size = capture.size
+        DispatchQueue.global(qos: .userInitiated).async(group: ready) { [self] in
+            data = ImageEncoder.losslessPNG(for: image, pointSize: size)
+        }
+    }
+
+    var isReady: Bool { ready.wait(timeout: .now()) == .success }
+
+    func wait() -> Data? {
+        ready.wait()
+        return data
+    }
+}
+
 enum Haptics {
     /// Subtle trackpad tick for mode changes and snaps.
     static func tap() {
@@ -1179,12 +1442,19 @@ enum Haptics {
 extension EditorWindowController: NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         // Flush any pending edits before the session goes away.
-        if saveWorkItem != nil { saveDocument() }
+        canvasView.commitTextEditing()
+        if isDeleted { saveWorkItem?.cancel() } else if saveWorkItem != nil { saveDocument(waits: true) }
         // Refresh the Recents thumbnail to the edited result (finalImage()
         // deselects/commits, which is harmless as the window is closing).
-        if didEdit, let onExportPreview {
-            onExportPreview(finalImage())
+        let isInRecents = didEdit && !isDeleted && onExportPreview != nil, isOnClipboard = isCopyOld && Clipboard.holds(pictureID)
+        if isInRecents || isOnClipboard {
+            let image = finalImage()
+            if isInRecents { onExportPreview?(image) }
+            // The clipboard still has this picture as it was, without the
+            // changes. Someone who covered a password would paste it.
+            if isOnClipboard { Clipboard.copy(image, of: pictureID, options: preferences.clipboardOptions) }
         }
+        saveLooks()
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil

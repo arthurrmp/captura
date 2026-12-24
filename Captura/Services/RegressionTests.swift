@@ -23,6 +23,13 @@ enum RegressionTests {
         clipboard()
         blur()
         await editor(preferences)
+        await covers(preferences)
+        await editorEdges(preferences)
+        await copyOnClose(preferences)
+        backgrounds()
+        await privateDetails(preferences)
+        await marks(preferences)
+        await joining(preferences)
         gifWriter()
         await recordingFiles()
         await soundMix()
@@ -502,13 +509,20 @@ enum RegressionTests {
                 context.fill(CGRect(x: x, y: 0, width: 8, height: 200))
             }
         }
-        guard let hidden = EditorCanvasView.obscured(stripes, radius: 20, context: CIContext()) else { check("blur renders", false); return }
+        guard let hidden = EditorCanvasView.obscured(stripes, block: 20, isOpaque: true, context: CIContext()) else { check("blur renders", false); return }
         let data = pixels(hidden)
         check("blur is solid up to its edges", stride(from: 3, to: data.count, by: 4).allSatisfy { data[$0] == 255 })
         // The last block at either side takes the color of the outermost
         // stripe, which gives nothing away; the top edge is what leaked.
         let edge = (40..<360).map { data[$0 * 4] }
         check("blur hides detail at its edge", Int(edge.max()!) - Int(edge.min()!) < 70, "range \(edge.min()!)-\(edge.max()!)")
+
+        // Half of a large screen, while it is drawn: every step makes it again.
+        let screen = interface(3600, 2000), context = CIContext()
+        let times = (0..<4).map { _ -> Duration in
+            ContinuousClock().measure { _ = EditorCanvasView.obscured(screen, block: 800, isOpaque: true, context: context) }
+        }
+        check("a large blur is quick", times.min()! < .milliseconds(150), "\(times)")
     }
 
     private static func editor(_ preferences: Preferences) async {
@@ -567,6 +581,8 @@ enum RegressionTests {
             autoreleasepool {
                 let editor = open()
                 last = editor
+                // Behind the desktop: someone may be working here.
+                editor.window?.level = .init(Int(CGWindowLevelForKey(.minimumWindow)) + 10)
                 editor.showWindow(nil)
                 editor.window?.close()
             }
@@ -576,6 +592,992 @@ enum RegressionTests {
         // Each open capture holds tens of megabytes.
         for _ in 0..<30 where last != nil { try? await Task.sleep(for: .seconds(0.1)) }
         check("a closed editor is freed", last == nil)
+    }
+
+    // MARK: - Covers
+
+    private static func page(_ lines: [(text: String, y: CGFloat, size: CGFloat)], _ size: CGSize = CGSize(width: 800, height: 500)) -> NSImage {
+        SamplePicture.draw(size) { _ in
+            NSColor.white.setFill()
+            NSRect(origin: .zero, size: size).fill()
+            for line in lines {
+                (line.text as NSString).draw(at: NSPoint(x: 40, y: line.y), withAttributes: [
+                    .font: NSFont.systemFont(ofSize: line.size, weight: .semibold), .foregroundColor: NSColor.black,
+                ])
+            }
+        }
+    }
+
+    private static func cgImage(_ image: NSImage) -> CGImage { image.cgImage(forProposedRect: nil, context: nil, hints: nil)! }
+
+    private static func wait(_ seconds: Double = 10, until done: () -> Bool) async {
+        for _ in 0..<Int(seconds * 20) where !done() { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+
+    private static func covers(_ preferences: Preferences) async {
+        // What is hidden stays hidden, whatever button comes next.
+        let picture = page([("Client Maria Santos", 300, 24), ("Invoice total due", 180, 24)])
+        let area = CGRect(x: 30, y: 290, width: 300, height: 50)
+        let editor = EditorWindowController(image: picture, ocrService: OCRService(), preferences: preferences, copiesOnOpen: false)
+        let canvas = editor.testCanvas
+        canvas.addAnnotation(BlurAnnotation(bounds: area))
+        let read = await OCRService().recognizeAllText(in: canvas.coveredImage())
+        check("reading text leaves out what is covered", !read.contains("Maria") && read.contains("Invoice"), read)
+        check("the covered picture keeps every pixel", cgImage(canvas.coveredImage()).width == 1600)
+
+        func part(_ image: NSImage) -> CGImage { cgImage(image).cropping(to: CGRect(x: 60, y: 320, width: 600, height: 100))! }
+        let before = part(canvas.renderFinalImage())
+        editor.translateInPlace { $0.map { $0.uppercased() } }
+        await wait { canvas.annotations.contains { $0 is TranslationPatchAnnotation } }
+        let translated = Clipboard.pasteboard.string(forType: .string) ?? ""
+        check("translating leaves out what is covered", translated.contains("INVOICE") && !translated.contains("MARIA"), translated)
+        canvas.addAnnotation(TranslationPatchAnnotation(bounds: area, text: "CLIENTE MARIA", typography: TranslationTypography.analyze(
+            lines: [ParagraphLine(rect: area, text: "Client Maria Santos")], in: cgImage(picture), imageSize: picture.size
+        )))
+        let after = part(canvas.renderFinalImage())
+        check("a cover hides translated text too", meanError(after, before) == 0, "\(meanError(after, before))")
+        canvas.addAnnotation(RectangleAnnotation(bounds: area.insetBy(dx: 60, dy: 15), color: .systemRed, strokeWidth: 4))
+        check("a mark on a cover stays on top", meanError(part(canvas.renderFinalImage()), before) > 10)
+        // Cropped while the text is still being read.
+        editor.translateInPlace { $0 } // takes the patches away
+        canvas.annotations.filter { $0 is TranslationPatchAnnotation }.forEach(canvas.removeAnnotation)
+        func crop() {
+            canvas.mode = .crop
+            canvas.setCropSelection(CGRect(x: 0, y: 150, width: 800, height: canvas.image.size.height - 200))
+            canvas.applyCrop()
+        }
+        editor.translateInPlace { $0 }
+        crop()
+        await wait { editor.testState.toast?.message.hasPrefix("The picture changed") == true }
+        check("no translation in the wrong place", editor.testState.toast?.message.hasPrefix("The picture changed") == true && !canvas.annotations.contains { $0 is TranslationPatchAnnotation })
+        canvas.performUndo()
+        editor.performOCR()
+        try? await Task.sleep(for: .milliseconds(30))
+        crop()
+        let cropped = canvas.image
+        await wait { canvas.isTextSelectionActive }
+        let boxes = canvas.testTextBlocks.map(\.rect)
+        check("text is read again after a crop", canvas.isTextSelectionActive && canvas.image === cropped && boxes.count == 1 && abs(boxes[0].minY - 30) < 12, "\(boxes)")
+        editor.window?.close()
+
+        let code = CIFilter(name: "CIQRCodeGenerator", parameters: ["inputMessage": Data("https://example.com/ticket".utf8)])!.outputImage!
+            .transformed(by: .init(scaleX: 12, y: 12))
+        let square = CIContext().createCGImage(code, from: code.extent)!
+        let ticket = SamplePicture.draw(NSSize(width: 500, height: 400)) { context in
+            context.setFillColor(CGColor(gray: 1, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 500, height: 400))
+            context.interpolationQuality = .none
+            context.draw(square, in: CGRect(x: 150, y: 100, width: 200, height: 200))
+        }
+        let scanner = EditorWindowController(image: ticket, ocrService: OCRService(), preferences: preferences, copiesOnOpen: false)
+        await wait { scanner.testState.qrPayload != nil }
+        check("a QR code is found", scanner.testState.qrPayload != nil)
+        scanner.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 140, y: 90, width: 220, height: 220)))
+        await wait { scanner.testState.qrPayload == nil }
+        check("a covered QR code is gone", scanner.testState.qrPayload == nil)
+        scanner.window?.close()
+
+        // Codes at every size, covered loosely and tightly.
+        var seen: [(name: String, image: CGImage)] = []
+        for size in [12, 16, 24, 32, 48, 64, 90, 120] as [CGFloat] {
+            let code = ["482 915", "7F3K-92QX"][Int(size) / 4 % 2], font = NSFont.systemFont(ofSize: size, weight: .semibold)
+            let box = (code as NSString).size(withAttributes: [.font: font])
+            let picture = page([(code, 40, size)], CGSize(width: box.width + 80, height: box.height + 80))
+            for area in [CGRect(x: 36, y: 38, width: box.width + 8, height: box.height + 4),
+                         CGRect(x: 38, y: 38 - font.descender, width: box.width + 4, height: font.capHeight + 4)] {
+                let canvas = EditorCanvasView(image: picture)
+                canvas.addAnnotation(BlurAnnotation(bounds: area))
+                let covered = cgImage(canvas.renderFinalImage())
+                for factor in [1, 0.25] as [CGFloat] {
+                    seen.append(("\(code) at \(Int(size))", ImageEncoder.scaled(covered, width: Int(CGFloat(covered.width) * factor), height: Int(CGFloat(covered.height) * factor))))
+                }
+            }
+        }
+        // One after the other: many at once wait for each other forever.
+        var leaks: [String] = []
+        for (name, image) in seen {
+            let text = await OCRService().recognizeAllText(in: NSImage(cgImage: image, size: .zero))
+            if !text.isEmpty { leaks.append("\(name): \(text)") }
+        }
+        check("nothing under a blur can be read", leaks.isEmpty, leaks.joined(separator: ", "))
+
+        // Covers on top of each other: the strongest wins, whatever came last.
+        let secret = page([("7F3K-92QX", 60, 90)], CGSize(width: 600, height: 220)), whole = CGRect(x: 30, y: 50, width: 540, height: 130)
+        let rows = stride(from: CGFloat(56), to: 176, by: 12).map { BlurAnnotation(bounds: CGRect(x: 34, y: $0, width: 530, height: 12)) }
+        for (name, first) in [("solid", BlurAnnotation(bounds: whole, color: .black)), ("large", BlurAnnotation(bounds: whole))] {
+            let canvas = EditorCanvasView(image: secret)
+            canvas.addAnnotation(first)
+            let alone = cgImage(canvas.renderFinalImage())
+            canvas.addAnnotations(rows)
+            let both = [canvas.renderFinalImage(), canvas.coveredImage()]
+            check("blurs over a \(name) cover change nothing", both.allSatisfy { meanError(cgImage($0), alone) == 0 })
+            let text = await OCRService().recognizeAllText(in: both[0])
+            check("and nothing can be read", text.isEmpty, text)
+        }
+
+        let old = #"{"backgroundID":"none","backgroundPadding":48,"annotations":[{"kind":"blur","bounds":[10,10,60,20],"blurRadius":30},{"kind":"blur","bounds":[10,60,300,200],"blurRadius":10}]}"#
+        let opened = (try? JSONDecoder().decode(AnnotationDocument.self, from: Data(old.utf8)))?.annotations.compactMap(AnnotationStore.decode) as? [BlurAnnotation]
+        check("blurs of older versions open and are not weaker", opened?.map(\.isSolid) == [false, false] && opened?.map(\.blockSize) == [30, 80])
+
+        // Solid: one color, nothing else, also after saving. And in a picture
+        // with see-through places, where a blur alone would let it shine through.
+        let solid = BlurAnnotation(bounds: CGRect(x: 30.3, y: 290.7, width: 300, height: 50), color: .systemRed)
+        let saved = AnnotationStore.encode(solid).flatMap(AnnotationStore.decode)
+        let hidden = EditorCanvasView(image: picture)
+        saved.map(hidden.addAnnotation)
+        let inside = pixels(cgImage(hidden.renderFinalImage()).cropping(to: CGRect(x: 61, y: 319, width: 598, height: 98))!)
+        check("a solid cover is one color", stride(from: 0, to: inside.count, by: 4).allSatisfy { inside[$0..<$0 + 4] == inside[0..<4] } && inside[3] == 255)
+        let faint = NSImage(cgImage: Self.canvas(800, 400, alpha: true) { context in
+            for x in stride(from: 0, to: 800, by: 16) { context.fill(CGRect(x: x, y: 0, width: 8, height: 400)) }
+        }, size: NSSize(width: 400, height: 200))
+        let see = EditorCanvasView(image: faint)
+        see.addAnnotation(BlurAnnotation(bounds: CGRect(x: 0, y: 0, width: 400, height: 200)))
+        let alphas = [see.renderFinalImage(), see.coveredImage()].map { image in
+            let data = pixels(cgImage(image)); return (200..<600).map { Int(data[(400 * 400 / 2 + $0) * 4 + 3]) }
+        }
+        check("nothing shines through a see-through blur", alphas.allSatisfy { $0.max()! - $0.min()! < 40 }, "\(alphas.map { "\($0.min()!)-\($0.max()!)" })")
+
+        // The dot in the palette.
+        let first = EditorWindowController(image: picture, ocrService: OCRService(), preferences: preferences, copiesOnOpen: false)
+        check("covers start as a blur", first.testCanvas.currentCoverColor.alphaComponent == 0 && !first.testState.showsCover)
+        first.testCanvas.addAnnotations([BlurAnnotation(bounds: CGRect(x: 100, y: 100, width: 80, height: 40)), RectangleAnnotation(bounds: CGRect(x: 300, y: 100, width: 80, height: 40), color: .systemRed, strokeWidth: 3)])
+        first.testState.tool = .annotate(.blur)
+        check("the dot is about covers with the Blur tool", first.testState.showsCover)
+        first.testState.coverColor = .black
+        drag(first, from: CGPoint(x: 100, y: 200), to: CGPoint(x: 180, y: 240))
+        let made = first.testCanvas.annotations.last as? BlurAnnotation
+        check("a color makes the next cover solid", made?.isSolid == true)
+        drag(first, from: CGPoint(x: 140, y: 120), to: CGPoint(x: 141, y: 120))
+        check("the dot shows the selected cover", first.testState.selectionIsCover == true && first.testState.coverColor == nil)
+        drag(first, from: CGPoint(x: 300, y: 120), to: CGPoint(x: 301, y: 120))
+        check("and goes back to the last choice", first.testState.selectionIsCover == false && first.testState.coverColor == .black)
+        drag(first, from: CGPoint(x: 140, y: 120), to: CGPoint(x: 141, y: 120))
+        first.testState.coverColor = .white
+        check("a color makes the selected cover solid", (first.testCanvas.annotations.first as? BlurAnnotation)?.isSolid == true && made?.color.brightnessComponent == 0)
+        first.window?.close()
+        check("the last choice is kept", preferences.toolStyles["blur"]?.color == [1, 1, 1, 1], "\(preferences.toolStyles)")
+        let second = EditorWindowController(image: picture, ocrService: OCRService(), preferences: preferences, copiesOnOpen: false)
+        check("also for the next picture", second.testCanvas.currentCoverColor.alphaComponent == 1)
+        second.testState.coverColor = nil
+        second.window?.close()
+        check("a blur is kept as well", preferences.toolStyles["blur"] == ToolStyle())
+    }
+
+    /// Straight to the canvas: no real mouse, and the window is not shown.
+    private static func drag(_ editor: EditorWindowController, from start: CGPoint, to end: CGPoint) {
+        let canvas = editor.testCanvas
+        func send(_ type: NSEvent.EventType, _ point: CGPoint, _ act: (NSEvent) -> Void) {
+            NSEvent.mouseEvent(
+                with: type, location: canvas.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                windowNumber: editor.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ).map(act)
+        }
+        send(.leftMouseDown, start, canvas.mouseDown)
+        send(.leftMouseDragged, end, canvas.mouseDragged)
+        send(.leftMouseUp, end, canvas.mouseUp)
+    }
+
+    private static func editorEdges(_ preferences: Preferences) async {
+        let size = NSSize(width: 400, height: 300)
+        let picture = page([], size)
+        func result(_ mark: Annotation, on image: NSImage) -> NSImage {
+            let canvas = EditorCanvasView(image: image)
+            canvas.addAnnotation(mark)
+            return canvas.renderFinalImage()
+        }
+        let edges = [CGRect(x: -20, y: 100, width: 60, height: 40), CGRect(x: 370, y: 100, width: 60, height: 40), CGRect(x: 100, y: -20, width: 60, height: 40), CGRect(x: 100, y: 280, width: 60, height: 40), CGRect(x: 5, y: 5, width: 60, height: 40)]
+        check("covers and highlights never make the picture larger", edges.allSatisfy {
+            result(BlurAnnotation(bounds: $0), on: picture).size == size && result(HighlightAnnotation(bounds: $0, color: .systemYellow), on: picture).size == size
+        })
+        check("a mark near the edge does not either", result(RectangleAnnotation(bounds: CGRect(x: 5, y: 5, width: 390, height: 290), color: .systemRed, strokeWidth: 3), on: picture).size == size)
+
+        let editor = EditorWindowController(image: picture, ocrService: OCRService(), preferences: preferences, copiesOnOpen: false)
+        for tool in [AnnotationTool.blur, .highlight] {
+            editor.testState.tool = .annotate(tool)
+            drag(editor, from: CGPoint(x: 350, y: 250), to: CGPoint(x: 460, y: 340))
+            let mark = editor.testCanvas.annotations.last
+            check("\(tool.rawValue) stops at the edge while drawing", mark?.bounds == CGRect(x: 350, y: 250, width: 50, height: 50), "\(mark?.bounds ?? .null)")
+            drag(editor, from: CGPoint(x: 370, y: 270), to: CGPoint(x: 370, y: 270))
+            drag(editor, from: CGPoint(x: 370, y: 270), to: CGPoint(x: 420, y: 200))
+            check("\(tool.rawValue) stops at the edge while moving", mark?.bounds == CGRect(x: 350, y: 180, width: 50, height: 50), "\(mark?.bounds ?? .null)")
+            drag(editor, from: CGPoint(x: 350, y: 180), to: CGPoint(x: -90, y: 100))
+            check("\(tool.rawValue) stops at the edge while resizing", mark?.bounds == CGRect(x: 0, y: 100, width: 400, height: 130), "\(mark?.bounds ?? .null)")
+            editor.testCanvas.deleteSelected()
+        }
+        editor.window?.close()
+
+        // Everything a mark paints fits, and not much more. On a see-through
+        // picture, so its outermost pixels can be counted.
+        let empty = NSImage(cgImage: canvas(800, 600, alpha: true) { _ in }, size: size)
+        let curved = ArrowAnnotation(start: CGPoint(x: 100, y: 20), end: CGPoint(x: 300, y: 20), color: .systemRed, strokeWidth: 6, headLength: 30)
+        curved.midPoint = CGPoint(x: 200, y: -60)
+        let marks: [(String, Annotation)] = [
+            ("arrow", ArrowAnnotation(start: CGPoint(x: 200, y: 150), end: CGPoint(x: 430, y: -20), color: .systemRed, strokeWidth: 4, headLength: 30)),
+            ("arrow head", ArrowAnnotation(start: CGPoint(x: 100, y: 4), end: CGPoint(x: 300, y: 4), color: .systemRed, strokeWidth: 2, headLength: 30)),
+            ("curved arrow", curved),
+            ("line", LineAnnotation(start: CGPoint(x: -10, y: 310), end: CGPoint(x: 200, y: 100), color: .systemRed, strokeWidth: 12)),
+            ("ellipse", EllipseAnnotation(bounds: CGRect(x: 300, y: 200, width: 120, height: 120), color: .systemRed, strokeWidth: 8)),
+            ("text", TextAnnotation(origin: CGPoint(x: 360, y: -8), text: "Outside", color: .systemRed, fontSize: 30)),
+            ("number", NumberAnnotation(target: CGPoint(x: 200, y: -40), badgeCenter: CGPoint(x: 210, y: 20), number: 3, color: .systemRed)),
+        ]
+        for (name, mark) in marks {
+            let image = cgImage(result(mark, on: empty)), data = pixels(image)
+            func alpha(_ x: Int, _ y: Int) -> UInt8 { data[(y * image.width + x) * 4 + 3] }
+            func most(_ inset: Int) -> UInt8 {
+                let across = inset..<image.width - inset, down = inset..<image.height - inset
+                return max(across.map { max(alpha($0, inset), alpha($0, image.height - 1 - inset)) }.max()!, down.map { max(alpha(inset, $0), alpha(image.width - 1 - inset, $0)) }.max()!)
+            }
+            check("\(name) over the edge makes room for itself", (image.width > 800 || image.height > 600) && most(0) < 12, "\(image.width)x\(image.height), \(most(0)) at the edge")
+            check("\(name) takes no more than it needs", image.width <= 940 && image.height <= 760)
+        }
+
+        // A crop is the last word, also after reopening.
+        let file = TestRun.folder.appendingPathComponent("crop-\(UUID().uuidString).captura")
+        let first = EditorWindowController(image: picture, ocrService: OCRService(), preferences: preferences, documentURL: file, copiesOnOpen: false)
+        let canvas = first.testCanvas
+        let across = LineAnnotation(start: CGPoint(x: 150, y: 150), end: CGPoint(x: 390, y: 150), color: .systemRed, strokeWidth: 4)
+        canvas.addAnnotations([across, LineAnnotation(start: CGPoint(x: 20, y: 20), end: CGPoint(x: 60, y: 20), color: .systemRed, strokeWidth: 4)])
+        canvas.mode = .crop
+        canvas.setCropSelection(CGRect(x: 100, y: 100, width: 200, height: 100))
+        canvas.applyCrop()
+        check("marks that a crop cut off do not make it larger", canvas.renderFinalImage().size == NSSize(width: 200, height: 100))
+        first.window?.close()
+        check("not after closing either", AnnotationStore.render(picture, documentURL: file)?.size == NSSize(width: 200, height: 100))
+        let second = EditorWindowController(image: picture, ocrService: OCRService(), preferences: preferences, documentURL: file, copiesOnOpen: false)
+        let reopened = second.testCanvas
+        check("nor after reopening", reopened.renderFinalImage().size == NSSize(width: 200, height: 100))
+        reopened.annotations[0].isSelected = true
+        reopened.nudgeSelection(dx: 10, dy: 0)
+        check("a mark that is moved afterwards counts again", reopened.renderFinalImage().size.width > 300, "\(reopened.renderFinalImage().size)")
+        reopened.performUndo()
+        reopened.performUndo()
+        check("undoing the crop brings everything back", reopened.renderFinalImage().size == size, "\(reopened.renderFinalImage().size)")
+        second.window?.close()
+    }
+
+    private static func copyOnClose(_ preferences: Preferences) async {
+        let previous = Clipboard.pasteboard, board = NSPasteboard(name: .init("captura-test-\(UUID().uuidString)"))
+        Clipboard.pasteboard = board
+        defer { Clipboard.pasteboard = previous; board.releaseGlobally() }
+        let picture = page([("Password hunter2", 200, 40)]), document = TestRun.folder.appendingPathComponent("close-\(UUID().uuidString).captura")
+        func open() -> EditorWindowController {
+            EditorWindowController(image: picture, ocrService: OCRService(), preferences: preferences, documentURL: document, copiesOnOpen: false)
+        }
+        func isCovered() -> Bool {
+            guard let image = decode(board.data(forType: .png))?.image, image.width == 1600 else { return false }
+            let data = pixels(image.cropping(to: CGRect(x: 100, y: 500, width: 400, height: 80))!)
+            return stride(from: 0, to: data.count, by: 4).allSatisfy { data[$0] < 3 }
+        }
+        Clipboard.copy(picture, of: document, options: .init())
+        var count = board.changeCount
+        open().window?.close()
+        check("closing without changes leaves the clipboard alone", board.changeCount == count)
+        let editor = open()
+        editor.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 30, y: 190, width: 500, height: 70), color: .black))
+        check("the old picture waits until the editor closes", !isCovered())
+        editor.window?.close()
+        check("closing puts the finished picture on the clipboard", isCovered())
+
+        Clipboard.copy("something else")
+        count = board.changeCount
+        let again = open()
+        again.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 30, y: 90, width: 50, height: 70)))
+        again.window?.close()
+        check("never over something else", board.changeCount == count && board.string(forType: .string) == "something else")
+        Clipboard.copy(picture, of: document.appendingPathExtension("other"), options: .init())
+        count = board.changeCount
+        let other = open()
+        other.testCanvas.performUndo()
+        other.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 30, y: 90, width: 50, height: 70)))
+        other.window?.close()
+        check("never over another picture", board.changeCount == count)
+    }
+
+    // MARK: - Backgrounds
+
+    private static func backgrounds() {
+        // A window, with and without the shadow that macOS puts around it.
+        func window(margin: CGFloat) -> NSImage {
+            SamplePicture.draw(NSSize(width: 400 + margin * 2, height: 260 + margin * 2)) { context in
+                let rect = CGRect(x: margin, y: margin, width: 400, height: 260)
+                let shape = SamplePicture.draw(rect.size) { context in
+                    context.addPath(CGPath(roundedRect: CGRect(origin: .zero, size: rect.size), cornerWidth: 22, cornerHeight: 22, transform: nil))
+                    context.clip()
+                    SamplePicture.page.draw(in: CGRect(origin: .zero, size: rect.size))
+                }
+                if margin > 0 { context.setShadow(offset: CGSize(width: 0, height: -24), blur: 60, color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.45)) }
+                context.draw(cgImage(shape), in: rect)
+            }
+        }
+        func canvas(_ image: NSImage, margin: CGFloat = 0, _ name: String = "Paper") -> EditorCanvasView {
+            let canvas = EditorCanvasView(image: image)
+            canvas.shadowMargin = margin
+            canvas.background = CaptureBackground.presets.first { $0.id == name }!
+            canvas.backgroundPadding = 60
+            return canvas
+        }
+        /// What the canvas shows, at the size of the file.
+        func shown(_ view: EditorCanvasView, _ size: NSSize, at origin: CGPoint) -> CGImage {
+            cgImage(SamplePicture.draw(size) { context in
+                context.translateBy(x: -origin.x, y: -origin.y)
+                view.draw(view.bounds)
+            })
+        }
+        func worst(_ a: CGImage, _ b: CGImage) -> Int {
+            guard a.width == b.width, a.height == b.height else { return 999 }
+            return zip(pixels(a), pixels(b)).map { abs(Int($0) - Int($1)) }.max() ?? 999
+        }
+
+        let shot = window(margin: 40)
+        check("a window with its shadow is see-through", EditorCanvasView.hasTransparency(shot) && EditorCanvasView.hasTransparency(window(margin: 0)))
+        for (name, image, margin) in [("a plain picture", SamplePicture.page, 0), ("a window", window(margin: 0), 0), ("a window with its shadow", shot, 40)] as [(String, NSImage, CGFloat)] {
+            let view = canvas(image, margin: margin, "Ocean")
+            view.addAnnotations([
+                BlurAnnotation(bounds: CGRect(x: 70, y: 60, width: 120, height: 60)),
+                RectangleAnnotation(bounds: CGRect(x: image.size.width - margin - 60, y: 150, width: 90, height: 40), color: .systemRed, strokeWidth: 4),
+            ])
+            let file = view.renderFinalImage()
+            let difference = worst(shown(view, file.size, at: CGPoint(x: margin - 60, y: margin - 60)), cgImage(file))
+            check("the canvas shows \(name) on a background like the file", difference <= 2, "\(difference)")
+        }
+
+        let file = canvas(shot, margin: 40).renderFinalImage()
+        check("a background replaces the margin of a window", file.size == NSSize(width: 520, height: 380), "\(file.size)")
+        // The same window without any shadow gives the same picture, so
+        // nothing of the old one is left beside the round corners.
+        let clean = canvas(window(margin: 0)).renderFinalImage()
+        let slivers = worst(cgImage(file), cgImage(clean))
+        check("no slivers at round corners", slivers <= 14, "\(slivers)")
+        let corner = pixels(cgImage(file).cropping(to: CGRect(x: 121, y: 121, width: 4, height: 4))!)
+        check("no white card behind a window", corner[0] < 236 && corner[0] > 190, "\(corner[0])")
+    }
+
+    // MARK: - Private details
+
+    private static func privateDetails(_ preferences: Preferences) async {
+        func found(_ line: String) -> [String] { PrivateDetails.ranges(in: [line])[0].map { String(line[$0]) } }
+        let hidden = [
+            "Write to maria.santos+work@example.co.nz today": "maria.santos+work@example.co.nz",
+            "Email: joao @ exemplo.com.br": "joao @ exemplo.com.br",
+            "Call +64 21 123 4567": "+64 21 123 4567", "Tel +55 (11) 91234-5678": "+55 (11) 91234-5678",
+            "Phone (555) 123-4567": "(555) 123-4567", "Phone 555-123-4567": "555-123-4567", "Mobile 021 123 4567": "021 123 4567",
+            "06 12 34 56 78": "06 12 34 56 78", "555.123.4567": "555.123.4567",
+            "Card 4242 4242 4242 4242 exp": "4242 4242 4242 4242", "4111-1111-1111-1111": "4111-1111-1111-1111", "Amex 378282246310005": "378282246310005",
+            "OPENAI=sk-proj-Ab3dE5fGh1JkLmN0pQrS": "sk-proj-Ab3dE5fGh1JkLmN0pQrS", "aws AKIAIOSFODNN7EXAMPLE": "AKIAIOSFODNN7EXAMPLE",
+            "ghp_16C7e42F292c6912E7710c838347Ae178B4a": "ghp_16C7e42F292c6912E7710c838347Ae178B4a",
+            "id 550e8400-e29b-41d4-a716-446655440000": "550e8400-e29b-41d4-a716-446655440000",
+            "Token: 9f86d081884c7d659a2feaa0c55ad015": "9f86d081884c7d659a2feaa0c55ad015",
+            "07700 900123": "07700 900123", "Mobile 07911 123456": "07911 123456", "01632 960983": "01632 960983", "030 12345678": "030 12345678",
+            "0171 1234567": "0171 1234567", "0151 23456789": "0151 23456789", "021 1234567": "021 1234567", "(020) 79460958": "(020) 79460958",
+            "11 98765-4321": "11 98765-4321", "Tel 612 345 678": "612 345 678", "138 1234 5678": "138 1234 5678", "555-2019": "555-2019", "555 123 4567 250 80": "555 123 4567",
+            "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            "GOCSPX-aB3dEfGhIjKlMnOpQrStUvWx": "GOCSPX-aB3dEfGhIjKlMnOpQrStUvWx",
+            "Token: 123456789:AAHk3-dF_x9Lp2QwErTyUiOpAsDf-GhJkLz": "123456789:AAHk3-dF_x9Lp2QwErTyUiOpAsDf-GhJkLz",
+            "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": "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",
+            "https://example.com/open?token=9f86d081884c7d659a2feaa0c55ad015": "9f86d081884c7d659a2feaa0c55ad015",
+        ]
+        for (line, part) in hidden.sorted(by: { $0.key < $1.key }) where found(line) != [part] { check("finds \(part)", false, "\(found(line))") }
+        check("finds emails, phones, cards and keys", hidden.allSatisfy { found($0.key) == [$0.value] })
+        // Always the same ones, with the signs of both kinds.
+        var seed: UInt64 = 7
+        func next(_ below: Int) -> Int {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Int(seed >> 33) % below
+        }
+        for signs in ["+/", "-_"] {
+            let letters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" + signs)
+            let keys = (0..<500).map { _ in String((0..<40).map { _ in letters[next(64)] }) }
+            let whole = keys.filter { found("Secret key: \($0)") == [$0] }.count
+            check("keys with \(signs) are covered from end to end", whole >= 495, "\(whole) of 500")
+        }
+        let stays = [
+            "24/12/2026", "2026-12-24 10:15", "24.12.2026", "December 24, 2026", "Dec 24 2026 at 10.15", "12-24-2026", "2025-2026", "20261224T101530Z",
+            "$1,299.00", "1.299,00 \u{20AC}", "R$ 12.345.678,90", "$1299 000", "1 299 000 kr", "\u{20AC}640 for 3 nights", "USD 1,250,000",
+            "macOS 26.2.1 (25C56)", "Version 10.15.7", "Chrome 142.0.7444.176", "Build 2026.12.24", "v1.2.3-beta.4", "192.168.100.101",
+            "Order 4242 4242 4242 4241", "1920 x 1080", "3024x1964", "10:00 - 12:00", "Booking code LK-4471-09", "EditorWindowController", "Screenshot 2026-12-24 at 10.15.30.png",
+            "https://example.com/some-long-page-name-2026", "internationalization2026", "twitter @captura", "100% of 1500000",
+            "2023 2024 2025", "2024-2025-2026", "2026-12-24 1015", "24 12 2026 10 15", "04 12 2026 10 15", "01 20261224", "1200 1500 1800", "1024 2048 4096", "250 300 450 500",
+            "10 20 30 40 50", "1024 768 1280", "640 1280", "10.20.30.40", "250 300 450", "12000 15000", "Revenue (2024) 1200 1500", "Room 300 2026",
+            "SSH key /Users/arthur/.ssh/id_ed25519", "Key: production-server-2026", "Token expires 2026-12-24T10:15:30Z", "getUserById2FromDatabase", "node_modules/python3.11/site-packages",
+        ]
+        for line in stays where !found(line).isEmpty { check("leaves \(line)", false, "\(found(line))") }
+        check("leaves dates, prices and versions", stays.allSatisfy { found($0).isEmpty })
+
+        // The whole way, on a picture.
+        let picture = page([
+            ("Invoice 24.12.2026", 420, 20), ("maria@example.com", 360, 20), ("Phone +64 21 123 4567", 300, 20),
+            ("Card 4242 4242 4242 4242", 240, 20), ("Key sk_live_51H8xYzAbC3dEfG7hJ", 180, 20), ("Total $1,299.00", 120, 20),
+        ])
+        let editor = EditorWindowController(image: picture, ocrService: OCRService(), preferences: preferences, copiesOnOpen: false)
+        let canvas = editor.testCanvas
+        editor.hideDetails()
+        await wait(60) { !canvas.annotations.isEmpty }
+        let covers = canvas.annotations.compactMap { $0 as? BlurAnnotation }
+        check("private details are covered, solid", covers.count == 4 && covers.allSatisfy(\.isSolid), "\(covers.count)")
+        check("and it says so", editor.testState.toast?.message == "4 covered. Please check the rest.", editor.testState.toast?.message ?? "")
+        let read = await OCRService().recognizeAllText(in: canvas.renderFinalImage())
+        check("only they are gone", ["Invoice 24.12.2026", "Phone", "Card", "1,299"].allSatisfy(read.contains) && !["maria", "4567", "4242", "live"].contains(where: read.contains), read)
+        editor.hideDetails()
+        check("the second press takes them away", canvas.annotations.isEmpty)
+        editor.window?.close()
+
+        let plain = EditorWindowController(image: page([("Three nights in March", 200, 24)]), ocrService: OCRService(), preferences: preferences, copiesOnOpen: false)
+        plain.hideDetails()
+        await wait(60) { plain.testState.toast?.message.hasPrefix("Nothing") == true }
+        check("nothing found asks to look", plain.testState.toast?.message == "Nothing found. Please check yourself.")
+        plain.window?.close()
+    }
+
+    // MARK: - Marks
+
+    /// Straight to the canvas, like `drag`, through any points. One point is a click.
+    private static func draw(_ editor: EditorWindowController, _ points: [CGPoint], _ modifiers: NSEvent.ModifierFlags = [], clicks: Int = 1) {
+        let canvas = editor.testCanvas
+        func send(_ type: NSEvent.EventType, _ point: CGPoint, _ act: (NSEvent) -> Void) {
+            NSEvent.mouseEvent(
+                with: type, location: canvas.convert(point, to: nil), modifierFlags: modifiers, timestamp: 0,
+                windowNumber: editor.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1
+            ).map(act)
+        }
+        send(.leftMouseDown, points[0], canvas.mouseDown)
+        for point in points.dropFirst() { send(.leftMouseDragged, point, canvas.mouseDragged) }
+        send(.leftMouseUp, points.last!, canvas.mouseUp)
+    }
+
+    private static func key(_ characters: String, _ code: Int, _ modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
+        NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0, context: nil,
+            characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: UInt16(code)
+        )!
+    }
+
+    private static func marks(_ preferences: Preferences) async {
+        preferences.toolStyles = [:]
+        let picture = page([])
+        func open(_ image: NSImage? = nil, _ document: URL? = nil) -> EditorWindowController {
+            let editor = EditorWindowController(image: image ?? picture, ocrService: OCRService(), preferences: preferences, documentURL: document, copiesOnOpen: false)
+            // SwiftUI puts the canvas in the window with the first layout.
+            editor.window?.layoutIfNeeded()
+            return editor
+        }
+        let file = TestRun.folder.appendingPathComponent("marks-\(UUID().uuidString).captura")
+        let editor = open(nil, file), canvas = editor.testCanvas
+
+        // The pen. A circle as a hand draws it: whole pixels, and it shakes.
+        check("P is the pen", editor.testKey(key("p", kVK_ANSI_P)) && editor.testState.tool == .annotate(.pen))
+        let circle = (0...90).map { step -> CGPoint in
+            let angle = CGFloat(step) / 90 * 2 * .pi, radius = 100 + CGFloat(step % 3 - 1) * 0.8
+            return CGPoint(x: (300 + cos(angle) * radius).rounded(), y: (250 + sin(angle) * radius).rounded())
+        }
+        draw(editor, circle)
+        let stroke = canvas.annotations.last as? PenAnnotation
+        func turns(_ points: [CGPoint]) -> CGFloat {
+            let angles = zip(points, points.dropFirst()).filter { $0 != $1 }.map { atan2($1.y - $0.y, $1.x - $0.x) }
+            return zip(angles, angles.dropFirst()).map { abs(atan2(sin($1 - $0), cos($1 - $0))) }.max() ?? 0
+        }
+        let wobble = stroke?.points.map { abs(hypot($0.x - 300, $0.y - 250) - 100) }.max() ?? 99
+        check("the pen makes a smooth line", (stroke.map { turns($0.points) } ?? 9) < 0.3 && turns(circle) > 0.5 && wobble < 2, "turns \(stroke.map { turns($0.points) } ?? 9), by hand \(turns(circle)), off by \(wobble)")
+        let fast = [CGPoint(x: 400, y: 250), CGPoint(x: 370, y: 321), CGPoint(x: 300, y: 350), CGPoint(x: 230, y: 321), CGPoint(x: 200, y: 250)]
+        let few = PenAnnotation(points: fast, color: .systemRed, strokeWidth: 3), between = CGPoint(x: 338.3, y: 342.4)
+        let drawn = cgImage(SamplePicture.draw(picture.size) { few.draw(in: $0, imageSize: picture.size) })
+        let pixel = (1000 - Int(between.y * 2)) * 1600 + Int(between.x * 2)
+        check("a fast circle is still round", pixels(drawn)[pixel * 4 + 3] > 200)
+        check("a mark is not made of the way back", canvas.annotations.count == 1)
+
+        draw(editor, [CGPoint(x: 600, y: 100)])
+        let dot = canvas.annotations.last as? PenAnnotation
+        check("a click with the pen makes a dot", canvas.annotations.count == 2 && dot?.isDot == true && dot?.bounds.origin == CGPoint(x: 600, y: 100))
+        draw(editor, [CGPoint(x: 600, y: 300), CGPoint(x: 640, y: 330), CGPoint(x: 700, y: 302)], .shift)
+        let straight = (canvas.annotations.last as? PenAnnotation)?.points ?? []
+        check("Shift draws a straight line, and level is easy", straight == [CGPoint(x: 600, y: 300), CGPoint(x: 700, y: 300)] || straight.count == 2 && abs(straight[1].y - 300) < 0.01, "\(straight)")
+
+        // Another tool in the middle of a stroke.
+        NSEvent.mouseEvent(with: .leftMouseDown, location: canvas.convert(CGPoint(x: 700, y: 60), to: nil), modifierFlags: [], timestamp: 0, windowNumber: editor.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1).map(canvas.mouseDown)
+        let isExact = !NSEvent.isMouseCoalescingEnabled
+        _ = editor.testKey(key("a", kVK_ANSI_A))
+        check("a stroke gives the mouse back", isExact && NSEvent.isMouseCoalescingEnabled)
+        NSEvent.mouseEvent(with: .leftMouseUp, location: canvas.convert(CGPoint(x: 700, y: 60), to: nil), modifierFlags: [], timestamp: 0, windowNumber: editor.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1).map(canvas.mouseUp)
+        _ = editor.testKey(key("p", kVK_ANSI_P))
+
+        draw(editor, [CGPoint(x: 400, y: 250)]) // on the circle
+        check("a click on a line selects it", stroke?.isSelected == true && canvas.annotations.count == 3)
+        let place = stroke?.bounds ?? .zero
+        draw(editor, [CGPoint(x: 400, y: 250), CGPoint(x: 420, y: 260)])
+        check("a selected line can be moved", stroke?.bounds == place.offsetBy(dx: 20, dy: 10) && canvas.annotations.count == 3)
+        canvas.performUndo()
+        check("and moved back", stroke?.bounds == place)
+        // Down to nothing and back with a corner.
+        let shape = stroke?.points ?? []
+        stroke?.applyResize(handle: .topRight, delta: CGSize(width: -place.width, height: place.height))
+        stroke?.applyResize(handle: .topRight, delta: CGSize(width: place.width, height: -place.height))
+        check("a line that was made flat gets its shape back", zip(shape, stroke?.points ?? []).allSatisfy { hypot($0.x - $1.x, $0.y - $1.y) < 0.01 })
+        canvas.duplicateSelected()
+        check("a line can be duplicated", (canvas.annotations.last as? PenAnnotation)?.points.count == shape.count && canvas.annotations.count == 4)
+        canvas.deleteSelected()
+        canvas.performUndo()
+        canvas.performRedo()
+        check("and deleted", canvas.annotations.count == 3)
+        editor.window?.close()
+        let again = open(nil, file)
+        let kept = again.testCanvas.annotations.compactMap { $0 as? PenAnnotation }
+        check("lines are kept", kept.count == 3 && zip(kept[0].points, shape).allSatisfy { hypot($0.x - $1.x, $0.y - $1.y) < 0.02 } && kept[1].isDot && kept[0].strokeWidth == 3)
+        again.window?.close()
+
+        await drawingOnMarks(open)
+        remembering(preferences, open)
+        await numbersAndText(open)
+        keysInTheEditor(open)
+        spoken(open)
+        check("less motion means only a fade", EditorState.Toast.slide(reducesMotion: true) == 0 && EditorState.Toast.slide(reducesMotion: false) != 0)
+        preferences.toolStyles = [:]
+    }
+
+    private static func drawingOnMarks(_ open: (NSImage?, URL?) -> EditorWindowController) async {
+        let editor = open(nil, nil), canvas = editor.testCanvas
+        let highlight = HighlightAnnotation(bounds: CGRect(x: 100, y: 100, width: 300, height: 200), color: .systemYellow)
+        for (tool, count) in [(AnnotationTool.arrow, 1), (.line, 1), (.rectangle, 1), (.ellipse, 1), (.pen, 1), (.blur, 1), (.highlight, 1), (.number, 1)] {
+            canvas.loadAnnotations([highlight])
+            editor.testState.tool = .annotate(tool)
+            draw(editor, [CGPoint(x: 150, y: 150), CGPoint(x: 200, y: 180), CGPoint(x: 260, y: 230)])
+            check("\(tool.rawValue) can start on another mark", canvas.annotations.count == 1 + count && canvas.annotations.last?.tool == tool && highlight.bounds.minX == 100)
+            draw(editor, [CGPoint(x: 380, y: 120)])
+            check("\(tool.rawValue): a click selects", highlight.isSelected && canvas.annotations.count == 1 + count)
+            draw(editor, [CGPoint(x: 380, y: 120), CGPoint(x: 390, y: 130), CGPoint(x: 400, y: 140)])
+            check("\(tool.rawValue): then a drag moves", highlight.bounds.origin == CGPoint(x: 120, y: 120) && canvas.annotations.count == 1 + count, "\(highlight.bounds)")
+            canvas.performUndo()
+        }
+        // Handles work without a selection, like before.
+        let arrow = ArrowAnnotation(start: CGPoint(x: 100, y: 100), end: CGPoint(x: 300, y: 100), color: .systemRed, strokeWidth: 3)
+        canvas.loadAnnotations([arrow])
+        editor.testState.tool = .annotate(.pen)
+        draw(editor, [CGPoint(x: 100, y: 100), CGPoint(x: 120, y: 160)])
+        check("the end of an arrow can still be pulled", arrow.startPoint == CGPoint(x: 120, y: 160) && canvas.annotations.count == 1)
+        // Handwriting: the dot of an i close to its line.
+        canvas.loadAnnotations([PenAnnotation(points: [CGPoint(x: 500, y: 100), CGPoint(x: 500, y: 130)], color: .systemRed, strokeWidth: 3)])
+        draw(editor, [CGPoint(x: 500, y: 137)])
+        check("a dot close to a line is a dot", canvas.annotations.count == 2)
+        canvas.selectAll()
+        draw(editor, [CGPoint(x: 650, y: 300)])
+        check("a click beside a selection only ends it", canvas.annotations.count == 2 && !canvas.hasSelection)
+        editor.window?.close()
+    }
+
+    private static func remembering(_ preferences: Preferences, _ open: (NSImage?, URL?) -> EditorWindowController) {
+        func isColor(_ color: NSColor, _ other: NSColor) -> Bool { zip(AnnotationStore.rgba(color), AnnotationStore.rgba(other)).allSatisfy { abs($0 - $1) < 0.06 } }
+        let first = open(nil, nil), canvas = first.testCanvas, state = first.testState
+        check("tools start red", isColor(canvas.currentColor, .systemRed) && canvas.currentStrokeWidth == 3)
+        state.tool = .annotate(.highlight)
+        check("the highlighter starts yellow", isColor(canvas.currentColor, .systemYellow))
+        check("choosing a tool is not a choice of color", preferences.toolStyles.isEmpty)
+        state.color = Color(nsColor: .systemGreen)
+        state.tool = .annotate(.rectangle)
+        check("each tool has its own color", isColor(canvas.currentColor, .systemRed))
+        state.color = Color(nsColor: .systemBlue)
+        canvas.onAdjustStrokeWidth?(1)
+        canvas.onAdjustStrokeWidth?(1)
+        draw(first, [CGPoint(x: 100, y: 100), CGPoint(x: 200, y: 200)])
+        let old = canvas.annotations.last as? RectangleAnnotation
+        check("and thickness", old?.strokeWidth == 5 && isColor(old?.color ?? .clear, .systemBlue))
+        state.tool = .annotate(.arrow)
+        check("the arrow is as it was", isColor(canvas.currentColor, .systemRed) && canvas.currentStrokeWidth == 3)
+        draw(first, [CGPoint(x: 100, y: 150)])
+        check("the dot shows the mark that is selected", old?.isSelected == true && isColor(NSColor(state.color), .systemBlue) && state.strokeWidth == 5)
+        draw(first, [CGPoint(x: 500, y: 100), CGPoint(x: 600, y: 200)])
+        let arrow = canvas.annotations.last
+        check("looking at an old mark changes nothing", arrow is ArrowAnnotation && isColor(arrow?.color ?? .clear, .systemRed) && arrow?.strokeWidth == 3)
+        // Changing an old text shows its color, and only as long as that takes.
+        canvas.addAnnotation(TextAnnotation(origin: CGPoint(x: 300, y: 400), text: "Old", color: .systemBlue, fontSize: 30))
+        state.tool = .annotate(.text)
+        for clicks in 1...2 { draw(first, [CGPoint(x: 310, y: 415)], clicks: clicks) }
+        canvas.testTyping?.insertText("er", replacementRange: NSRange(location: 3, length: 0))
+        let wasBlue = canvas.isEditingText && isColor(NSColor(state.color), .systemBlue)
+        canvas.commitTextEditing()
+        let changed = canvas.annotations.last as? TextAnnotation
+        check("after an old text the next one is red again", wasBlue && changed?.text == "Older" && isColor(changed?.color ?? .clear, .systemBlue) && isColor(canvas.currentColor, .systemRed) && isColor(NSColor(state.color), .systemRed))
+        for clicks in 1...2 { draw(first, [CGPoint(x: 310, y: 415)], clicks: clicks) }
+        canvas.cancelTextEditing()
+        check("also when nothing was changed", isColor(canvas.currentColor, .systemRed))
+        canvas.removeAnnotations(ids: Set([changed].compactMap { $0?.id }))
+        state.tool = .annotate(.arrow)
+
+        draw(first, [CGPoint(x: 100, y: 150)])
+        state.color = Color(nsColor: .systemPink)
+        canvas.deselectAll()
+        check("a new color for a rectangle is for rectangles", isColor(canvas.currentColor, .systemRed))
+        canvas.selectAll()
+        state.color = Color(nsColor: .black)
+        canvas.deselectAll()
+        check("a color for everything is only for that", isColor(canvas.currentColor, .systemRed))
+        state.backgroundPadding = 90
+        check("not saved at once", preferences.toolStyles.isEmpty && preferences.backgroundPadding == 48)
+        first.window?.close()
+        let second = open(nil, nil)
+        check("the next picture knows", preferences.toolStyles.keys.sorted() == ["highlight", "rectangle"] && isColor(second.testCanvas.currentColor, .systemRed), "\(preferences.toolStyles)")
+        second.testState.tool = .annotate(.rectangle)
+        check("the rectangle, too", isColor(second.testCanvas.currentColor, .systemPink) && second.testCanvas.currentStrokeWidth == 5)
+        second.testState.tool = .annotate(.highlight)
+        check("and the highlighter", isColor(second.testCanvas.currentColor, .systemGreen))
+        check("the border is remembered, the background is not", second.testCanvas.backgroundPadding == 90 && second.testState.background == .none)
+        second.window?.close()
+        check("looking around saves nothing", preferences.toolStyles.count == 2)
+
+        // A border that was chosen for another picture comes back with that
+        // one, and stays there.
+        let file = TestRun.folder.appendingPathComponent("border-\(UUID().uuidString).captura")
+        let framed = open(nil, file)
+        framed.testState.background = CaptureBackground.presets[1]
+        framed.testState.backgroundPadding = 30
+        framed.window?.close()
+        preferences.backgroundPadding = 100
+        let reopened = open(nil, file)
+        check("an old picture keeps its border", reopened.testCanvas.backgroundPadding == 30)
+        reopened.window?.close()
+        check("and does not change the next one", preferences.backgroundPadding == 100)
+        preferences.backgroundPadding = 48
+        preferences.toolStyles = [:]
+    }
+
+    private static func numbersAndText(_ open: (NSImage?, URL?) -> EditorWindowController) async {
+        let editor = open(nil, nil), canvas = editor.testCanvas
+        func numbers() -> [Int] { canvas.annotations.compactMap { ($0 as? NumberAnnotation)?.number }.sorted() }
+        editor.testState.tool = .annotate(.number)
+        draw(editor, [CGPoint(x: 100, y: 100)])
+        draw(editor, [CGPoint(x: 300, y: 100)])
+        canvas.performUndo()
+        draw(editor, [CGPoint(x: 500, y: 100)])
+        check("numbers go on after undo", numbers() == [1, 2], "\(numbers())")
+        canvas.performUndo()
+        canvas.performRedo()
+        draw(editor, [CGPoint(x: 300, y: 300)])
+        check("and after redo", numbers() == [1, 2, 3], "\(numbers())")
+        canvas.removeAnnotation(canvas.annotations[0])
+        draw(editor, [CGPoint(x: 100, y: 300)])
+        check("and after a delete", numbers() == [1, 2, 3], "\(numbers())")
+        canvas.deselectAll()
+        canvas.annotations[0].isSelected = true
+        canvas.duplicateSelected()
+        canvas.performUndo()
+        canvas.annotations[0].isSelected = true
+        canvas.duplicateSelected()
+        check("and with duplicates", numbers() == [1, 2, 3, 4], "\(numbers())")
+
+        // Text of several lines.
+        editor.testState.tool = .annotate(.text)
+        draw(editor, [CGPoint(x: 100, y: 400)])
+        guard let view = canvas.testTyping, let live = canvas.testTypedText else { return check("typing starts", false) }
+        check("the keys go to the text", editor.window?.firstResponder === view)
+        view.insertText("Check in", replacementRange: view.selectedRange())
+        let top = live.bounds.maxY
+        check("the text is where the click was", abs(live.bounds.midY - 400) < 2 && live.bounds.minX == 100, "\(live.bounds)")
+        view.keyDown(with: key("\r", kVK_Return, .shift))
+        check("the empty new line has room", live.bounds.height > 36 && canvas.isEditingText, "\(live.bounds)")
+        view.insertText("after 3 pm", replacementRange: view.selectedRange())
+        check("Shift-Return makes a new line below", live.text == "Check in\nafter 3 pm" && live.bounds.maxY > top - 1.5 && live.bounds.maxY < top + 0.5, "\(live.bounds.maxY), \(top)")
+        // The caret belongs to the letters that the canvas draws.
+        view.textColor = .black
+        let own = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+        view.cacheDisplay(in: view.bounds, to: own)
+        let mark = TextAnnotation(origin: .zero, text: live.text, color: .black, fontSize: live.fontSize)
+        let shown = cgImage(SamplePicture.draw(view.bounds.size) { context in
+            context.setShadow(offset: .zero, blur: 0, color: nil)
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            mark.draw(in: context, imageSize: view.bounds.size)
+        })
+        func rows(_ image: CGImage) -> [Int] { // where letters begin and end, in points
+            let data = pixels(image), scale = image.height / Int(view.bounds.height)
+            let dark = (0..<image.height).map { y in (0..<image.width).contains { data[(y * image.width + $0) * 4 + 3] > 200 } }
+            return dark.indices.dropFirst().filter { dark[$0] != dark[$0 - 1] }.map { $0 / max(scale, 1) }
+        }
+        let typed = own.cgImage.map(rows) ?? [], painted = rows(shown)
+        check("typing and the mark have the same lines", !typed.isEmpty && typed.count == painted.count && zip(typed, painted).allSatisfy { abs($0 - $1) <= 1 }, "\(typed) \(painted)")
+        let before = live.bounds
+        view.keyDown(with: key("\r", kVK_Return))
+        let done = canvas.annotations.last as? TextAnnotation
+        check("Return finishes, and nothing moves", !canvas.isEditingText && done?.bounds == before && done?.text == "Check in\nafter 3 pm")
+        check("and the keys belong to the tools again", editor.window?.firstResponder === canvas)
+
+        draw(editor, [CGPoint(x: 120, y: 395)])
+        check("a click selects text", done?.isSelected == true && !canvas.isEditingText)
+        draw(editor, [CGPoint(x: 120, y: 395)], clicks: 2)
+        check("two clicks change it", canvas.isEditingText && canvas.testTyping?.string == "Check in\nafter 3 pm" && canvas.testTypedText?.bounds == before)
+        let steps = canvas.undoActions.count
+        draw(editor, [CGPoint(x: 600, y: 300)])
+        check("a click elsewhere finishes", !canvas.isEditingText && canvas.annotations.last === done && canvas.undoActions.count == steps)
+        draw(editor, [CGPoint(x: 600, y: 300)])
+        canvas.testTyping?.insertText("A\n\n", replacementRange: NSRange(location: 0, length: 0))
+        editor.testState.color = Color(nsColor: .systemGreen)
+        editor.testState.tool = .annotate(.arrow)
+        let last = canvas.annotations.last as? TextAnnotation
+        check("another tool finishes, too", !canvas.isEditingText && last?.text == "A" && last.map { $0.color.usingColorSpace(.sRGB)!.greenComponent > 0.6 } == true)
+        let saved = canvas.annotations.compactMap(AnnotationStore.encode).compactMap(AnnotationStore.decode)
+        check("lines are kept when saved", (saved.first { ($0 as? TextAnnotation)?.text == "Check in\nafter 3 pm" })?.bounds == before)
+        editor.window?.close()
+
+        // A tall page is seen from far away.
+        let tall = open(NSImage(cgImage: Self.canvas(1000, 6000) { $0.setFillColor(.white); $0.fill(CGRect(x: 0, y: 0, width: 1000, height: 6000)) }, size: NSSize(width: 1000, height: 6000)), nil)
+        let page = tall.testCanvas
+        check("everything starts larger on a tall page", page.markScale == 2.5 && page.currentStrokeWidth == 7.5 && page.currentArrowHeadLength == 45)
+        tall.testState.tool = .annotate(.number)
+        draw(tall, [CGPoint(x: 500, y: 3000)])
+        let large = page.annotations.last as? NumberAnnotation
+        check("numbers, too", large?.badgeRect.width == 70)
+        let kept = large.flatMap { AnnotationStore.encode($0) }.flatMap(AnnotationStore.decode) as? NumberAnnotation
+        check("their size is kept", kept?.badgeRect == large?.badgeRect && (large?.duplicated() as? NumberAnnotation)?.badgeRect.width == 70)
+        tall.testState.tool = .annotate(.text)
+        draw(tall, [CGPoint(x: 200, y: 1000)])
+        check("and text", page.testTypedText?.fontSize == 40)
+        tall.window?.close()
+        check("normal pictures stay as they are", canvas.markScale == 1)
+    }
+
+    private static func keysInTheEditor(_ open: (NSImage?, URL?) -> EditorWindowController) {
+        let editor = open(nil, nil), canvas = editor.testCanvas
+        // A Russian keyboard: other letters, the same keys. What they are for
+        // depends on the Latin keyboard of this Mac.
+        for (letter, code) in [("\u{0437}", kVK_ANSI_P), ("\u{043A}", kVK_ANSI_R), ("\u{0442}", kVK_ANSI_N)] {
+            let event = key(letter, code), tool = AnnotationTool.tool(forKey: KeyNames.latin(event))
+            editor.testState.tool = .crop
+            let used = editor.testKey(event)
+            check("the key \(letter) works", tool == nil || used && editor.testState.tool == .annotate(tool!), "\(KeyNames.latin(event))")
+        }
+        canvas.addAnnotation(RectangleAnnotation(bounds: CGRect(x: 10, y: 10, width: 50, height: 50), color: .systemRed, strokeWidth: 3))
+        let undo = key("\u{044F}", kVK_ANSI_Z, .command)
+        if KeyNames.latin(undo) == "z" { check("Command keys, too", editor.testKey(undo) && canvas.annotations.isEmpty) }
+        check("minus on a French keyboard is not a 6", editor.testKey(key("-", kVK_ANSI_6, .command)))
+
+        // Plain Delete is for the mark, Command-Delete for the screenshot.
+        var deleted = 0
+        check("without Recents there is nothing to delete", editor.testKey(key("\u{7F}", kVK_Delete, .command)) && canvas.window != nil)
+        editor.onDelete = { deleted += 1 }
+        canvas.addAnnotation(RectangleAnnotation(bounds: CGRect(x: 10, y: 10, width: 50, height: 50), color: .systemRed, strokeWidth: 3))
+        canvas.selectAll()
+        _ = editor.testKey(key("\u{7F}", kVK_Delete))
+        check("Delete only removes the mark", canvas.annotations.isEmpty && deleted == 0)
+        editor.window?.close()
+
+        let file = TestRun.folder.appendingPathComponent("delete-\(UUID().uuidString).captura")
+        let bad = open(nil, file)
+        var previews = 0
+        bad.onDelete = { deleted += 1 }
+        bad.onExportPreview = { _ in previews += 1 }
+        bad.testCanvas.addAnnotation(RectangleAnnotation(bounds: CGRect(x: 10, y: 10, width: 50, height: 50), color: .systemRed, strokeWidth: 3))
+        _ = bad.testKey(key("\u{7F}", kVK_Delete, .command))
+        check("Command-Delete throws the screenshot away", deleted == 1 && previews == 0 && !FileManager.default.fileExists(atPath: file.path))
+    }
+
+    private static func spoken(_ open: (NSImage?, URL?) -> EditorWindowController) {
+        let editor = open(nil, nil), canvas = editor.testCanvas
+        canvas.addAnnotations([
+            BlurAnnotation(bounds: CGRect(x: 50, y: 50, width: 100, height: 40)),
+            ArrowAnnotation(start: CGPoint(x: 200, y: 100), end: CGPoint(x: 300, y: 200), color: .systemRed, strokeWidth: 3),
+            TextAnnotation(origin: CGPoint(x: 100, y: 300), text: "Check in\nafter 3 pm", color: .systemRed),
+            NumberAnnotation(target: CGPoint(x: 500, y: 200), badgeCenter: CGPoint(x: 540, y: 240), number: 2, color: .systemRed),
+        ])
+        func elements() -> [PaintedElement] { (canvas.accessibilityChildren() ?? []).compactMap { $0 as? PaintedElement } }
+        let names = elements().map { $0.accessibilityLabel() ?? "" }
+        check("marks have names for VoiceOver", names == ["Cover", "Arrow", "Text: Check in after 3 pm", "Number 2"], "\(names)")
+        let frame = elements()[0].accessibilityFrame(), expected = editor.window!.convertToScreen(canvas.convert(CGRect(x: 50, y: 50, width: 100, height: 40), to: nil))
+        check("and a place on the screen", frame == expected && frame.width > 0, "\(frame)")
+        check("VoiceOver finds the picture in the window", canvas.enclosingScrollView?.accessibilityChildren()?.contains { ($0 as? NSView) === canvas } == true)
+        check("they stay the same elements", zip(elements(), elements()).allSatisfy { $0 === $1 })
+        check("one can be selected", elements()[1].accessibilityPerformPress() && canvas.annotations[1].isSelected && elements()[1].isAccessibilitySelected())
+        check("and deleted", elements()[0].accessibilityPerformDelete() && canvas.annotations.count == 3 && elements().count == 3)
+        canvas.performUndo()
+        check("with undo", elements().count == 4)
+        let actions = elements()[1].accessibilityCustomActions()?.map(\.name) ?? []
+        check("both are offered", actions == ["Select", "Delete"])
+        editor.previewCropSelection()
+        let buttons = elements()
+        check("the buttons of the crop are buttons", buttons.map { $0.accessibilityLabel() ?? "" } == ["Cancel", "Crop"] && buttons.allSatisfy { $0.accessibilityRole() == .button && $0.accessibilityFrame().width > 0 })
+        _ = buttons.last?.accessibilityPerformPress()
+        check("Crop crops", canvas.image.size == NSSize(width: 440, height: 250), "\(canvas.image.size)")
+        editor.window?.close()
+    }
+
+    // MARK: - Joined pictures
+
+    private static func joining(_ preferences: Preferences) async {
+        // Four colors, so it can be seen what is where.
+        func plain(_ size: NSSize, _ hex: Int, density: CGFloat = 2) -> NSImage {
+            NSImage(cgImage: Self.canvas(Int(size.width * density), Int(size.height * density)) { context in
+                context.setFillColor(Design.hex(hex).cgColor)
+                context.fill(CGRect(x: 0, y: 0, width: 5000, height: 5000))
+            }, size: size)
+        }
+        func color(_ image: NSImage, _ x: CGFloat, _ y: CGFloat) -> Int {
+            let image2 = cgImage(image), scale = CGFloat(image2.width) / image.size.width
+            guard let part = image2.cropping(to: CGRect(x: (x * scale).rounded(.down), y: CGFloat(image2.height) - 1 - (y * scale).rounded(.down), width: 1, height: 1)) else { return -1 }
+            let data = pixels(part)
+            return Int(data[0]) << 16 | Int(data[1]) << 8 | Int(data[2])
+        }
+        let green = plain(NSSize(width: 400, height: 300), 0x20A040), blue = plain(NSSize(width: 200, height: 100), 0x2040C0, density: 1), white = 0x20A040
+        let canvas = EditorCanvasView(image: green)
+        let arrow = ArrowAnnotation(start: CGPoint(x: 40, y: 40), end: CGPoint(x: 200, y: 100), color: .systemRed, strokeWidth: 3)
+        canvas.addAnnotation(arrow)
+        canvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 300, y: 200, width: 60, height: 60), color: .black))
+        let alone = cgImage(canvas.renderFinalImage())
+        for (side, size, origin, middle) in [
+            (EditorCanvasView.Side.right, NSSize(width: 616, height: 300), CGPoint.zero, CGPoint(x: 516, y: 250)),
+            (.left, NSSize(width: 616, height: 300), CGPoint(x: 216, y: 0), CGPoint(x: 100, y: 250)),
+            (.top, NSSize(width: 400, height: 416), .zero, CGPoint(x: 100, y: 366)),
+            (.bottom, NSSize(width: 400, height: 416), CGPoint(x: 0, y: 116), CGPoint(x: 100, y: 50)),
+        ] {
+            check("\(side): the pictures are joined", canvas.join(blue, at: side) && canvas.image.size == size && cgImage(canvas.image).width == Int(size.width) * 2, "\(canvas.image.size)")
+            check("\(side): the new one is there", color(canvas.image, middle.x, middle.y) == 0x2040C0, String(format: "%06X", color(canvas.image, middle.x, middle.y)))
+            check("\(side): the gap has the color of the edge", color(canvas.image, side == .right ? 408 : side == .left ? 208 : 300, side == .top ? 308 : side == .bottom ? 108 : 290) == white)
+            let part = cgImage(canvas.renderFinalImage()).cropping(to: CGRect(x: origin.x * 2, y: (size.height - origin.y - 300) * 2, width: 800, height: 600))!
+            check("\(side): the old one and its marks did not change", meanError(part, alone) == 0)
+            canvas.performUndo()
+            check("\(side): undo brings the old one back", canvas.image === green && canvas.capture === green && arrow.startPoint == CGPoint(x: 40, y: 40) && meanError(cgImage(canvas.renderFinalImage()), alone) == 0)
+        }
+        canvas.performRedo()
+        check("redo joins again", canvas.image.size.height == 416 && arrow.startPoint == CGPoint(x: 40, y: 156))
+        canvas.performUndo()
+        check("only as large as a Mac can take", !canvas.join(NSImage(size: NSSize(width: 40_000, height: 10), flipped: false) { _ in true }, at: .right) && canvas.image === green)
+        check("the side goes by the nearest edge", [CGPoint(x: 10, y: 150), CGPoint(x: 200, y: 290), CGPoint(x: 200, y: 10), CGPoint(x: 200, y: 150), CGPoint(x: 390, y: 150), CGPoint(x: -50, y: 150)].map(canvas.side) == [.left, .top, .bottom, .right, .right, .left])
+
+        // What a crop cut off stays away.
+        canvas.addAnnotation(LineAnnotation(start: CGPoint(x: 350, y: 20), end: CGPoint(x: 390, y: 20), color: .systemRed, strokeWidth: 4))
+        canvas.mode = .crop
+        canvas.setCropSelection(CGRect(x: 0, y: 0, width: 320, height: 300))
+        canvas.applyCrop()
+        _ = canvas.join(blue, at: .right)
+        check("marks beside a crop do not come back", canvas.annotations.count == 2 && canvas.annotations.last?.bounds.maxX == 320 && canvas.renderFinalImage().size == NSSize(width: 536, height: 300), "\(canvas.annotations.count) \(canvas.renderFinalImage().size)")
+        canvas.performUndo()
+        canvas.performUndo()
+        check("undo does bring them back", canvas.annotations.count == 3 && canvas.image === green && canvas.annotations[1].bounds.maxX == 360)
+
+        // A strip that is left of a large blur stays as strong as it was.
+        let strong = EditorCanvasView(image: green)
+        strong.addAnnotation(BlurAnnotation(bounds: CGRect(x: 20, y: 100, width: 360, height: 110)))
+        strong.mode = .crop
+        strong.setCropSelection(CGRect(x: 0, y: 140, width: 400, height: 40))
+        strong.applyCrop()
+        _ = strong.join(blue, at: .right)
+        let strip = strong.annotations.first as? BlurAnnotation
+        check("a blur that was cut stays as strong", strip?.bounds.height == 40 && strip?.blockSize == 44, "\(strip?.bounds ?? .zero) \(strip?.blockSize ?? 0)")
+
+        // From the clipboard, and into Recents.
+        let previous = Clipboard.pasteboard, board = NSPasteboard(name: .init("captura-test-\(UUID().uuidString)"))
+        Clipboard.pasteboard = board
+        defer { Clipboard.pasteboard = previous; board.releaseGlobally() }
+        let history = HistoryService()
+        guard let older = history.record(Capture(image: green, source: "First", shadowMargin: 40)) else { return check("recorded", false) }
+        check("the margin is known before the file is there", history.shadowMargin(of: older) == 40)
+        try? await Task.sleep(for: .seconds(1.1)) // dates of files are compared
+        let newer = history.record(Capture(image: blue, source: "Second"))
+        await wait { FileManager.default.fileExists(atPath: newer?.url.path ?? "") && history.shadowMargin(of: older) == 40 }
+        func open(_ item: HistoryItem) -> EditorWindowController {
+            let editor = EditorWindowController(
+                image: history.image(for: item)!, ocrService: OCRService(), preferences: preferences,
+                documentURL: history.documentURL(for: item), shadowMargin: history.shadowMargin(of: item), copiesOnOpen: false
+            )
+            editor.onExportPreview = { history.updateThumbnail(forCaptureAt: item.url, from: $0) }
+            editor.onCaptureChanged = { history.replacePicture(of: item, with: $0, shadowMargin: $1) }
+            editor.isKept = { history.items.contains { $0.id == item.id } }
+            return editor
+        }
+        func date(_ item: HistoryItem) -> Date? { try? FileManager.default.attributesOfItem(atPath: item.url.path)[.modificationDate] as? Date }
+        let original = try? Data(contentsOf: older.url), taken = date(older)
+        let first = open(older), paste = key("v", kVK_ANSI_V, .command)
+        board.clearContents()
+        board.setString("words", forType: .string)
+        _ = first.testKey(paste)
+        check("words are not a picture", first.testCanvas.image.size == green.size && first.testState.toast?.message == "There is no picture to paste")
+        Clipboard.copy(plain(NSSize(width: 150, height: 300), 0xC04020), options: .init())
+        _ = first.testKey(paste)
+        check("a copied picture can be pasted", first.testCanvas.image.size == NSSize(width: 566, height: 300) && first.testCanvas.shadowMargin == 0, "\(first.testCanvas.image.size)")
+        first.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 430, y: 100, width: 100, height: 100), color: .black))
+        await wait { (try? Data(contentsOf: older.url)) != original }
+        check("it is kept while the editor is open", history.image(for: older)?.size == NSSize(width: 566, height: 300))
+        first.window?.close()
+        let second = open(older)
+        check("a joined picture can be opened again", second.testCanvas.image.size == NSSize(width: 566, height: 300) && color(second.testCanvas.image, 500, 50) == 0xC04020 && second.testCanvas.annotations.first?.bounds.minX == 430)
+        check("without the margin of a window", history.shadowMargin(of: older) == 0)
+        check("it keeps its place in Recents", taken != nil && abs(date(older)!.timeIntervalSince(taken!)) < 0.01, "\(taken?.timeIntervalSince1970 ?? 0) \(date(older)?.timeIntervalSince1970 ?? 0)")
+        check("nothing is left beside it", (try? FileManager.default.contentsOfDirectory(atPath: older.url.deletingLastPathComponent().path))?.contains { $0.hasPrefix(".First") || $0.contains("First") && !$0.hasSuffix(".png") && !$0.hasSuffix(".captura") } == false)
+        let shared = history.exportURL(for: older).flatMap(NSImage.init(contentsOf:))
+        check("dragging it out gives both pictures", shared.map { color($0, 450, 150) } == 0 && shared?.size.width == 566, "\(shared?.size ?? .zero)")
+        // A crop of it, and another picture on the left of that.
+        second.testCanvas.mode = .crop
+        second.testCanvas.setCropSelection(CGRect(x: 366, y: 0, width: 200, height: 300))
+        second.testCanvas.applyCrop()
+        second.join(blue, at: .left)
+        second.window?.close() // at once: the file is still being made
+        let third = open(older)
+        check("also when it is closed at once", third.testCanvas.image.size == NSSize(width: 416, height: 300) && color(third.testCanvas.image, 100, 250) == 0x2040C0 && third.testCanvas.annotations.first?.bounds == CGRect(x: 280, y: 100, width: 100, height: 100), "\(third.testCanvas.image.size) \(third.testCanvas.annotations.map(\.bounds))")
+
+        // Undo after it was written writes the old one again.
+        third.join(blue, at: .bottom)
+        await wait { history.image(for: older)?.size.height == 416 }
+        let written = history.image(for: older)?.size
+        third.testCanvas.performUndo()
+        third.window?.close()
+        check("undo also counts for Recents", written?.height == 416 && history.image(for: older)?.size == NSSize(width: 416, height: 300), "\(written ?? .zero) \(history.image(for: older)?.size ?? .zero)")
+
+        // Faster than the first file is written.
+        guard let quick = history.record(Capture(image: green, source: "Quick", shadowMargin: 40)) else { return }
+        let fast = open(quick)
+        fast.join(blue, at: .right)
+        fast.window?.close()
+        try? await Task.sleep(for: .seconds(1))
+        check("the first file does not come back over it", history.image(for: quick)?.size.width == 616 && history.shadowMargin(of: quick) == 0 && history.items.contains { $0.id == quick.id })
+
+        // A cut-out subject: trimmed and see-through, on a capture that stays whole.
+        guard let cut = history.record(Capture(image: green, source: "Cut", shadowMargin: 40)) else { return }
+        await wait { history.shadowMargin(of: cut) == 40 }
+        let lift = open(cut)
+        lift.testCanvas.applyImageTransition(to: NSImage(cgImage: Self.canvas(200, 200, alpha: true) { $0.fillEllipse(in: CGRect(x: 50, y: 50, width: 100, height: 100)) }, size: NSSize(width: 100, height: 100)), shiftingAnnotationsBy: CGPoint(x: 150, y: 100))
+        lift.join(blue, at: .right)
+        let flat = lift.testCanvas.image.size, isOpaque = !lift.testCanvas.imageHasTransparency
+        lift.window?.close()
+        let whole = open(cut)
+        check("a cut-out can be joined and opened again", flat == NSSize(width: 316, height: 100) && isOpaque && whole.testCanvas.image.size == flat && whole.testCanvas.frameOrigin == .zero && whole.testCanvas.shadowMargin == 0, "\(flat) \(whole.testCanvas.image.size)")
+        whole.window?.close()
+
+        // Dropped files, and what is not a picture.
+        let photo = TestRun.folder.appendingPathComponent("photo.png"), note = TestRun.folder.appendingPathComponent("note.txt")
+        try? ImageEncoder.losslessPNG(for: cgImage(blue), pointSize: blue.size)?.write(to: photo)
+        try? Data("note".utf8).write(to: note)
+        board.clearContents()
+        board.writeObjects([photo as NSURL])
+        check("a picture file can be dropped", EditorWindowController.picture(on: board)?.size == blue.size)
+        board.clearContents()
+        board.writeObjects([note as NSURL])
+        check("another file cannot", EditorWindowController.picture(on: board) == nil)
+
+        // The drop itself, without a mouse.
+        let target = EditorWindowController(image: green, ocrService: OCRService(), preferences: preferences, copiesOnOpen: false)
+        target.window?.layoutIfNeeded()
+        let view = target.testCanvas
+        guard let scroll = view.enclosingScrollView else { return check("the canvas is in the window", false) }
+        let drag = FakeDrag(board: board, location: view.convert(CGPoint(x: 5, y: 150), to: nil))
+        check("the note is refused", scroll.draggingEntered(drag).isEmpty && view.landing == nil && !scroll.performDragOperation(drag))
+        board.clearContents()
+        board.writeObjects([photo as NSURL])
+        check("the picture is welcome, on the left", scroll.draggingEntered(drag) == .copy && view.landing?.side == .left)
+        drag.draggingLocation = view.convert(CGPoint(x: 200, y: 295), to: nil)
+        check("the frame follows the pointer", scroll.draggingUpdated(drag) == .copy && view.landing?.side == .top)
+        scroll.draggingExited(drag)
+        check("and goes with it", view.landing == nil)
+        _ = scroll.draggingEntered(drag)
+        check("dropping it joins it on top", scroll.performDragOperation(drag) && view.image.size == NSSize(width: 400, height: 416) && view.landing == nil)
+        target.window?.close()
+
+        // Thrown away before its file was written.
+        guard let gone = history.record(Capture(image: green, source: "Gone")) else { return }
+        history.delete(gone)
+        try? await Task.sleep(for: .seconds(1))
+        check("what was thrown away stays away", !FileManager.default.fileExists(atPath: gone.url.path))
+
+        // Thrown away in Recents while its editor is open.
+        let left = open(cut)
+        left.join(blue, at: .right)
+        left.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 10, y: 10, width: 50, height: 50)))
+        history.delete(cut)
+        check("a deleted picture is not written again", !history.replacePicture(of: cut, with: Data([1]), shadowMargin: 0))
+        left.window?.close()
+        check("not by its editor either", !FileManager.default.fileExists(atPath: cut.url.path) && !FileManager.default.fileExists(atPath: history.documentURL(for: cut).path))
     }
 
     private static func recordingFiles() async {
@@ -925,5 +1927,33 @@ enum RegressionTests {
         let frame = try await generator.image(at: CMTime(seconds: duration * 0.8, preferredTimescale: 600)).image
         check("frames can be read near the end", frame.width > 0)
     }
+}
+
+/// A picture held over a window, for the tests.
+private final class FakeDrag: NSObject, NSDraggingInfo {
+    let draggingPasteboard: NSPasteboard
+    var draggingLocation: NSPoint
+
+    init(board: NSPasteboard, location: NSPoint) {
+        draggingPasteboard = board
+        draggingLocation = location
+    }
+
+    let draggingDestinationWindow: NSWindow? = nil
+    let draggingSourceOperationMask = NSDragOperation.every
+    let draggedImageLocation = NSPoint.zero
+    let draggedImage: NSImage? = nil
+    let draggingSource: Any? = nil
+    let draggingSequenceNumber = 1
+    var draggingFormation = NSDraggingFormation.default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    let springLoadingHighlight = NSSpringLoadingHighlight.none
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func resetSpringLoading() {}
+    func enumerateDraggingItems(
+        options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+        searchOptions: [NSPasteboard.ReadingOptionKey: Any], using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+    ) {}
 }
 #endif

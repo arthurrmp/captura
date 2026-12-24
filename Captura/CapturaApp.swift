@@ -406,23 +406,20 @@ final class AppState: ObservableObject {
         let item = historyService.record(capture)
         let saving = preferences.autoSaveToFolder ? Task { await save(image, name: capture.name) } : nil
         guard let item, !preferences.openEditorAfterCapture else {
-            let controller = openEditor(with: image, documentURL: item.map(historyService.documentURL))
-            if let item {
-                controller.onExportPreview = { [weak self] rendered in
-                    self?.historyService.updateThumbnail(forCaptureAt: item.url, from: rendered)
-                }
-            }
+            let controller = openEditor(with: image, documentURL: item.map(historyService.documentURL), shadowMargin: capture.shadowMargin)
+            if let item { connect(controller, to: item) }
             return
         }
         let isCopied = preferences.copyToClipboardAfterCapture
-        if isCopied { Clipboard.copy(image, options: preferences.clipboardOptions) }
+        let document = historyService.documentURL(for: item)
+        if isCopied { Clipboard.copy(image, of: document, options: preferences.clipboardOptions) }
         let card = CaptureCard.show(
             image, isCopied: isCopied, isSaving: saving != nil, folder: preferences.saveDirectory.lastPathComponent,
             actions: .init(
                 edit: { [weak self] in self?.openFromHistory(item) },
                 copy: { [weak self] in
                     guard let self else { return }
-                    Clipboard.copy(image, options: preferences.clipboardOptions)
+                    Clipboard.copy(image, of: document, options: preferences.clipboardOptions)
                     HUD.show(icon: "doc.on.doc.fill", "Picture copied")
                 },
                 save: { [weak self] in await self?.save(image, name: capture.name) },
@@ -680,10 +677,10 @@ final class AppState: ObservableObject {
     }
 
     @discardableResult
-    func openEditor(with image: NSImage, documentURL: URL? = nil, isNewCapture: Bool = true) -> EditorWindowController {
+    func openEditor(with image: NSImage, documentURL: URL? = nil, shadowMargin: CGFloat = 0, isNewCapture: Bool = true) -> EditorWindowController {
         let controller = EditorWindowController(
             image: image, ocrService: ocrService, preferences: preferences,
-            documentURL: documentURL, copiesOnOpen: isNewCapture
+            documentURL: documentURL, shadowMargin: shadowMargin, copiesOnOpen: isNewCapture
         )
         controller.showWindow(nil)
         return controller
@@ -706,9 +703,22 @@ final class AppState: ObservableObject {
             HUD.show(icon: "exclamationmark.triangle", "Capture file is missing")
             return
         }
-        let controller = openEditor(with: image, documentURL: document, isNewCapture: false)
-        controller.onExportPreview = { [weak self] rendered in
+        let controller = openEditor(with: image, documentURL: document, shadowMargin: historyService.shadowMargin(of: item), isNewCapture: false)
+        connect(controller, to: item)
+    }
+
+    /// What happens in the editor also happens to the picture in Recents.
+    private func connect(_ editor: EditorWindowController, to item: HistoryItem) {
+        editor.onExportPreview = { [weak self] rendered in
             self?.historyService.updateThumbnail(forCaptureAt: item.url, from: rendered)
+        }
+        editor.onCaptureChanged = { [weak self] data, margin in
+            self?.historyService.replacePicture(of: item, with: data, shadowMargin: margin) ?? false
+        }
+        editor.isKept = { [weak self] in self?.historyService.items.contains { $0.id == item.id } ?? false }
+        editor.onDelete = { [weak self] in
+            self?.historyService.delete(item)
+            HUD.show(icon: "trash", "Moved to the Trash")
         }
     }
 

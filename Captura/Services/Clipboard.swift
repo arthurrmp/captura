@@ -8,27 +8,40 @@ import AppKit
 /// is made in the background; pasting very quickly just waits for it.
 @MainActor
 enum Clipboard {
-    private static var current: Promise?
-    private static var changeCount = -1
+    /// What Captura put there last. `picture` says which capture it shows.
+    private static var last: (promise: Promise, picture: URL?, pasteboard: NSPasteboard, changeCount: Int)?
 
-    static func copy(_ image: NSImage, options: ImageEncoder.Options, to pasteboard: NSPasteboard = .general) {
+    /// Test runs have one of their own: they must not touch what someone copied.
+    static var pasteboard: NSPasteboard = TestRun.isActive
+        ? NSPasteboard(name: .init("captura-test-\(ProcessInfo.processInfo.processIdentifier)")) : .general
+
+    static func copy(_ image: NSImage, of picture: URL? = nil, options: ImageEncoder.Options, to board: NSPasteboard? = nil) {
+        let pasteboard = board ?? pasteboard
         guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
         let promise = Promise(source, pointSize: image.size, options: options)
         let item = NSPasteboardItem()
         item.setDataProvider(promise, forTypes: [.png])
         pasteboard.clearContents()
         pasteboard.writeObjects([item])
-        guard pasteboard == .general else { return }
-        current = promise
-        changeCount = pasteboard.changeCount
+        last = (promise, picture, pasteboard, pasteboard.changeCount)
+    }
+
+    static func copy(_ text: String) {
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+    }
+
+    /// True while nothing else was copied since Captura put `picture` there.
+    static func holds(_ picture: URL) -> Bool {
+        guard let last else { return false }
+        return last.picture == picture && last.pasteboard == pasteboard && last.changeCount == pasteboard.changeCount
     }
 
     /// A promise dies with the app; before quitting it becomes real data.
     static func settle() {
-        let pasteboard = NSPasteboard.general
-        guard let current, pasteboard.changeCount == changeCount, let data = current.wait() else { return }
-        pasteboard.clearContents()
-        pasteboard.setData(data, forType: .png)
+        guard let last, last.pasteboard.changeCount == last.changeCount, let data = last.promise.wait() else { return }
+        last.pasteboard.clearContents()
+        last.pasteboard.setData(data, forType: .png)
     }
 
     private final class Promise: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable {
