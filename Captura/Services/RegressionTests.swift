@@ -257,7 +257,6 @@ enum RegressionTests {
         key(kVK_RightArrow, .shift)
         mouse(.leftMouseDragged, 303, 296)
         mouse(.leftMouseUp, 303, 296)
-        // Shift also makes a square; the last mouse event has no Shift.
         let wanted = NSRect(x: 100 + pixel, y: 100 + 10 * pixel, width: 200 + 8 * pixel, height: 200 - 20 * pixel)
         check("arrow keys move by one pixel, or ten", picked == [wanted], "\(picked), wanted \(wanted)")
 
@@ -269,6 +268,57 @@ enum RegressionTests {
         mouse(.leftMouseDown, 400, 400)
         mouse(.leftMouseUp, 401, 400)
         check("Option while clicking a window is noticed", flipped == [true] && clicked == [false] && picked.isEmpty)
+        for flags in [NSEvent.ModifierFlags.option, []] {
+            open()
+            mouse(.leftMouseDown, 400, 400, flags)
+            mouse(.leftMouseDragged, 402, 402, flags)
+            mouse(.leftMouseUp, 402, 402, flags)
+            check("a shaking hand still clicks the window", clicked == [flags == .option] && picked.isEmpty, "\(clicked), \(picked)")
+        }
+        open()
+        mouse(.leftMouseDown, 400, 400)
+        mouse(.leftMouseDragged, 440, 440)
+        mouse(.leftMouseDragged, 401, 400)
+        mouse(.leftMouseUp, 401, 400)
+        check("a drag that comes back picks nothing", clicked.isEmpty && picked.isEmpty)
+        open()
+        mouse(.leftMouseDown, 400, 400)
+        for _ in 0..<6 { key(kVK_RightArrow); key(kVK_UpArrow) }
+        mouse(.leftMouseUp, 400, 400)
+        check("a tiny area drawn with the arrow keys counts", clicked.isEmpty && picked == [NSRect(x: 400, y: 400, width: 6 * pixel, height: 6 * pixel)], "\(picked)")
+
+        // Shift and an arrow key: ten pixels, and the shape stays.
+        func shift(_ isDown: Bool) {
+            NSEvent.keyEvent(
+                with: .flagsChanged, location: .zero, modifierFlags: isDown ? .shift : [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(kVK_Shift)
+            ).map(view.flagsChanged)
+        }
+        for letsGoFirst in [false, true] {
+            open()
+            mouse(.leftMouseDown, 100, 100)
+            mouse(.leftMouseDragged, 400, 200)
+            shift(true)
+            // The hand on the button is never quite still.
+            mouse(.leftMouseDragged, 401, 200, .shift)
+            mouse(.leftMouseDragged, 400, 200, .shift)
+            key(kVK_RightArrow, .shift)
+            if letsGoFirst { shift(false) }
+            mouse(.leftMouseUp, 400, 200, letsGoFirst ? [] : .shift)
+            check("Shift with an arrow key keeps the shape", picked == [NSRect(x: 100, y: 100, width: 300 + 10 * pixel, height: 100)], "\(picked)")
+        }
+        open()
+        mouse(.leftMouseDown, 100, 100, .shift)
+        mouse(.leftMouseDragged, 300, 180, .shift)
+        key(kVK_RightArrow, .shift)
+        mouse(.leftMouseUp, 300, 180, .shift)
+        check("a square stays a square", picked == [NSRect(x: 100, y: 100, width: 200 + 10 * pixel, height: 200 + 10 * pixel)], "\(picked)")
+        open()
+        mouse(.leftMouseDown, 100, 100)
+        mouse(.leftMouseDragged, 400, 200)
+        shift(true)
+        mouse(.leftMouseUp, 400, 200, .shift)
+        check("Shift alone still makes a square", picked == [NSRect(x: 100, y: 100, width: 300, height: 300)], "\(picked)")
 
         // The first moment of the flash.
         func flash(calm: Bool) -> CGFloat {

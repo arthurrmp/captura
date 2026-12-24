@@ -473,12 +473,13 @@ final class AppState: ObservableObject {
     }
 
     /// Always the whole screen at once, also when a selection is up.
-    private func fullscreenHotkey() {
+    func fullscreenHotkey() {
         if captureService.isSelectionActive {
-            // The screen may stand still: the picture is the one people see.
-            guard CaptureModePicker.selectedMode != .photo else { return captureService.pickWholeScreen() }
+            let frozen = captureService.frozenScreen
             captureService.dismissSelectionUI()
             CaptureModePicker.hide()
+            // The screen stood still: the picture is the one people saw.
+            if let frozen { return take(frozen) }
         }
         startFullscreenCapture()
     }

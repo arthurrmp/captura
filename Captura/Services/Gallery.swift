@@ -531,6 +531,33 @@ enum Gallery {
         service.dismissSelectionUI()
         await wait(0.3)
 
+        // The shortcut for the whole screen, while the screen stands still and
+        // an area is half done: the picture is the still. In this run the
+        // still is made up, so the real screen would look different.
+        let preferences = state.preferences
+        preferences.copyToClipboardAfterCapture = false
+        preferences.autoSaveToFolder = false
+        preferences.openEditorAfterCapture = false
+        CaptureCard.testPointer = .zero
+        for mode in [CaptureMode.photo, .text] {
+            mode == .photo ? state.startPhoto() : state.startOCRCapture()
+            await wait(0.5)
+            let count = state.historyService.items.count
+            overlay?.externalDrag(.began, at: NSPoint(x: 100, y: 100), modifiers: [])
+            overlay?.externalDrag(.moved, at: NSPoint(x: 300, y: 300), modifiers: [])
+            state.fullscreenHotkey()
+            for _ in 0..<50 where state.historyService.items.count == count { await wait(0.1) }
+            let taken = state.historyService.items.first.flatMap(state.historyService.image)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            let isStill = taken.flatMap { taken in FrozenScreens.testStill.map { still in
+                taken.width == still.width && zip(rgba(taken), rgba(ImageEncoder.normalized(still))).allSatisfy { abs(Int($0) - Int($1)) <= 1 }
+            } } == true
+            check("the whole screen shortcut takes the frozen screen, from \(mode)", state.historyService.items.count == count + 1 && isStill)
+            check("and the selection is gone, from \(mode)", overlay == nil && !service.isSelectionActive && bar == nil)
+            CaptureCard.close()
+            await wait(0.3)
+        }
+        CaptureCard.testPointer = nil
+
         // What a drag and a click pick. Nothing is captured here.
         var picked: [CaptureTarget?] = []
         func choose(_ act: (SelectionOverlayView) async -> Void) async -> CaptureTarget? {

@@ -127,6 +127,10 @@ final class CaptureService {
     /// The same as the button in the message, for the screen with the pointer.
     func pickWholeScreen() { selectionOverlay?.pickWholeScreen() }
 
+    /// The screen with the pointer as people see it while they choose. Nil
+    /// when it is live.
+    var frozenScreen: CaptureChoice? { selectionOverlay?.frozenScreen }
+
     private func select(
         areaOnly: Bool, freezes: Bool = false, repeatKeys: String? = nil, afterFlash: Bool, cursor: NSCursor,
         completion: @escaping (CaptureChoice?) -> Void

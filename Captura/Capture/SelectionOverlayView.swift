@@ -50,6 +50,21 @@ final class SelectionOverlayView: NSView {
 
     var isDragging: Bool { startPoint != nil }
 
+    /// Less than this is a hand that shakes, not a move.
+    private static let shake: CGFloat = 4
+    /// The pointer really moved since the button went down: an area, not a click.
+    private var hasMoved = false
+
+    /// Shift makes a square, and ten pixels out of one with the arrow keys.
+    /// The keys leave the shape as it was: a square only when the mouse drew
+    /// it with Shift. Where Shift went down tells the two apart.
+    private var shiftPoint: NSPoint?
+    private var drewSquare = false
+
+    private func isSquare(_ modifiers: NSEvent.ModifierFlags) -> Bool {
+        aim == nil ? modifiers.contains(.shift) : drewSquare
+    }
+
     /// Space is held: the area moves with the pointer and keeps its size.
     private struct Grip {
         let rect: NSRect
@@ -334,6 +349,9 @@ final class SelectionOverlayView: NSView {
         currentRect = nil
         animationTargetRect = nil
         optionAnchor = nil
+        hasMoved = false
+        shiftPoint = modifiers.contains(.shift) ? point : nil
+        drewSquare = false
         updateOptionAnchor(modifiers: modifiers)
     }
 
@@ -343,6 +361,7 @@ final class SelectionOverlayView: NSView {
         message?.isHidden = true
         mouseLocation = pointer
         needsDisplay = true
+        if let from = pressStart, hypot(pointer.x - from.x, pointer.y - from.y) >= Self.shake { hasMoved = true }
         if let grip {
             let way = rules.move(grip.rect, by: CGSize(width: pointer.x - grip.pointer.x, height: pointer.y - grip.pointer.y))
             stopAnimation()
@@ -357,6 +376,16 @@ final class SelectionOverlayView: NSView {
         }
         let current = NSPoint(x: pointer.x + reach.width, y: pointer.y + reach.height)
         lastDragPoint = current
+        if aim == nil {
+            if modifiers.contains(.shift) {
+                let from = shiftPoint ?? pointer
+                shiftPoint = from
+                if hypot(pointer.x - from.x, pointer.y - from.y) >= Self.shake { drewSquare = true }
+            } else {
+                shiftPoint = nil
+                drewSquare = false
+            }
+        }
         updateOptionAnchor(modifiers: modifiers)
         guard let start = startPoint else { return }
         let target = selectionRect(from: start, to: current, modifiers: modifiers)
@@ -391,7 +420,7 @@ final class SelectionOverlayView: NSView {
     /// The pointer, or where the arrow keys put it while the hand only shakes.
     private func settled(_ point: NSPoint) -> NSPoint {
         guard let aim else { return point }
-        if hypot(point.x - aim.x, point.y - aim.y) < 4 { return aim }
+        if hypot(point.x - aim.x, point.y - aim.y) < Self.shake { return aim }
         stopAiming()
         return point
     }
@@ -409,7 +438,12 @@ final class SelectionOverlayView: NSView {
         aim = point
         mouseLocation = point
         movePointer(to: point)
-        if isDragging { continueDrag(to: point, modifiers: modifiers) }
+        if isDragging {
+            hasMoved = true
+            // The edge is where the magnifier shows it, not on its way.
+            stopAnimation()
+            continueDrag(to: point, modifiers: modifiers)
+        }
         showLoupe()
         needsDisplay = true
     }
@@ -465,6 +499,12 @@ final class SelectionOverlayView: NSView {
     }
 
     private func changeFlags(_ modifiers: NSEvent.ModifierFlags) {
+        if !modifiers.contains(.shift) {
+            shiftPoint = nil
+            if aim == nil { drewSquare = false }
+        } else if shiftPoint == nil {
+            shiftPoint = mouseLocation
+        }
         guard grip == nil, let current = lastDragPoint else { return }
         let wasOptionHeld = optionAnchor != nil
         updateOptionAnchor(modifiers: modifiers)
@@ -549,7 +589,7 @@ final class SelectionOverlayView: NSView {
         to current: NSPoint,
         modifiers: NSEvent.ModifierFlags
     ) -> NSRect {
-        let isSquare = modifiers.contains(.shift)
+        let isSquare = isSquare(modifiers)
         if modifiers.contains(.option), let anchor = optionAnchor {
             return rules.area(from: anchor, to: current, isSquare: isSquare, fromMiddle: true)
         }
@@ -571,14 +611,14 @@ final class SelectionOverlayView: NSView {
             stopAnimation()
         }
         let finalRect = animationTargetRect ?? currentRect
-        guard let rect = finalRect, rect.width > 2, rect.height > 2 else {
+        // Not by the size of the area: with Option it is twice the move.
+        guard hasMoved, let rect = finalRect, rect.width > 2, rect.height > 2 else {
             currentRect = nil
             animationTargetRect = nil
             message?.isHidden = false
             needsDisplay = true
             // A click, not a very thin drag: that picks the window.
-            if canClick, let from = pressStart, let to = lastDragPoint, hypot(to.x - from.x, to.y - from.y) < 4,
-               let window = hoveredWindow {
+            if canClick, !hasMoved, let window = hoveredWindow {
                 pick { onWindow?(window.id, modifiers.contains(.option)) }
             }
             return

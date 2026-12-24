@@ -187,16 +187,23 @@ final class SelectionOverlayWindow {
 
     // MARK: - Mouse and keys
 
-    private var viewUnderPointer: SelectionOverlayView? {
+    private var paneUnderPointer: Pane? {
         let mouse = NSEvent.mouseLocation
-        return panes.first { NSMouseInRect(mouse, $0.window.frame, false) }?.view
+        return panes.first { NSMouseInRect(mouse, $0.window.frame, false) }
     }
 
     /// Only one screen has the keyboard, and it is not always the one with
     /// the pointer.
-    private var viewForKeys: SelectionOverlayView? { panes.first { $0.view.isDragging }?.view ?? viewUnderPointer }
+    private var viewForKeys: SelectionOverlayView? { panes.first { $0.view.isDragging }?.view ?? paneUnderPointer?.view }
 
-    func pickWholeScreen() { (viewUnderPointer ?? panes.first?.view)?.pickWholeScreen() }
+    func pickWholeScreen() { (paneUnderPointer ?? panes.first)?.view.pickWholeScreen() }
+
+    /// The whole screen with the pointer, as it stands still. Nil when it is
+    /// live.
+    var frozenScreen: CaptureChoice? {
+        guard let id = (paneUnderPointer ?? panes.first)?.displayID, let still = frozen?.stills[id] else { return nil }
+        return CaptureChoice(target: .screen(id), still: still)
+    }
 
     /// `count` pixels on each side around `point`, for the magnifier: from the
     /// still, or from the live screen while there is none.
