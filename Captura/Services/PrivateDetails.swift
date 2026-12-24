@@ -34,7 +34,7 @@ enum PrivateDetails {
             for range in ranges {
                 let box = (try? candidate.boundingBox(for: range))?.boundingBox ?? line.boundingBox
                 let area = rect(box)
-                found.text.append(area.insetBy(dx: -max(3, area.height * 0.2), dy: -max(2, area.height * 0.12)))
+                found.text.append(area.insetBy(dx: -max(2, area.height * 0.1), dy: -max(2, area.height * 0.12)))
             }
         }
         return found

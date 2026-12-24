@@ -362,7 +362,7 @@ enum RegressionTests {
         scanner.window?.close()
 
         // Codes at every size, covered loosely and tightly.
-        var leaks: [String] = []
+        var seen: [(name: String, image: CGImage)] = []
         for size in [12, 16, 24, 32, 48, 64, 90, 120] as [CGFloat] {
             let code = ["482 915", "7F3K-92QX"][Int(size) / 4 % 2], font = NSFont.systemFont(ofSize: size, weight: .semibold)
             let box = (code as NSString).size(withAttributes: [.font: font])
@@ -373,11 +373,15 @@ enum RegressionTests {
                 canvas.addAnnotation(BlurAnnotation(bounds: area))
                 let covered = cgImage(canvas.renderFinalImage())
                 for factor in [1, 0.25] as [CGFloat] {
-                    let seen = ImageEncoder.scaled(covered, width: Int(CGFloat(covered.width) * factor), height: Int(CGFloat(covered.height) * factor))
-                    let text = await OCRService().recognizeAllText(in: NSImage(cgImage: seen, size: .zero))
-                    if !text.isEmpty { leaks.append("\(Int(size)): \(text)") }
+                    seen.append(("\(code) at \(Int(size))", ImageEncoder.scaled(covered, width: Int(CGFloat(covered.width) * factor), height: Int(CGFloat(covered.height) * factor))))
                 }
             }
+        }
+        // One after the other: many at once wait for each other forever.
+        var leaks: [String] = []
+        for (name, image) in seen {
+            let text = await OCRService().recognizeAllText(in: NSImage(cgImage: image, size: .zero))
+            if !text.isEmpty { leaks.append("\(name): \(text)") }
         }
         check("nothing under a blur can be read", leaks.isEmpty, leaks.joined(separator: ", "))
 

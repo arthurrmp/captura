@@ -215,7 +215,7 @@ enum Gallery {
         ])
         await picture("covers-blur", of: editor)
         editor.testState.coverColor = .black
-        canvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 60, y: 74, width: 190, height: 34), color: canvas.currentCoverColor))
+        canvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 62, y: 74, width: 212, height: 34), color: canvas.currentCoverColor))
         await picture("covers-solid", of: editor)
         editor.window?.close()
 
