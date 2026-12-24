@@ -33,6 +33,7 @@ run --preview-gallery "$LOGS/record-use" --only record-use &
 run --preview-gallery "$LOGS/scroll" --only scroll &
 run --preview-gallery "$LOGS/card-use" --only card-use &
 run --preview-gallery "$LOGS/choose" --only aim,modes &
+run --preview-gallery "$LOGS/scrolling" --only scrolling &
 run --preview-gallery "$LOGS/pinned" --only pinned &
 run --preview-gallery "$LOGS/recents" --only recents &
 run --preview-gallery "$LOGS/text" --only text &

@@ -1729,6 +1729,8 @@ final class EditorCanvasView: NSView {
         ))
         setBoundsOrigin(NSPoint(x: -margin, y: -margin))
         needsDisplay = true
+        // Cropped or cut out: it goes back to the middle.
+        onFitRequested?()
         onImageChanged?(newImage)
     }
 

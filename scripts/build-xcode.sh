@@ -21,8 +21,12 @@ codesign -dv "$APP" 2>&1 | grep -E "Authority|TeamIdentifier" | head -3 || true
 
 if [[ "${1:-}" == "install" ]]; then
   echo "Installing to /Applications..."
-  pkill -x Captura 2>/dev/null || true
-  sleep 0.5
+  # Quits it like a person would: open editors and recordings are saved first.
+  swift -e 'import AppKit
+    let open = NSRunningApplication.runningApplications(withBundleIdentifier: "dev.arthurmachado.Captura").filter { $0.bundleURL?.path == "/Applications/Captura.app" }
+    open.forEach { $0.terminate() }
+    for _ in 0..<200 where open.contains(where: { kill($0.processIdentifier, 0) == 0 }) { usleep(100_000) }' 2>/dev/null
+  pgrep -f "^/Applications/Captura.app/" >/dev/null && { echo "Captura is still open, nothing was installed"; exit 1; }
   rm -rf /Applications/Captura.app
   ditto "$APP" /Applications/Captura.app
   open /Applications/Captura.app

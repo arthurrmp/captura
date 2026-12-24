@@ -785,8 +785,9 @@ struct CanvasHost: NSViewRepresentable {
         // conflicts with magnification scaling).
         scrollView.automaticallyAdjustsContentInsets = false
         scrollView.additionalSafeAreaInsets.bottom = 72 // the tools
-        scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = true
+        // They come when there is something to scroll.
+        scrollView.hasVerticalScroller = false
+        scrollView.hasHorizontalScroller = false
         scrollView.scrollerStyle = .overlay
         scrollView.autohidesScrollers = true
         scrollView.allowsMagnification = true
@@ -805,22 +806,6 @@ struct CanvasHost: NSViewRepresentable {
         }
 
         return scrollView
-    }
-
-    // Unused by CanvasHost now but kept for future callers.
-    /// Scrolls so the image is centered. The canvas is larger than the image
-    /// (working margin for overhanging annotations), so the default origin
-    /// would show margin space. Scroll coordinates live in the document's
-    /// FRAME space, where the image sits `contentMargin` in from the corner.
-    private static func centerImage(_ scrollView: NSScrollView, _ canvasView: EditorCanvasView) {
-        let clipBounds = scrollView.contentView.bounds
-        guard clipBounds.width > 0 else { return }
-        let margin = EditorCanvasView.contentMargin
-        scrollView.contentView.setBoundsOrigin(NSPoint(
-            x: margin + canvasView.image.size.width / 2 - clipBounds.width / 2,
-            y: margin + canvasView.image.size.height / 2 - clipBounds.height / 2
-        ))
-        scrollView.reflectScrolledClipView(scrollView.contentView)
     }
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {}
@@ -842,6 +827,25 @@ final class FittingScrollView: NSScrollView {
               canvas.image.size.width > 0
         else { return }
         fitContent()
+    }
+
+    // MARK: - Scrolling
+
+    /// Whether there is more to see, sideways and up or down.
+    var canScroll: (x: Bool, y: Bool) {
+        guard let clip = contentView as? CenteringClipView, let ranges = clip.ranges(for: clip.bounds.size) else { return (false, false) }
+        return (ranges.x.lowerBound < ranges.x.upperBound, ranges.y.lowerBound < ranges.y.upperBound)
+    }
+
+    /// A picture that fits does not even give way a little.
+    override func scrollWheel(with event: NSEvent) {
+        let can = canScroll
+        horizontalScrollElasticity = can.x ? .automatic : .none
+        verticalScrollElasticity = can.y ? .automatic : .none
+        hasHorizontalScroller = can.x
+        hasVerticalScroller = can.y
+        guard can.x || can.y else { return }
+        super.scrollWheel(with: event)
     }
 
     // MARK: - A picture that is dropped
@@ -886,7 +890,7 @@ final class FittingScrollView: NSScrollView {
 
         // Between the toolbar and the tools, never under them.
         let safe = safeAreaInsets
-        let viewportPad: CGFloat = 40
+        let viewportPad = 2 * ScrollRange.air
         let fit = min(
             (clipSize.width - viewportPad) / target.width,
             (clipSize.height - safe.top - safe.bottom - viewportPad) / target.height
@@ -907,54 +911,59 @@ final class FittingScrollView: NSScrollView {
     }
 }
 
-/// Centers the document in the VISIBLE area (accounting for safe area occlusion
-/// from the titlebar). Treats occluded viewport regions in screen-space,
-/// converts to document-space via magnification, then centers / clamps directly
-/// against `proposedBounds`, no `super` call.
+/// Where the picture can be scrolled to. The canvas is larger than the picture,
+/// for marks that hang over its edge, so its own size says nothing: a picture
+/// that fits between the toolbar and the tools stays in the middle, and a larger
+/// one stops when its edge is in sight.
+enum ScrollRange {
+    /// Air around the picture, as `fitContent` leaves it.
+    static let air: CGFloat = 20
+
+    /// The first and the last start of the visible part. `picture` is in the
+    /// middle; `content` also has the marks. All along one axis.
+    static func starts(picture: ClosedRange<CGFloat>, content: ClosedRange<CGFloat>, visible: CGFloat, air: CGFloat) -> ClosedRange<CGFloat> {
+        let middle = (picture.lowerBound + picture.upperBound - visible) / 2
+        let first = min(middle, content.lowerBound - air), last = max(middle, content.upperBound + air - visible)
+        // Rounding is not a reason to move.
+        return last - first < 1 ? middle...middle : first...last
+    }
+}
+
 private final class CenteringClipView: NSClipView {
-
     override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
-        guard let documentView, let scrollView = enclosingScrollView else {
-            return super.constrainBoundsRect(proposedBounds)
-        }
-
+        guard let ranges = ranges(for: proposedBounds.size) else { return super.constrainBoundsRect(proposedBounds) }
         var rect = proposedBounds
-
-        // Screen-space → bounds-space conversion factor = 1 / magnification.
-        let scale = frame.width > 0 ? rect.width / frame.width : 1
-        let safe = scrollView.safeAreaInsets
-        let occLeft = safe.left * scale
-        let occRight = safe.right * scale
-        let occTop = safe.top * scale
-        let occBottom = safe.bottom * scale
-
-        // For unflipped views (origin bottom-left), titlebar safe area is at top.
-        let occMinY = isFlipped ? occTop : occBottom
-        let occMaxY = isFlipped ? occBottom : occTop
-
-        let doc = documentView.frame
-        let visibleW = rect.width - occLeft - occRight
-        let visibleH = rect.height - occMinY - occMaxY
-
-        // Horizontal: center in visible region when doc fits; clamp otherwise.
-        if doc.width <= visibleW {
-            rect.origin.x = doc.midX - (rect.width + occLeft - occRight) / 2
-        } else {
-            let minX = doc.minX - occLeft
-            let maxX = doc.maxX - rect.width + occRight
-            rect.origin.x = max(minX, min(maxX, rect.origin.x))
-        }
-
-        // Vertical: same pattern, with flip-aware insets.
-        if doc.height <= visibleH {
-            rect.origin.y = doc.midY - (rect.height + occMinY - occMaxY) / 2
-        } else {
-            let minY = doc.minY - occMinY
-            let maxY = doc.maxY - rect.height + occMaxY
-            rect.origin.y = max(minY, min(maxY, rect.origin.y))
-        }
-
+        rect.origin.x = min(max(rect.minX, ranges.x.lowerBound), ranges.x.upperBound)
+        rect.origin.y = min(max(rect.minY, ranges.y.lowerBound), ranges.y.upperBound)
         return backingAlignedRect(rect, options: .alignAllEdgesNearest)
+    }
+
+    /// macOS takes the far end and the scroll bars from this: all that can be
+    /// reached, and not the whole canvas.
+    override var documentRect: NSRect {
+        guard let ranges = ranges(for: bounds.size) else { return super.documentRect }
+        return NSRect(
+            x: ranges.x.lowerBound, y: ranges.y.lowerBound,
+            width: ranges.x.upperBound - ranges.x.lowerBound + bounds.width, height: ranges.y.upperBound - ranges.y.lowerBound + bounds.height
+        )
+    }
+
+    /// Where the bounds may start, in the canvas, for this size of them.
+    func ranges(for size: NSSize) -> (x: ClosedRange<CGFloat>, y: ClosedRange<CGFloat>)? {
+        guard let canvas = documentView as? EditorCanvasView, let scrollView = enclosingScrollView, frame.width > 0 else { return nil }
+        // What the toolbar and the tools cover, in the size of the canvas.
+        let scale = size.width / frame.width, safe = scrollView.safeAreaInsets, margin = EditorCanvasView.contentMargin
+        let below = (isFlipped ? safe.top : safe.bottom) * scale, above = (isFlipped ? safe.bottom : safe.top) * scale
+        let left = safe.left * scale, right = safe.right * scale
+        let picture = canvas.previewFitRect.offsetBy(dx: margin, dy: margin)
+        let content = canvas.expandedContentRect().offsetBy(dx: margin, dy: margin).union(picture)
+        let x = ScrollRange.starts(
+            picture: picture.minX...picture.maxX, content: content.minX...content.maxX, visible: size.width - left - right, air: ScrollRange.air * scale
+        )
+        let y = ScrollRange.starts(
+            picture: picture.minY...picture.maxY, content: content.minY...content.maxY, visible: size.height - below - above, air: ScrollRange.air * scale
+        )
+        return ((x.lowerBound - left)...(x.upperBound - left), (y.lowerBound - below)...(y.upperBound - below))
     }
 }
 

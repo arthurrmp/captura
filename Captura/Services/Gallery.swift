@@ -49,6 +49,7 @@ enum Gallery {
         if wants("editor") { await editor(state) }
         if wants("covers") { await covers(state) }
         if wants("marks") { await marks(state) }
+        if wants("scrolling") { await scrolling(state) }
         if wants("popovers") {
             let editorState = EditorState()
             editorState.backdropImage = SamplePicture.page
@@ -339,6 +340,59 @@ enum Gallery {
         await picture("marks-long", of: long)
         long.window?.close()
         await wait(0.3)
+    }
+
+    /// Pushes the picture around with made-up scroll events.
+    private static func scrolling(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") scrolling: \(name) \(detail)") }
+        for (name, size) in [("small", NSSize(width: 250, height: 210)), ("page", SamplePicture.page.size), ("long", NSSize(width: 500, height: 3_000))] {
+            let controller = EditorWindowController(image: SamplePicture.hills(size), ocrService: OCRService(), preferences: state.preferences, copiesOnOpen: false)
+            controller.showWindow(nil)
+            await wait(0.6)
+            guard let window = controller.window, let scroll = controller.testCanvas.enclosingScrollView as? FittingScrollView else { return check("an editor", false) }
+            let canvas = controller.testCanvas
+            // The place of the picture between the toolbar and the tools.
+            func place() -> (left: CGFloat, right: CGFloat, top: CGFloat, bottom: CGFloat) {
+                let safe = scroll.safeAreaInsets, picture = canvas.convert(canvas.imageRect, to: nil), all = scroll.convert(scroll.bounds, to: nil)
+                return (picture.minX - all.minX, all.maxX - picture.maxX, all.maxY - safe.top - picture.maxY, picture.minY - all.minY - safe.bottom)
+            }
+            func push(_ x: Int32, _ y: Int32) async {
+                for _ in 0..<12 {
+                    CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0).flatMap(NSEvent.init(cgEvent:)).map(scroll.scrollWheel)
+                }
+                await wait(0.4)
+            }
+            func text(_ place: (left: CGFloat, right: CGFloat, top: CGFloat, bottom: CGFloat)) -> String { "\(Int(place.left)) \(Int(place.right)) \(Int(place.top)) \(Int(place.bottom))" }
+            let start = place()
+            check("\(name) starts in the middle", abs(start.left - start.right) < 2 && abs(start.top - start.bottom) < 2, text(start))
+            var isStill = true
+            for (x, y) in [(300, 300), (-300, -300), (0, 300)] as [(Int32, Int32)] {
+                await push(x, y)
+                let now = place()
+                isStill = isStill && abs(now.left - start.left) < 1 && abs(now.top - start.top) < 1
+            }
+            check("\(name) stays there", isStill && !scroll.hasVerticalScroller, text(place()))
+            await picture("scrolling-\(name)", around: window.frame.insetBy(dx: -40, dy: -40))
+
+            scroll.setMagnification(scroll.magnification * 6, centeredAt: NSPoint(x: canvas.imageRect.midX, y: canvas.imageRect.midY))
+            await wait(0.2)
+            // Sideways and up or down one after the other, like a wheel.
+            for _ in 0..<2 { await push(400, 0); await push(0, 400) }
+            let first = place()
+            for _ in 0..<2 { await push(-400, 0); await push(0, -400) }
+            let last = place()
+            check("\(name), zoomed in, shows every corner and stops there", abs(first.left - 20) < 2 && abs(first.top - 20) < 2 && abs(last.right - 20) < 2 && abs(last.bottom - 20) < 2, "\(text(first)), \(text(last))")
+            if name == "page" {
+                scroll.fitContent()
+                canvas.mode = .crop
+                canvas.setCropSelection(CGRect(x: 0, y: 0, width: 200, height: 150))
+                canvas.applyCrop()
+                await wait(0.3)
+                let cropped = place()
+                check("a crop goes to the middle", abs(cropped.left - cropped.right) < 2 && abs(cropped.top - cropped.bottom) < 2, text(cropped))
+            }
+            window.close()
+        }
     }
 
     /// Every hint of a window: is it there, how large is the area, and one

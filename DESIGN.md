@@ -83,6 +83,8 @@ Never put squarish corners on a one-row glass bar.
 
 - **A drag draws, a click selects.** Only what is selected, and the small handles,
   can be dragged.
+- **A picture that fits stays in the middle.** Only a larger one scrolls, and it stops
+  when its edge is in sight (`ScrollRange`).
 - **The dot is about the chosen tool.** For covers it shows the blur sign or the
   solid color, and its popover starts with Blur.
 - **A cover is a cover.** Whatever reads the picture reads

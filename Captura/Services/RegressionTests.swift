@@ -35,6 +35,7 @@ enum RegressionTests {
         await soundMix()
         colors()
         names()
+        scrollRange()
         keys()
         await isolation(preferences)
         areas()
@@ -68,6 +69,16 @@ enum RegressionTests {
             let read = ColorPickerOverlay.color(in: picture, x: 2, y: 2)?.hexString ?? "none"
             check("the picked color is the color", read == String(format: "#%06X", hex), read)
         }
+    }
+
+    private static func scrollRange() {
+        func starts(_ picture: ClosedRange<CGFloat>, _ content: ClosedRange<CGFloat>? = nil) -> ClosedRange<CGFloat> {
+            ScrollRange.starts(picture: picture, content: content ?? picture, visible: 400, air: 20)
+        }
+        check("a picture that fits does not move", starts(200...300) == 50...50 && starts(200...560) == 180...180)
+        check("a large one shows both edges", starts(200...1_000) == 180...620)
+        check("a mark far outside can be reached", starts(200...300, 200...700) == 50...320)
+        check("a mark beside it does not move the picture", starts(200...300, 150...300) == 50...50)
     }
 
     private static func names() {
