@@ -41,6 +41,7 @@
 - **Microphone and Mac sound**, mixed into one track so every app plays both. The microphone icon moves with your voice, and the bar says so when it hears nothing. Choose the microphone in Options
 - **Private**: notifications never appear in a recording, and trimming really removes what you cut
 - **Zoom in on clicks**: the video moves closer where you click, softly, and stays while you type or click nearby. It is added afterwards, so you can switch it on or off for each video, also later. Switch it on in Settings and new recordings are filmed sharper for it
+- **Crop and draw on a video** with the tools of the picture editor: arrows, text, shapes, numbers, a marker, and covers that hide something in the whole video. Pull the ends on the line to say when a mark is there. The untouched film is kept while the recording is in Recents, so you can change or undo all of it later
 - **Pause and resume**, click highlights, optional countdown, 30 or 60 fps
 - **Light files**: three quality levels, H.264 MP4 that plays everywhere
 - **Trim**, **Make GIF**, copy, share or drag out from the player that opens afterwards. The GIF only stores what changed between frames

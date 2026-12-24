@@ -35,8 +35,10 @@ run --test-recording crash &
 run --test-recording look &
 run --test-recording privacy &
 run --test-recording zoom &
+run --test-recording edit &
 run --preview-gallery "$LOGS/record-use" --only record-use &
 run --preview-gallery "$LOGS/zoom" --only zoom &
+run --preview-gallery "$LOGS/video-edit" --only video-edit &
 run --preview-gallery "$LOGS/scroll" --only scroll &
 run --preview-gallery "$LOGS/card-use" --only card-use &
 run --preview-gallery "$LOGS/choose" --only aim,modes &
@@ -49,6 +51,7 @@ run --preview-gallery "$LOGS/open" --only open &
 run --preview-gallery "$LOGS/shortcuts" --only shortcuts &
 run --preview-gallery "$LOGS/quit" --only quit &
 run --preview-gallery "$LOGS/stuck" --only quit-stuck &
+run --preview-gallery "$LOGS/quit-video" --only quit-video &
 mkdir -p "$LOGS/captura-card-test"
 # These settings are for this run only, nothing is stored.
 run --preview-gallery "$LOGS/card-real" --only card-real -saveDirectory "file://$LOGS/captura-card-test/" \

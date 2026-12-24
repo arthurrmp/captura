@@ -32,8 +32,8 @@ struct AnnotationDocument: Codable {
 
 /// A single annotation flattened to a codable form. Fields are optional and
 /// interpreted per `kind`; unknown kinds are skipped on load.
-struct CodableAnnotation: Codable {
-    enum Kind: String, Codable {
+struct CodableAnnotation: Codable, Equatable, Sendable {
+    enum Kind: String, Codable, Sendable {
         case arrow, line, rectangle, ellipse, pen, text, blur, highlight, number
     }
 

@@ -20,10 +20,9 @@ enum VideoTrimmer {
         }
     }
 
-    /// The whole recording as `camera` shows it.
+    /// The whole recording as `plan` shows it.
     struct Zoom: Sendable {
-        var camera: ZoomCamera
-        var size: CGSize
+        var plan: VideoPlan
         var bitRate: Int
         var painter: ZoomPainter
         /// Asked now and then: returns when the work may go on.
@@ -62,7 +61,7 @@ enum VideoTrimmer {
     // MARK: - Encoding
 
     private static func encode(_ asset: AVAsset, _ picture: AVAssetTrack, start: CMTime, end: CMTime, zoom: Zoom?, to destination: URL, progress: (@Sendable (Double) -> Void)?) async throws {
-        let natural = try await picture.load(.naturalSize), size = zoom?.size ?? natural
+        let natural = try await picture.load(.naturalSize), size = zoom?.plan.size ?? natural
         let frameRate = try await picture.load(.nominalFrameRate)
         let writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
         writer.shouldOptimizeForNetworkUse = true
@@ -76,6 +75,10 @@ enum VideoTrimmer {
         pictures.add(videoOut)
         let bits: Int
         if let zoom { bits = zoom.bitRate } else { bits = try await bitRate(picture, size: size, start: start, end: end) }
+        // How many pictures there really are. An encoder that waits for more keeps
+        // bits for them, and the first ones look poor.
+        let share = min(1, (zoom?.plan.movingLength ?? 0) / max((end - start).seconds, 0.1))
+        let rate = Double(frameRate) * (1 - share) + 60 * share
         let videoIn = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: Int(size.width),
@@ -85,7 +88,7 @@ enum VideoTrimmer {
                 AVVideoAverageBitRateKey: bits,
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
                 AVVideoH264EntropyModeKey: AVVideoH264EntropyModeCABAC,
-                AVVideoExpectedSourceFrameRateKey: zoom == nil ? max(1, Int(frameRate.rounded())) : 60,
+                AVVideoExpectedSourceFrameRateKey: max(1, Int(rate.rounded())),
                 AVVideoMaxKeyFrameIntervalDurationKey: 4,
                 AVVideoAllowFrameReorderingKey: false,
             ] as [String: Any],
@@ -182,18 +185,19 @@ enum VideoTrimmer {
         }
 
         /// A film has a new picture only when something changes, but the camera
-        /// also moves over a still one: then sixty times a second.
+        /// also moves over a still one, and marks come and go: then sixty times
+        /// a second.
         private func show(_ item: (frame: CVPixelBuffer, time: CMTime), until next: CMTime) async {
-            guard let camera = zoom?.camera else { return await append(item) }
+            guard let plan = zoom?.plan else { return await append(item) }
             let step = CMTime(value: 1, timescale: 60)
             // Whole numbers: 4.15 seconds times sixty is a little more than 249.
             var time = CMTimeConvertScale(item.time, timescale: 60, method: .roundTowardPositiveInfinity)
-            if item.time == start || !camera.isMoving(at: item.time.seconds) {
+            if item.time == start || !plan.isMoving(at: item.time.seconds) {
                 await append(item)
                 if time <= item.time { time = time + step }
             }
             while time < next, !Task.isCancelled {
-                if camera.isMoving(at: time.seconds) || camera.isMoving(at: (time - step).seconds) { await append((item.frame, time)) }
+                if plan.isMoving(at: time.seconds) || plan.isMoving(at: (time - step).seconds) { await append((item.frame, time)) }
                 time = time + step
             }
         }
@@ -204,7 +208,7 @@ enum VideoTrimmer {
             guard let zoom else { adaptor.append(item.frame, withPresentationTime: item.time); return }
             var buffer: CVPixelBuffer?
             if let pool = adaptor.pixelBufferPool { CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) }
-            guard let buffer, zoom.painter.draw(item.frame, view: zoom.camera.view(at: item.time.seconds), into: buffer) else { return writer.cancelWriting() }
+            guard let buffer, zoom.painter.draw(item.frame, zoom.plan, at: item.time.seconds, into: buffer) else { return writer.cancelWriting() }
             adaptor.append(buffer, withPresentationTime: item.time)
         }
     }

@@ -12,9 +12,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// saved, and pictures that are being written get a moment.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         EditorWindowController.closeAll()
+        RecordingWindowController.closeAll()
+        if waitsForVideo(sender) { return .terminateCancel }
         // The page so far goes to Recents, as with Escape.
         ScrollCaptureController.active?.cancel()
-        // The video is safe without its zoom.
+        // The video is safe without its zoom, and Captura goes on with it at the
+        // next start.
         if !ZoomStore.shared.jobs.isEmpty {
             RunningWrites.count += 1
             Task {
@@ -41,6 +44,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         RunLoop.main.add(timer, forMode: .common)
         return .terminateLater
+    }
+
+    @MainActor private static var isOwnQuit = false
+    /// The videos somebody already waited for. Quitting again means it.
+    @MainActor private static var insisted: Set<String> = []
+
+    /// A video whose covers are not in the file yet: quitting now would leave it in
+    /// the folder with everything to see. So first the video, then the quit, by
+    /// itself. Whoever quits a second time means it, and macOS is not held up.
+    @MainActor
+    private func waitsForVideo(_ app: NSApplication) -> Bool {
+        let store = ZoomStore.shared, isOwn = Self.isOwnQuit
+        Self.isOwnQuit = false
+        let isEndOfDay = NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) != nil
+        guard !isEndOfDay, !store.uncovered.isEmpty, isOwn || !store.uncovered.isSubset(of: Self.insisted) else { return false }
+        Self.insisted = store.uncovered
+        store.tryAllAgain()
+        HUD.show(icon: "hourglass", "Saving the video, then Captura quits", duration: 600)
+        Task {
+            // The work rests while something is recorded.
+            await RecordingController.finishBeforeQuit()
+            while !store.uncovered.isSubset(of: store.failed) { try? await Task.sleep(for: .milliseconds(100)) }
+            // It did not work, and a message says so: somebody has to see it.
+            guard store.uncovered.isEmpty else { return }
+            // Not from inside a task, nor from the main queue: see above.
+            RunLoop.main.perform {
+                MainActor.assumeIsolated {
+                    Self.isOwnQuit = true
+                    app.terminate(nil)
+                }
+            }
+        }
+        return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {

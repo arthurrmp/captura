@@ -9,6 +9,7 @@ final class PenAnnotation: Annotation {
     var color: NSColor
     var strokeWidth: CGFloat
     var isSelected = false
+    var time: ClosedRange<Double>?
     var supportsStrokeControl: Bool { true }
 
     private let drawn: [CGPoint]
@@ -87,18 +88,18 @@ final class PenAnnotation: Annotation {
     func handleAtPoint(_ point: CGPoint) -> ResizeHandle? {
         guard isSelected else { return nil }
         if strokeControlHit(point) { return .strokeControl }
-        return corners.first { abs($0.1.x - point.x) <= 5 && abs($0.1.y - point.y) <= 5 }?.0
+        return corners.first { abs($0.1.x - point.x) <= 5 * ResizeHandle.unit && abs($0.1.y - point.y) <= 5 * ResizeHandle.unit }?.0
     }
 
     func drawHandles(in ctx: CGContext) {
         guard isSelected else { return }
         // Its corners are empty, so a thin line shows what they belong to.
-        ctx.strokeThinFrame(inkBounds.insetBy(dx: -6, dy: -6), radius: 4, alpha: 0.45)
+        ctx.strokeThinFrame(inkBounds.insetBy(dx: -6, dy: -6), radius: 4, alpha: 0.45, unit: ResizeHandle.unit)
         ctx.setFillColor(NSColor.white.cgColor)
         ctx.setStrokeColor(Design.handle)
-        ctx.setLineWidth(1.5)
+        ctx.setLineWidth(1.5 * ResizeHandle.unit)
         for (_, corner) in corners {
-            let rect = CGRect(x: corner.x - 4, y: corner.y - 4, width: 8, height: 8)
+            let rect = ResizeHandle.spot(corner)
             ctx.fillEllipse(in: rect)
             ctx.strokeEllipse(in: rect)
         }

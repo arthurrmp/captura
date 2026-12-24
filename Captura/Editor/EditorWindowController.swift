@@ -9,6 +9,7 @@ final class EditorWindowController: NSWindowController {
     private let ocrService: OCRService
     private let preferences: Preferences
     private let state = EditorState()
+    private let tools: EditorTools
     private var cancellables = Set<AnyCancellable>()
     private var keyMonitor: Any?
 
@@ -100,6 +101,7 @@ final class EditorWindowController: NSWindowController {
         self.pictureID = documentURL ?? URL(fileURLWithPath: "/\(UUID().uuidString)")
         self.canvasView = EditorCanvasView(image: image)
         canvasView.shadowMargin = shadowMargin
+        tools = EditorTools(state: state, canvas: canvasView, preferences: preferences)
 
         let windowSize = Self.windowSize(for: image.size)
         let window = NSWindow(
@@ -176,7 +178,7 @@ final class EditorWindowController: NSWindowController {
             state.canUndo = !canvasView.undoActions.isEmpty
             state.canRedo = !canvasView.redoActions.isEmpty
             scheduleDocumentSave()
-            showSelectedCover()
+            tools.showSelectedCover()
             readAgainIfNeeded()
             NSAccessibility.post(element: canvasView, notification: .layoutChanged)
         }
@@ -193,25 +195,10 @@ final class EditorWindowController: NSWindowController {
                 state.glow = Self.backdrop(Self.backdrop(image), side: 8)
             }
             state.isSubjectLifted = image === liftSession?.lifted
-            showStyle() // sizes go with the size of the picture
-        }
-        canvasView.onStrokeWidthChosen = { [weak self] mark in
-            guard let self, let tool = mark.tool else { return }
-            let width = Double(mark.strokeWidth / canvasView.markScale)
-            remember(tool) { $0.strokeWidth = width }
-        }
-        canvasView.onSelectionChanged = { [weak self] in
-            self?.syncStateFromSelection()
+            tools.showStyle() // sizes go with the size of the picture
         }
         canvasView.onCropCommit = { [weak self] in
             self?.applyCrop()
-        }
-        canvasView.onAdjustStrokeWidth = { [weak self] delta in
-            guard let self else { return }
-            let widths = canvasView.strokeWidths, newWidth = min(widths.upperBound, max(widths.lowerBound, state.strokeWidth + delta))
-            guard newWidth != state.strokeWidth else { return }
-            state.strokeWidth = newWidth
-            state.showToast(icon: "lineweight", "Thickness \(Int(newWidth))")
         }
         canvasView.onTextSelected = { [weak self] text in
             guard let self else { return }
@@ -258,83 +245,7 @@ final class EditorWindowController: NSWindowController {
     }
 
     private func bindState() {
-        // The first values are what was remembered, not a choice.
-        isShowingSelection = true
-        defer { isShowingSelection = false }
-        state.$tool
-            .removeDuplicates()
-            .sink { [weak self] tool in
-                guard let self else { return }
-                if canvasView.isTextSelectionActive {
-                    canvasView.exitTextSelection()
-                }
-                if case .annotate(let annotationTool) = tool { styledTool = annotationTool }
-                defer { showStyle() }
-                switch tool {
-                case .select:
-                    canvasView.mode = .select
-                case .crop:
-                    canvasView.mode = .crop
-                case .annotate(let annotationTool):
-                    canvasView.mode = .tool(annotationTool)
-                }
-                // Keep keyboard shortcuts live after palette clicks.
-                window?.makeFirstResponder(canvasView)
-            }
-            .store(in: &cancellables)
-
-        state.$tool
-            .removeDuplicates()
-            .dropFirst()
-            .sink { _ in Haptics.tap() }
-            .store(in: &cancellables)
-
-        state.$color
-            .sink { [weak self] color in
-                guard let self else { return }
-                canvasView.currentColor = NSColor(color)
-                guard !isShowingSelection else { return }
-                let tool = chosenKind
-                canvasView.applyColorToSelection(NSColor(color))
-                if let tool { remember(tool) { $0.color = AnnotationStore.rgba(NSColor(color)) } }
-            }
-            .store(in: &cancellables)
-
-        chosenCover = preferences.toolStyles["blur"]?.color.map { Color(nsColor: AnnotationStore.color($0)) }
-        state.coverColor = chosenCover
-        state.$coverColor
-            .removeDuplicates()
-            .sink { [weak self] color in
-                guard let self else { return }
-                let cover = Self.cover(color)
-                canvasView.currentCoverColor = cover
-                guard !isShowingSelection, color != chosenCover else { return }
-                chosenCover = color
-                canvasView.applyCoverToSelection(cover)
-                rememberCover()
-            }
-            .store(in: &cancellables)
-
-        state.$strokeWidth
-            .sink { [weak self] width in
-                guard let self else { return }
-                canvasView.currentStrokeWidth = CGFloat(width)
-                guard !isShowingSelection else { return }
-                canvasView.applyStrokeWidthToSelection(CGFloat(width))
-                let share = width / Double(canvasView.markScale)
-                if let tool = chosenKind { remember(tool) { $0.strokeWidth = share } }
-            }
-            .store(in: &cancellables)
-
-        state.$arrowHeadLength
-            .sink { [weak self] length in
-                guard let self else { return }
-                canvasView.currentArrowHeadLength = CGFloat(length)
-                guard !isShowingSelection else { return }
-                canvasView.applyArrowHeadLengthToSelection(CGFloat(length))
-            }
-            .store(in: &cancellables)
-
+        tools.bind()
         state.$background
             .dropFirst()
             .sink { [weak self] background in
@@ -351,9 +262,29 @@ final class EditorWindowController: NSWindowController {
                 scheduleDocumentSave()
                 guard !isRestoring else { return }
                 newPadding = padding
-                saveLooksSoon()
+                savePaddingSoon()
             }
             .store(in: &cancellables)
+    }
+
+    /// A choice that is not in the settings yet.
+    private var newPadding: Double?
+    private var isRestoring = false
+    private var paddingSave: DispatchWorkItem?
+
+    /// Not at once: the slider sends dozens of values.
+    private func savePaddingSoon() {
+        paddingSave?.cancel()
+        let save = DispatchWorkItem { [weak self] in self?.savePadding() }
+        paddingSave = save
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: save)
+    }
+
+    private func savePadding() {
+        paddingSave?.cancel()
+        paddingSave = nil
+        if let newPadding { preferences.backgroundPadding = newPadding }
+        newPadding = nil
     }
 
     // MARK: - Editable document persistence
@@ -479,113 +410,6 @@ final class EditorWindowController: NSWindowController {
         return true
     }
 
-    /// Reflects the selected annotation's style into the palette controls so
-    /// editing the sliders/swatches tweaks what's selected.
-    private var isShowingSelection = false
-
-    private func showSelectedCover() {
-        let wasShowing = isShowingSelection
-        isShowingSelection = true
-        defer { isShowingSelection = wasShowing }
-        let isCover = canvasView.hasSelection ? canvasView.selectedAnnotations.allSatisfy { $0 is BlurAnnotation } : nil
-        if state.selectionIsCover != isCover { state.selectionIsCover = isCover }
-        // Looking at an old blur must not turn the next cover into one.
-        let shown = isCover == true ? canvasView.selectedAnnotations.first as? BlurAnnotation : nil
-        let cover = shown.map { $0.isSolid ? Color(nsColor: $0.color) : nil } ?? chosenCover
-        if state.coverColor != cover { state.coverColor = cover }
-    }
-
-    /// One fixed, opaque value: nothing may shine through.
-    private static func cover(_ color: Color?) -> NSColor {
-        color.map { NSColor($0) }.map { ($0.usingColorSpace(.sRGB) ?? $0).withAlphaComponent(1) } ?? .clear
-    }
-
-    /// The last choice for covers, kept for the next ones.
-    private var chosenCover: Color?
-
-    private func rememberCover() {
-        remember(.blur) { $0 = ToolStyle(color: chosenCover.map { AnnotationStore.rgba(NSColor($0)) }) }
-    }
-
-    // MARK: - What each tool remembers
-
-    /// The tool whose color and thickness are shown, also while cropping.
-    private var styledTool = AnnotationTool.arrow
-    /// Choices that are not in the settings yet.
-    private var newStyles: [String: ToolStyle] = [:]
-    private var newPadding: Double?
-    private var isRestoring = false
-    private var lookSave: DispatchWorkItem?
-
-    private func style(of tool: AnnotationTool) -> ToolStyle {
-        newStyles[tool.rawValue] ?? preferences.toolStyles[tool.rawValue] ?? ToolStyle()
-    }
-
-    /// What a new color or thickness is for: the kind of mark that is
-    /// selected or typed, or else the tool. Nil when several kinds are
-    /// selected: then it is only for those marks.
-    private var chosenKind: AnnotationTool? {
-        if canvasView.isEditingText { return .text }
-        let kinds = Set(canvasView.selectedAnnotations.map(\.tool))
-        return kinds.isEmpty ? styledTool : kinds.count == 1 ? kinds.first! : nil
-    }
-
-    private func remember(_ tool: AnnotationTool, _ change: (inout ToolStyle) -> Void) {
-        var style = style(of: tool)
-        change(&style)
-        newStyles[tool.rawValue] = style
-        saveLooksSoon()
-    }
-
-    /// Not at once: the color wheel and the slider send dozens of values.
-    private func saveLooksSoon() {
-        lookSave?.cancel()
-        let save = DispatchWorkItem { [weak self] in self?.saveLooks() }
-        lookSave = save
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: save)
-    }
-
-    private func saveLooks() {
-        lookSave?.cancel()
-        lookSave = nil
-        if !newStyles.isEmpty { preferences.toolStyles.merge(newStyles) { $1 } }
-        newStyles = [:]
-        if let newPadding { preferences.backgroundPadding = newPadding }
-        newPadding = nil
-    }
-
-    /// The look of the tool, when no mark is selected that has its own.
-    private func showStyle() {
-        guard !canvasView.hasSelection, !canvasView.isEditingText else { return }
-        let wasShowing = isShowingSelection
-        isShowingSelection = true
-        defer { isShowingSelection = wasShowing }
-        let style = style(of: styledTool), scale = canvasView.markScale
-        if styledTool != .blur {
-            state.color = Color(nsColor: style.color.map(AnnotationStore.color) ?? (styledTool == .highlight ? .systemYellow : .systemRed))
-        }
-        state.strokeWidth = min(12, max(1, style.strokeWidth ?? 3)) * Double(scale)
-        state.arrowHeadLength = 18 * Double(scale)
-    }
-
-    private func syncStateFromSelection() {
-        // Showing a style in the palette must not apply it: with several
-        // annotations selected, all of them took the first one's color.
-        isShowingSelection = true
-        defer { isShowingSelection = false }
-        showSelectedCover()
-        guard let selected = canvasView.selectedAnnotations.first else { return showStyle() }
-        if !(selected is BlurAnnotation) {
-            state.color = Color(nsColor: selected.color)
-        }
-        if selected.supportsStrokeControl {
-            state.strokeWidth = Double(selected.strokeWidth)
-        }
-        if let arrow = selected as? ArrowAnnotation {
-            state.arrowHeadLength = Double(arrow.headLength)
-        }
-    }
-
     /// Returns true when the event was consumed.
     private func handleKeyEvent(_ event: NSEvent) -> Bool {
         // While the annotation text field (or any text view) is being edited,
@@ -603,8 +427,9 @@ final class EditorWindowController: NSWindowController {
         // Plus and minus as they are typed: on a French keyboard they share a
         // key with a digit.
         let typed = event.charactersIgnoringModifiers ?? "", key = ["-", "+", "="].contains(typed) ? typed : KeyNames.latin(event)
-        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
 
+        if tools.handle(key, event) { return true }
         if mods.contains(.command) {
             guard mods.subtracting([.command, .shift]).isEmpty else { return false }
             if event.keyCode == 51 || event.keyCode == 117 {
@@ -612,12 +437,6 @@ final class EditorWindowController: NSWindowController {
                 return true
             }
             switch key {
-            case "z":
-                mods.contains(.shift) ? canvasView.performRedo() : canvasView.performUndo()
-            case "a":
-                canvasView.selectAll()
-            case "d":
-                canvasView.duplicateSelected()
             case "c":
                 copyToClipboard()
             case "v":
@@ -647,19 +466,6 @@ final class EditorWindowController: NSWindowController {
         guard mods.subtracting(.shift).isEmpty else { return false }
 
         switch event.keyCode {
-        case 51, 117: // Delete, Forward Delete
-            canvasView.deleteSelected()
-            return true
-        case 123, 124, 125, 126: // Arrow keys nudge the selection
-            guard canvasView.hasSelection else { return false }
-            let step: CGFloat = mods.contains(.shift) ? 10 : 1
-            switch event.keyCode {
-            case 123: canvasView.nudgeSelection(dx: -step, dy: 0)
-            case 124: canvasView.nudgeSelection(dx: step, dy: 0)
-            case 125: canvasView.nudgeSelection(dx: 0, dy: -step) // down (unflipped canvas)
-            default: canvasView.nudgeSelection(dx: 0, dy: step)
-            }
-            return true
         case 36, 76: // Return, Enter: commit picks / apply pending crop
             if canvasView.isPickingActive {
                 canvasView.commitPicking()
@@ -693,9 +499,6 @@ final class EditorWindowController: NSWindowController {
         }
 
         switch key {
-        case "c":
-            state.tool = .crop
-            return true
         case "u":
             liftSubject()
             return true
@@ -707,11 +510,7 @@ final class EditorWindowController: NSWindowController {
             openQR()
             return true
         default:
-            if let tool = AnnotationTool.tool(forKey: key) {
-                state.tool = .annotate(tool)
-                return true
-            }
-            return false
+            return tools.choose(key)
         }
     }
 
@@ -904,7 +703,7 @@ final class EditorWindowController: NSWindowController {
             // Cropped or undone meanwhile: these places are for another picture.
             guard canvasView.image === image else { return hideDetails() }
             let inside = CGRect(origin: .zero, size: image.size)
-            let solid = Self.cover(chosenCover ?? .black)
+            let solid = EditorTools.cover(tools.chosenCover ?? .black)
             let covers = (found?.text ?? []).map { BlurAnnotation(bounds: $0.intersection(inside), color: solid) }
                 + (found?.faces ?? []).map { BlurAnnotation(bounds: $0.intersection(inside), blurRadius: max(12, $0.width / 6)) }
             guard !covers.isEmpty else {
@@ -1543,7 +1342,8 @@ extension EditorWindowController: NSWindowDelegate {
             // changes. Someone who covered a password would paste it.
             if isOnClipboard { Clipboard.copy(image, of: pictureID, options: preferences.clipboardOptions) }
         }
-        saveLooks()
+        tools.save()
+        savePadding()
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil

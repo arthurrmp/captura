@@ -107,12 +107,15 @@ enum Gallery {
         if wants("text") { await text(state) }
         if wants("open") { await open(state) }
         if only.contains("shortcuts") { await shortcuts(state) }
+        if only.contains("quit-video") { await quitVideo(state) }
         if only.contains("quit") || only.contains("quit-stuck") { await quit(state) }
         if wants("record") { await record(state) }
         if wants("zoom") { await zoom(state) }
         if only.contains("record-use") { await recordingUse(state) }
         if wants("scroll") { await scroll() }
-        if wants("player") { await player() }
+        if wants("player") { await player(state) }
+        if wants("video-edit") { await videoEdit(state) }
+        if only.contains("video-edit-demo") { await videoEditDemo(state) }
         print("gallery: \(folder.path)")
     }
 
@@ -1761,6 +1764,58 @@ enum Gallery {
         for window in NSApp.windows where window !== backdrop && window is NSPanel { window.orderOut(nil) }
     }
 
+    /// To look at: a crop, a price with an arrow and a word, and a hidden code.
+    private static func videoEditDemo(_ state: AppState) async {
+        let file = folder.appendingPathComponent("Notes 2026-12-24 at 10.30.12.mp4"), store = ZoomStore.shared
+        try? FileManager.default.removeItem(at: file)
+        guard let activity = try? await ZoomTests.demo(file), let id = await store.add(file, activity: activity, size: CGSize(width: 2520, height: 1636), quality: .balanced) else { return }
+        UserDefaults.captura.set(true, forKey: "knowsMarkTimes")
+        state.openRecording(file, zoom: id, takesKeyboard: false)
+        await wait(1.4)
+        RecordingWindowController.testEdit(file)
+        for _ in 0..<60 where RecordingWindowController.testEditor(file) == nil { await wait(0.05) }
+        await wait(0.6)
+        guard let editor = RecordingWindowController.testEditor(file), let window = editor.canvas.window else { return }
+        let canvas = editor.canvas
+        canvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 398, y: 200, width: 150, height: 36)))
+        editor.go(to: 11)
+        canvas.addAnnotation(TextAnnotation(origin: CGPoint(x: 905, y: 128), text: "For three nights", color: .systemRed, fontSize: 30))
+        canvas.addAnnotation(ArrowAnnotation(start: CGPoint(x: 895, y: 160), end: CGPoint(x: 800, y: 290), color: .systemRed, strokeWidth: 5, headLength: 26))
+        await wait(6.5)
+        await picture("video-edit-demo", around: window.frame.insetBy(dx: -40, dy: -40))
+        RecordingWindowController.testDone(file)
+        await store.finish(id)
+        window.close()
+    }
+
+    /// Somebody quits with a cover drawn a moment ago, the window still open and
+    /// the record bar on the screen: first the video, then the quit.
+    private static func quitVideo(_ state: AppState) async {
+        let file = folder.appendingPathComponent("quit.mp4"), store = ZoomStore.shared
+        try? FileManager.default.removeItem(at: file)
+        guard let activity = try? await ZoomTests.demo(file) else { return print("FAIL quit video: a film") }
+        let id = await store.add(file, activity: activity, size: CGSize(width: 2520, height: 1636), quality: .balanced)
+        state.openRecording(file, zoom: id, takesKeyboard: false)
+        await wait(1.2)
+        RecordingWindowController.testEdit(file)
+        for _ in 0..<60 where RecordingWindowController.testEditor(file) == nil { await wait(0.05) }
+        guard let id, let editor = RecordingWindowController.testEditor(file) else { return print("FAIL quit video: an editor") }
+        editor.canvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 300, y: 200, width: 300, height: 200), color: .black))
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+            MainActor.assumeIsolated {
+                let entry = store.entry(id)
+                print("\(entry?.isReady == true && entry?.look.edits.marks.count == 1 && entry?.file.fits(file) == true ? "PASS" : "FAIL") quit video: the cover is in the file before Captura quits")
+            }
+        }
+        RunLoop.main.add(Timer(timeInterval: 0, repeats: false) { _ in MainActor.assumeIsolated { NSApp.terminate(nil) } }, forMode: .common)
+        await wait(0.4)
+        print("\(store.jobs[id] != nil ? "PASS" : "FAIL") quit video: it waits for the video")
+        RecordingController.begin(target: .screen(NSScreen.main!.displayID), preferences: state.preferences) { _, _, _ in }
+        await wait(60)
+        print("FAIL quit video: it quits by itself")
+        exit(1)
+    }
+
     /// Quits for real, right after a large screenshot and with marks that are
     /// not stored yet. With "quit-stuck" from a task, the hard case, and with
     /// a write that never ends.
@@ -2129,11 +2184,276 @@ enum Gallery {
         }
     }
 
-    private static func player() async {
+    /// Crop and marks on a recording, with a made-up mouse.
+    private static func videoEdit(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") video edit: \(name)\(detail.isEmpty ? "" : " (\(detail))")") }
+        let file = folder.appendingPathComponent("Safari 2026-12-24 at 11.02.40.mp4"), store = ZoomStore.shared
+        try? FileManager.default.removeItem(at: file)
+        guard let activity = try? await ZoomTests.demo(file) else { return check("there is a film", false) }
+        let id = await store.add(file, activity: activity, size: CGSize(width: 2520, height: 1636), quality: .balanced)
+        await state.historyService.addRecording(file, zoom: id)
+        UserDefaults.captura.set(true, forKey: "knowsMarkTimes")
+        state.openRecording(file, zoom: id, takesKeyboard: false)
+        await wait(1.4)
+        guard let id, let window = NSApp.windows.first(where: { $0.representedURL == file }) else { return check("the player opens", false) }
+        func look(_ name: String) async { await picture(name, around: window.frame.insetBy(dx: -40, dy: -40)) }
+        await look("video-player")
+        await hints(window, "video-player")
+        RecordingWindowController.testEdit(file)
+        for _ in 0..<40 where RecordingWindowController.testEditor(file) == nil { await wait(0.05) }
+        guard let editor = RecordingWindowController.testEditor(file) else { return check("editing begins", false) }
+        let canvas = editor.canvas
+        await wait(0.8)
+        check("the film is shown under the marks", canvas.film?.isReady == true)
+        await look("video-edit-new")
+        await hints(window, "video-edit")
+
+        /// From 0 to 1 over what is shown, from the top left.
+        func drag(_ points: (Double, Double)...) async {
+            func event(_ type: NSEvent.EventType, _ point: (Double, Double)) -> NSEvent {
+                let place = CGPoint(x: canvas.imageRect.minX + point.0 * canvas.imageRect.width, y: canvas.imageRect.maxY - point.1 * canvas.imageRect.height)
+                return NSEvent.mouseEvent(with: type, location: canvas.convert(place, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            }
+            canvas.mouseDown(with: event(.leftMouseDown, points[0]))
+            for point in points.dropFirst() { canvas.mouseDragged(with: event(.leftMouseDragged, point)); await wait(0.03) }
+            canvas.mouseUp(with: event(.leftMouseUp, points.last!))
+        }
+        editor.go(to: 6)
+        await wait(0.4)
+        await drag((0.62, 0.28), (0.5, 0.35), (0.36, 0.42))
+        check("an arrow comes at the moment shown, for four seconds", canvas.annotations.last?.time == 6...10 && editor.lit == 6...10)
+        editor.state.tool = .annotate(.blur)
+        await drag((0.17, 0.77), (0.3, 0.8), (0.4, 0.83))
+        check("a cover is there all the time", canvas.annotations.last.map { $0 is BlurAnnotation && $0.time == nil } == true && editor.lit == 0...editor.length)
+        editor.state.tool = .annotate(.highlight)
+        editor.go(to: 7)
+        await drag((0.17, 0.44), (0.3, 0.46), (0.33, 0.475))
+        await wait(0.6)
+        await look("video-edit-marks")
+        editor.pull(.end, to: 9)
+        editor.endPull()
+        check("an end can be pulled", canvas.annotations.last?.time == 7...9 && abs(editor.now - 7) < 0.01, "\(String(describing: canvas.annotations.last?.time)), \(editor.now)")
+        canvas.performUndo()
+        check("and undone", canvas.annotations.last?.time == 7...11)
+        editor.go(to: 14)
+        await wait(0.4)
+        check("later the arrow is gone, the cover is not", canvas.reachable.count == 1 && canvas.reachable.first is BlurAnnotation)
+        await look("video-edit-later")
+        editor.go(to: 7)
+        editor.state.tool = .crop
+        await wait(0.3)
+        await look("video-edit-crop-new")
+        await drag((0.1, 0.12), (0.5, 0.5), (0.72, 0.9))
+        await wait(0.3)
+        await look("video-edit-crop")
+        editor.applyCrop()
+        await wait(0.6)
+        let crop = canvas.filmCrop
+        check("the crop is there", crop.map { abs($0.width / activity.points.width - 0.62) < 0.01 } == true && editor.state.tool != .crop)
+        await look("video-edit-cropped")
+        editor.state.tool = .crop
+        await wait(0.3)
+        check("cropping again shows all of the film with the box", canvas.imageRect.width == activity.points.width && canvas.cropRect == crop)
+        await look("video-edit-crop-again")
+        canvas.cancelCrop()
+        check("and Escape goes back to it", canvas.filmCrop == crop && canvas.imageRect.size == crop?.size && editor.state.tool != .crop)
+        editor.playOrStop()
+        await wait(1)
+        check("it plays", editor.isPlaying && editor.now > 7.5)
+        editor.stop()
+
+        /// As the keyboard sends them: arrow keys bring flags of their own.
+        func key(_ code: UInt16, _ letters: String = "", _ flags: NSEvent.ModifierFlags = []) {
+            _ = editor.handle(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags.union((123...126).contains(code) ? [.numericPad, .function] : []), timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: letters, charactersIgnoringModifiers: letters, isARepeat: false, keyCode: code
+            )!)
+        }
+        let marks = canvas.annotations, arrow = marks[0], hidden = marks[1]
+        editor.go(to: 8)
+        canvas.deselectAll()
+        canvas.select(arrow)
+        let place = arrow.bounds
+        key(124)
+        check("an arrow key moves what is selected", abs(arrow.bounds.minX - place.minX - 1) < 0.01 && editor.now == 8)
+        canvas.performUndo()
+        let filmed = hidden.bounds.offsetBy(dx: canvas.frameOrigin.x, dy: canvas.frameOrigin.y)
+        canvas.deselectAll()
+        canvas.select(hidden)
+        editor.state.tool = .crop
+        await wait(0.1)
+        key(51)
+        key(0, "d", .command)
+        check("while cropping no key changes a mark", canvas.annotations.count == 3)
+        key(53)
+        check("Escape leaves the crop, and every mark is where it was", editor.state.tool != .crop && canvas.filmCrop == crop && hidden.bounds.offsetBy(dx: canvas.frameOrigin.x, dy: canvas.frameOrigin.y).insetBy(dx: -0.01, dy: -0.01).contains(filmed))
+        canvas.select(arrow)
+        editor.go(to: 20)
+        check("a mark that nobody sees is not selected any more, its time still is", !canvas.hasSelection && editor.lit == 6...10)
+        editor.go(to: 8)
+        canvas.selectAll()
+        editor.pull(.end, to: 9)
+        editor.endPull()
+        check("pulling several marks leaves the cover alone", hidden.time == nil && editor.lit == 0...editor.length, "\(canvas.annotations.map(\.time))")
+        check("nor does a second pull find it", editor.focused == nil)
+        editor.pull(.end, to: 9)
+        editor.endPull()
+        check("and it stays hidden", hidden.time == nil)
+        canvas.deselectAll()
+        canvas.select(arrow)
+        let steps = canvas.undoActions.count, from = arrow.bounds.minX
+        for _ in 0..<70 { key(124) }
+        check("a key that is held is one step", canvas.undoActions.count == steps + 1 && abs(arrow.bounds.minX - from - 70) < 0.01)
+        canvas.performUndo()
+        check("and undone in one", abs(arrow.bounds.minX - from) < 0.01)
+        canvas.deselectAll()
+        func down(_ type: NSEvent.EventType, _ x: Double, _ y: Double) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: canvas.convert(CGPoint(x: canvas.imageRect.width * x, y: canvas.imageRect.height * y), to: nil), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        editor.state.tool = .annotate(.rectangle)
+        canvas.mouseDown(with: down(.leftMouseDown, 0.5, 0.8))
+        canvas.mouseDragged(with: down(.leftMouseDragged, 0.7, 0.9))
+        key(53)
+        canvas.mouseDragged(with: down(.leftMouseDragged, 0.8, 0.9))
+        canvas.mouseUp(with: down(.leftMouseUp, 0.8, 0.9))
+        check("Escape gives up what is being drawn, and nothing else", canvas.annotations.count == 3 && RecordingWindowController.testEditor(file) != nil)
+        editor.state.tool = .annotate(.text)
+        canvas.mouseDown(with: down(.leftMouseDown, 0.55, 0.2))
+        canvas.mouseUp(with: down(.leftMouseUp, 0.55, 0.2))
+        canvas.testTyping?.insertText("Ask first", replacementRange: NSRange(location: NSNotFound, length: 0))
+        await wait(0.3)
+        await look("video-edit-typing")
+        check("the line is about the text while it is typed", editor.lit == 8...12 && editor.focused == nil)
+        canvas.commitTextEditing()
+        let words = canvas.annotations.last
+        check("a text has its time, also after a second edit", words?.time == 8...12)
+        if let words = words as? TextAnnotation {
+            let click = NSEvent.mouseEvent(with: .leftMouseDown, location: canvas.convert(CGPoint(x: words.bounds.midX, y: words.bounds.midY), to: nil), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 2, pressure: 1)!
+            editor.go(to: 9)
+            canvas.mouseDown(with: click)
+            canvas.testTyping?.insertText("!", replacementRange: NSRange(location: NSNotFound, length: 0))
+            canvas.commitTextEditing()
+        }
+        check("and is still one text", canvas.annotations.count == 4 && canvas.annotations.last?.time == 8...12 && (canvas.annotations.last as? TextAnnotation)?.text == "Ask first!", "\(canvas.annotations.last?.time as Any)")
+        for _ in 0..<2 { canvas.performUndo() }
+        check("undo takes the text away again", canvas.annotations.count == 3)
+        RecordingWindowController.testDone(file)
+        await wait(0.2)
+        await look("video-edit-saving")
+        await store.finish(id)
+        await wait(0.8)
+        await look("video-edit-done")
+        try? await ZoomTests.same(file, film: store.film(id, of: file), store.entry(id))
+        check("the file has it all", store.entry(id).map { $0.isReady && $0.look.edits.marks.count == 3 && $0.look.edits.crop != nil } == true)
+        RecordingWindowController.testZoom(file, true)
+        await store.finish(id)
+        await wait(0.6)
+        try? FileManager.default.removeItem(at: folder.appendingPathComponent("edited.mp4"))
+        try? FileManager.default.copyItem(at: file, to: folder.appendingPathComponent("edited.mp4"))
+        RecordingWindowController.testEdit(file)
+        await wait(0.8)
+        check("everything can be changed again", RecordingWindowController.testEditor(file)?.canvas.annotations.count == 3 && RecordingWindowController.testEditor(file)?.canvas.filmCrop != nil)
+        await look("video-edit-again")
+        let board = Clipboard.pasteboard.changeCount
+        window.close()
+        await wait(0.4)
+        check("closing changes nothing", store.jobs[id] == nil && store.entry(id)?.isReady == true && Clipboard.pasteboard.changeCount == board)
+
+        // Trimmed: the bare cut is never in the folder, not even for a moment.
+        func isCovered() async -> Bool? {
+            guard let entry = state.historyService.items.first(where: { $0.url == file })?.zoom.flatMap(store.entry) else { return nil }
+            return entry.isReady && entry.look.edits.marks.contains { $0.mark.kind == .blur } && entry.file.fits(file)
+        }
+        state.openRecording(file, zoom: id, takesKeyboard: false)
+        await wait(1.2)
+        RecordingWindowController.testTrim(file, from: 5, to: 25)
+        var bare = 0, looks = 0, before = ZoomStore.FileStamp(file)
+        for _ in 0..<2_000 where state.historyService.items.first(where: { $0.url == file })?.zoom == id {
+            await wait(0.02)
+            // Every file that shows up there must be a finished one.
+            if let now = ZoomStore.FileStamp(file), now != before {
+                before = now
+                looks += 1
+                if let seconds = try? await AVURLAsset(url: file).load(.duration).seconds, abs(seconds - 20) < 0.2,
+                   let size = try? await AVURLAsset(url: file).loadTracks(withMediaType: .video).first?.load(.naturalSize), size.width > 1_600 { bare += 1 }
+            }
+        }
+        let covered = await isCovered(), trimmed = state.historyService.items.first { $0.url == file }?.zoom.flatMap(store.entry)
+        check("trimmed, it is still cropped and covered", covered == true && bare == 0 && looks > 0 && trimmed.map { abs($0.length - 20) < 0.1 && $0.look.edits.crop != nil } == true)
+        check("and the marks moved along", trimmed?.look.edits.marks.map(\.time) == [1...5, nil, 2...6], "\(String(describing: trimmed?.look.edits.marks.map(\.time)))")
+        await wait(0.6)
+        await look("video-edit-trimmed")
+
+        // Copy goes on without the window.
+        guard let newID = state.historyService.items.first(where: { $0.url == file })?.zoom, let player = NSApp.windows.first(where: { $0.isVisible && $0.title == file.deletingPathExtension().lastPathComponent }) else { return check("the player is there after a cut", false) }
+        RecordingWindowController.testEdit(file)
+        for _ in 0..<40 where RecordingWindowController.testEditor(file) == nil { await wait(0.05) }
+        guard let last = RecordingWindowController.testEditor(file) else { return check("editing begins again", false) }
+        last.canvas.addAnnotation(TextAnnotation(origin: CGPoint(x: 200, y: 200), text: "Ask for the boat", color: .systemRed, fontSize: 32))
+        await wait(0.2)
+        let clipboard = Clipboard.pasteboard
+        RecordingWindowController.testCopy(file)
+        await wait(0.3)
+        let isEmptyMeanwhile = clipboard.pasteboardItems?.isEmpty != false
+        check("Copy closes the window", !player.isVisible)
+        await picture("video-edit-copying", around: bottomStrip(width: 720))
+        await store.finish(newID)
+        await wait(0.2)
+        check("and the video comes when it is ready", isEmptyMeanwhile && (clipboard.readObjects(forClasses: [NSURL.self]) as? [URL])?.first?.lastPathComponent == file.lastPathComponent && store.entry(newID)?.look.edits.marks.count == 4)
+        // An older recording, small and ten minutes long.
+        let long = folder.appendingPathComponent("Long 2025-01-01 at 09.00.00.mp4")
+        try? FileManager.default.removeItem(at: long)
+        guard (try? await VideoEditTests.stripes(long, size: CGSize(width: 1_280, height: 400), pictures: 300, each: 2)) != nil else { return check("a long film", false) }
+        await state.historyService.addRecording(long)
+        state.openRecording(long, takesKeyboard: false)
+        await wait(1.2)
+        RecordingWindowController.testEdit(long)
+        for _ in 0..<60 where RecordingWindowController.testEditor(long) == nil { await wait(0.05) }
+        guard let longEditor = RecordingWindowController.testEditor(long), let longWindow = longEditor.canvas.window else { return check("an older recording can be changed", false) }
+        for _ in 0..<60 where state.historyService.items.first(where: { $0.url == long })?.zoom == nil { await wait(0.05) }
+        check("an older recording is known in Recents", state.historyService.items.first { $0.url == long }?.zoom != nil)
+        longEditor.go(to: 300)
+        longEditor.canvas.addAnnotation(ArrowAnnotation(start: CGPoint(x: 300, y: 100), end: CGPoint(x: 600, y: 240), color: .systemRed, strokeWidth: 4))
+        await wait(0.6)
+        await picture("video-edit-long", around: longWindow.frame.insetBy(dx: -40, dy: -40))
+        // An end is pulled with the mouse: the line gets larger for it.
+        func hand(_ type: NSEvent.EventType, _ x: Double) {
+            NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 90), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: longWindow.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1).map(longWindow.sendEvent)
+        }
+        let old = longEditor.lit
+        var found = false
+        for x in stride(from: longWindow.frame.width / 2 + 30, to: longWindow.frame.width / 2 - 10, by: -4) where !found {
+            hand(.leftMouseDown, x)
+            await wait(0.05)
+            hand(.leftMouseDragged, x + 1)
+            await wait(0.05)
+            let isSame = longEditor.lit == old && longEditor.now == 300
+            for step in stride(from: 5.0, through: 60, by: 5) { hand(.leftMouseDragged, x + step); await wait(0.02) }
+            await wait(0.3)
+            found = longEditor.lit != old
+            if found {
+                await picture("video-edit-pull", around: longWindow.frame.insetBy(dx: -40, dy: -40))
+                check("a press alone changes no time", isSame)
+            }
+            hand(.leftMouseUp, x + 60)
+            await wait(0.05)
+            if !found { longEditor.go(to: 300) }
+        }
+        let pulled = longEditor.lit.map { $0.upperBound - $0.lowerBound } ?? 0
+        check("in ten minutes an end can be set to a tenth", found && longEditor.lit?.lowerBound == 300 && pulled > 4.5 && pulled < 7, String(format: "%.2f s", pulled))
+        longEditor.go(to: 1_000)
+        longEditor.canvas.addAnnotation(RectangleAnnotation(bounds: CGRect(x: 300, y: 100, width: 200, height: 100), color: .systemRed, strokeWidth: 4))
+        check("at the end a new mark still gets its time", longEditor.canvas.annotations.last?.time == 596...600)
+        longWindow.close()
+        await wait(0.3)
+        if let id = state.historyService.items.first(where: { $0.url == long })?.zoom { await store.cancel(id) }
+    }
+
+    private static func player(_ state: AppState) async {
         let url = folder.appendingPathComponent("Safari 2026-12-24 at 10.30.12.mp4")
         try? FileManager.default.removeItem(at: url)
         guard await GalleryVideo.write(SamplePicture.page, to: url) else { return }
-        RecordingWindowController.show(url) { _, _ in }
+        RecordingWindowController.show(url, preferences: state.preferences) { _, _ in }
         await wait(1.8)
         if let window = NSApp.windows.first(where: { $0.representedURL == url }) {
             await picture("player", around: window.frame.insetBy(dx: -40, dy: -40))

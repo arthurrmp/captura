@@ -42,6 +42,40 @@ struct ZoomCamera: Equatable, Sendable {
     }
 }
 
+// MARK: - Marks in the view
+
+extension ZoomCamera {
+    /// Something a person put on the picture. While it is there, all of it is
+    /// in the view.
+    struct Guest: Sendable { var box: CGRect, start: Double, end: Double }
+
+    /// Marks never start a zoom. Where one would be cut off, the view takes it
+    /// in, or stays whole.
+    init(_ activity: RecordingActivity, length: Double, most: Double, keeping guests: [Guest]) {
+        self.init(activity, length: length, most: most)
+        guard !steps.isEmpty else { return }
+        let guests = guests.compactMap { guest -> Guest? in
+            let box = guest.box.intersection(Self.whole)
+            return box.isNull ? nil : Guest(box: box, start: max(0, guest.start), end: min(length, guest.end))
+        }
+        var items = activity.items
+        func lost() -> (Guest, Double)? {
+            for guest in guests {
+                for time in stride(from: guest.start, through: guest.end, by: 0.1) where !view(at: time).insetBy(dx: -1e-3, dy: -1e-3).contains(guest.box) { return (guest, time) }
+            }
+            return nil
+        }
+        while let (guest, time) = lost(), !items.isEmpty {
+            // The clicks that made this view.
+            let near = items.indices.filter { items[$0].start - Self.farLead <= time && time <= max(items[$0].end + Self.hold, (items[$0].typed ?? 0) + Self.holdAfterKeys) + Self.moveOut }
+            let last = items.indices.last { items[$0].start - Self.farLead <= time } ?? items.startIndex
+            let small = Set(near + [last]).filter { !items[$0].box.insetBy(dx: -1e-6, dy: -1e-6).contains(guest.box) }
+            if small.isEmpty { items.remove(at: last) } else { for index in small { items[index].box = items[index].box.union(guest.box) } }
+            self.init(RecordingActivity(items: items, points: activity.points), length: length, most: most)
+        }
+    }
+}
+
 // MARK: - From clicks to movements
 
 extension ZoomCamera {

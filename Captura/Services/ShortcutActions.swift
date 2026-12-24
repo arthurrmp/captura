@@ -115,8 +115,14 @@ extension AppState {
         while RecordingController.active != nil { try await Task.sleep(for: .milliseconds(100)) }
         // It is in Recents before the recording lets go.
         guard let video = historyService.items.first(where: { $0.isRecording && !before.contains($0.id) }) else { throw ShortcutProblem.failed }
-        if let zoom = video.zoom { await ZoomStore.shared.finish(zoom) }
-        return video.url
+        if let zoom = video.zoom {
+            let store = ZoomStore.shared
+            await store.finish(zoom)
+            // Somebody is covering something in it meanwhile.
+            while !store.isReady(zoom), store.editing.contains(zoom) || store.jobs[zoom] != nil { try await Task.sleep(for: .milliseconds(100)) }
+        }
+        guard let file = historyService.exportURL(for: video) else { throw ShortcutProblem.failed }
+        return file
     }
 
     /// Asks what to record, and waits for the countdown too.

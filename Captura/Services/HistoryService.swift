@@ -218,7 +218,9 @@ final class HistoryService: ObservableObject {
     /// Never falls back to the original file: that one has no blur on it, and
     /// people drag captures out after hiding something. Nil means no drag.
     func exportURL(for item: HistoryItem) -> URL? {
-        guard !item.isRecording else { return item.url }
+        guard !item.isRecording else {
+            return ZoomStore.shared.handOut(item.url, item.zoom)
+        }
         let url = exportFile(for: item)
         if held[item.id] == nil, isFresh(url, for: item) { return url }
         try? FileManager.default.removeItem(at: url)
@@ -362,7 +364,9 @@ final class HistoryService: ObservableObject {
         } else {
             items.removeAll { $0.url == url }
             if let old {
-                if !isConnected(url.path) { away.append(Self.saved(old)) } else if let zoom = old.zoom { ZoomStore.shared.forget(zoom) }
+                // Changes that are not in the file yet are kept: it can have a new
+                // name, and the work goes on there.
+                if !isConnected(url.path) { away.append(Self.saved(old)) } else if let zoom = old.zoom, ZoomStore.shared.isReady(zoom) { ZoomStore.shared.forget(zoom) }
             }
         }
         saveRecordings()
@@ -372,6 +376,8 @@ final class HistoryService: ObservableObject {
     /// is not connected. Forgets one only when its disk is there and the file
     /// is gone.
     func checkRecordings() async {
+        // Also when a disk came back that was away, and when Recents is empty.
+        defer { ZoomStore.shared.resume() }
         let list = away + items.filter(\.isRecording).map(Self.saved), isConnected = isConnected
         guard !list.isEmpty else { return }
         // A slow network disk must not hold up anything else.
@@ -385,13 +391,23 @@ final class HistoryService: ObservableObject {
         let kept = Set(away.compactMap(\.zoom))
         for item in items where item.isRecording && checked.contains(item.id) && !there.contains(item.id) {
             // Deleted in Finder: the film without the zoom goes too.
-            if let zoom = item.zoom, !kept.contains(zoom) { ZoomStore.shared.forget(zoom) }
+            if let zoom = item.zoom, !kept.contains(zoom), ZoomStore.shared.isReady(zoom) { ZoomStore.shared.forget(zoom) }
         }
         items.removeAll { $0.isRecording && checked.contains($0.id) && !there.contains($0.id) }
         let shown = Set(items.map(\.id))
         items += list.filter { there.contains($0.path) && !shown.contains($0.path) }.map {
             HistoryItem(id: $0.path, url: URL(fileURLWithPath: $0.path), date: $0.date, duration: $0.duration, zoom: $0.zoom)
         }
+        items.sort { $0.date > $1.date }
+        saveRecordings()
+    }
+
+    /// Somebody renamed or moved a video while Captura was working on it.
+    func moveRecording(_ old: URL, to new: URL, zoom: String) async {
+        let date = items.first { $0.url == old }?.date ?? Date()
+        guard let item = await Self.recordingItem(new, date: date, zoom: zoom) else { return }
+        items.removeAll { $0.url == old || $0.url == new }
+        items.append(item)
         items.sort { $0.date > $1.date }
         saveRecordings()
     }
@@ -610,8 +626,7 @@ final class HistoryService: ObservableObject {
             if let zoom = item.zoom { await ZoomStore.shared.cancel(zoom) }
             let isGone = await moveToTrash(item.url)
             guard isGone || !FileManager.default.fileExists(atPath: item.url.path) else { return bringBack(item) }
-            if let zoom = item.zoom { ZoomStore.shared.forget(zoom) }
-            HUD.show(icon: "trash", "Moved to the Trash")
+            ZoomStore.shared.thrownAway(item.zoom)
         }
     }
 
@@ -622,6 +637,7 @@ final class HistoryService: ObservableObject {
             items.sort { $0.date > $1.date }
             if item.isRecording { saveRecordings() }
         }
+        if let zoom = item.zoom { ZoomStore.shared.tryAgain(zoom, item.url) }
         HUD.show(icon: "exclamationmark.triangle", "\(item.isRecording ? "The video" : "The picture") could not be moved to the Trash", duration: 3)
     }
 

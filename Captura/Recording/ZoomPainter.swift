@@ -2,7 +2,8 @@ import AVFoundation
 import CoreVideo
 import Metal
 
-/// Draws a part of a video frame as a whole frame.
+/// Draws a frame of a film as a person wants to see it: covers and marks on
+/// it, and then the part of it that is shown as a whole frame.
 ///
 /// It works on the brightness and the color of the video as they are stored,
 /// without a detour over red, green and blue: so every gray and every color
@@ -19,56 +20,207 @@ final class ZoomPainter: @unchecked Sendable {
     /// Nil on a Mac without a usable graphics chip, such as some virtual ones.
     static let shared = ZoomPainter()
 
+    private let device: MTLDevice
     private let queue: MTLCommandQueue
-    private let pipeline: MTLComputePipelineState
+    private let pipelines: [String: MTLComputePipelineState]
     private let textures: CVMetalTextureCache
 
     private init?() {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
-              let library = try? device.makeLibrary(source: Self.source, options: nil),
-              let function = library.makeFunction(name: "zoom"),
-              let pipeline = try? device.makeComputePipelineState(function: function) else { return nil }
+              let library = try? device.makeLibrary(source: Self.source, options: nil) else { return nil }
+        var pipelines: [String: MTLComputePipelineState] = [:]
+        for name in ["zoom", "tiles", "cells", "blurY", "blurC", "solidY", "solidC", "highlightY", "highlightC", "pictureY", "pictureC"] {
+            guard let function = library.makeFunction(name: name), let pipeline = try? device.makeComputePipelineState(function: function) else { return nil }
+            pipelines[name] = pipeline
+        }
         var cache: CVMetalTextureCache?
         CVMetalTextureCacheCreate(nil, nil, device, nil, &cache)
         guard let cache else { return nil }
+        self.device = device
         self.queue = queue
-        self.pipeline = pipeline
+        self.pipelines = pipelines
         textures = cache
     }
+
+    /// Brightness, and color for two by two pixels.
+    private typealias Planes = (y: MTLTexture, c: MTLTexture)
 
     private struct Camera { var origin: SIMD2<Float>, scale: SIMD2<Float> }
 
     /// `view` is the part of `frame` to show, from 0 to 1, from the top left.
     @discardableResult
     func draw(_ frame: CVPixelBuffer, view: CGRect, into result: CVPixelBuffer) -> Bool {
-        guard CVPixelBufferGetPlaneCount(frame) == 2, CVPixelBufferGetPlaneCount(result) == 2,
-              let commands = queue.makeCommandBuffer(), let encoder = commands.makeComputeCommandEncoder() else { return false }
-        encoder.setComputePipelineState(pipeline)
+        draw(frame, VideoPlan(size: .zero, part: view), at: 0, into: result)
+    }
+
+    /// `frame` as `plan` shows it at `time`.
+    @discardableResult
+    func draw(_ frame: CVPixelBuffer, _ plan: VideoPlan, at time: Double, into result: CVPixelBuffer) -> Bool {
         var held: [CVMetalTexture] = []
-        for (plane, format) in [MTLPixelFormat.r8Unorm, .rg8Unorm].enumerated() {
-            guard let from = texture(frame, plane, format, .shaderRead), let to = texture(result, plane, format, .shaderWrite),
-                  let read = CVMetalTextureGetTexture(from), let write = CVMetalTextureGetTexture(to) else { encoder.endEncoding(); return false }
-            held += [from, to]
+        guard let film = planes(frame, .shaderRead, &held), let end = planes(result, .shaderWrite, &held),
+              let commands = queue.makeCommandBuffer() else { return false }
+        var shown = film, scratch: Scratch?
+        let layers = plan.layers.map { ($0, $0.time.share(at: time)) }.filter { $0.1 > 0 }
+        if !layers.isEmpty {
+            // Every place is counted in pixels of one film. On another one a cover
+            // would be beside what it hides.
+            guard plan.film.map({ Int($0.width) == film.y.width && Int($0.height) == film.y.height }) ?? true else { return false }
+            guard let room = takeScratch(film.y.width, film.y.height) else { return false }
+            scratch = room
+            guard copy(film, to: room.a, nil, commands) else { return false }
+            for (layer, share) in layers { guard paint(layer, Float(share), film, room, commands) else { return false } }
+            shown = room.a
+        }
+        let view = plan.view(at: time)
+        guard let encoder = commands.makeComputeCommandEncoder() else { return false }
+        for (read, write, isColor) in [(shown.y, end.y, false), (shown.c, end.c, true)] {
             let size = SIMD2(Double(read.width), Double(read.height)), out = SIMD2(Double(write.width), Double(write.height))
             let scale = SIMD2(Double(view.width), Double(view.height)) * size / out
             var origin = SIMD2(Double(view.minX), Double(view.minY)) * size
             // Colors are stored for the left one of two pixels, not for the
             // middle between them: a quarter of a step in both pictures.
-            if plane == 1 { origin.x += 0.25 * (1 - scale.x) }
+            if isColor { origin.x += 0.25 * (1 - scale.x) }
             var camera = Camera(origin: SIMD2<Float>(origin), scale: SIMD2<Float>(scale))
-            encoder.setTexture(read, index: 0)
-            encoder.setTexture(write, index: 1)
-            encoder.setBytes(&camera, length: MemoryLayout<Camera>.stride, index: 0)
-            encoder.dispatchThreads(
-                MTLSize(width: write.width, height: write.height, depth: 1),
-                threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1)
-            )
+            run("zoom", encoder, [read, write], &camera, (write.width, write.height))
         }
         encoder.endEncoding()
         commands.commit()
         commands.waitUntilCompleted()
+        if let scratch { giveBack(scratch) }
         CVBufferPropagateAttachments(frame, result)
         return withExtendedLifetime(held) { commands.status == .completed }
+    }
+
+    // MARK: - Covers and marks
+
+    private struct Area {
+        /// Where it begins in the film, and how large it is, in pixels.
+        var origin: SIMD2<Int32>, size: SIMD2<Int32>
+        /// Pixels in one tile, and tiles in one cell.
+        var tile: Int32 = 1
+        var share: Float
+        var cells = SIMD2<Float>(1, 1)
+        var color = SIMD4<Float>(0, 0, 0, 0)
+    }
+
+    private func paint(_ layer: VideoPlan.Layer, _ share: Float, _ film: Planes, _ room: Scratch, _ commands: MTLCommandBuffer) -> Bool {
+        let place = layer.place
+        guard place.x >= 0, place.y >= 0, place.width > 0, place.height > 0, place.x + place.width <= film.y.width, place.y + place.height <= film.y.height else { return false }
+        var area = Area(origin: SIMD2(Int32(place.x), Int32(place.y)), size: SIMD2(Int32(place.width), Int32(place.height)), share: share)
+        // What is under it, to read from while its place is painted.
+        guard copy(room.a, to: room.b, layer.place, commands), let encoder = commands.makeComputeCommandEncoder() else { return false }
+        defer { encoder.endEncoding() }
+        let whole = (place.width, place.height), half = (place.width / 2, place.height / 2)
+        switch layer.ink {
+        case .solid(let color), .highlight(let color):
+            var name = "solid"
+            if case .highlight = layer.ink { name = "highlight" }
+            area.color = SIMD4(color, 1)
+            run(name + "Y", encoder, [room.b.y, room.b.c, room.a.y], &area, whole)
+            run(name + "C", encoder, [room.b.y, room.b.c, room.a.c], &area, half)
+        case .picture(let picture):
+            run("pictureY", encoder, [room.b.y, room.a.y, picture], &area, whole)
+            run("pictureC", encoder, [room.b.c, room.a.c, picture], &area, half)
+        case .blur(let block):
+            // Always from the film itself: a blur of a blur would bring back
+            // some of what a stronger cover under it hides.
+            let tile = max(1, Int(block / 8)), tiles = ((place.width + tile - 1) / tile, (place.height + tile - 1) / tile)
+            let cells = (max(1, Int((Double(place.width) / block).rounded())), max(1, Int((Double(place.height) / block).rounded())))
+            guard let small = texture(.rgba16Float, tiles.0, tiles.1), let grid = texture(.rgba16Float, cells.0, cells.1) else { return false }
+            area.tile = Int32(tile)
+            area.cells = SIMD2(Float(place.width) / Float(cells.0), Float(place.height) / Float(cells.1))
+            run("tiles", encoder, [film.y, film.c, small], &area, tiles)
+            run("cells", encoder, [small, grid], &area, cells)
+            run("blurY", encoder, [room.b.y, grid, room.a.y], &area, whole)
+            run("blurC", encoder, [room.b.c, grid, room.a.c], &area, half)
+        }
+        return true
+    }
+
+    private func run<Values>(_ name: String, _ encoder: MTLComputeCommandEncoder, _ textures: [MTLTexture], _ values: inout Values, _ size: (Int, Int)) {
+        let pipeline = pipelines[name]!, wide = pipeline.threadExecutionWidth
+        encoder.setComputePipelineState(pipeline)
+        for (index, texture) in textures.enumerated() { encoder.setTexture(texture, index: index) }
+        encoder.setBytes(&values, length: MemoryLayout<Values>.stride, index: 0)
+        encoder.dispatchThreads(
+            MTLSize(width: size.0, height: size.1, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: wide, height: max(1, min(16, pipeline.maxTotalThreadsPerThreadgroup / wide)), depth: 1)
+        )
+    }
+
+    private func copy(_ from: Planes, to: Planes, _ place: (x: Int, y: Int, width: Int, height: Int)?, _ commands: MTLCommandBuffer) -> Bool {
+        guard let encoder = commands.makeBlitCommandEncoder() else { return false }
+        let place = place ?? (0, 0, from.y.width, from.y.height)
+        for (a, b, part) in [(from.y, to.y, 1), (from.c, to.c, 2)] {
+            let origin = MTLOrigin(x: place.x / part, y: place.y / part, z: 0)
+            encoder.copy(
+                from: a, sourceSlice: 0, sourceLevel: 0, sourceOrigin: origin, sourceSize: MTLSize(width: place.width / part, height: place.height / part, depth: 1),
+                to: b, destinationSlice: 0, destinationLevel: 0, destinationOrigin: origin
+            )
+        }
+        encoder.endEncoding()
+        return true
+    }
+
+    // MARK: - Room to work in
+
+    /// Two frames in the size of the film. The player and the file can be made
+    /// at the same time, so each picture gets its own.
+    private struct Scratch { let a: Planes, b: Planes }
+    private var free: [Scratch] = []
+    private let lock = NSLock()
+
+    private func takeScratch(_ width: Int, _ height: Int) -> Scratch? {
+        lock.lock()
+        // Another film: the old ones are of no use.
+        free.removeAll { $0.a.y.width != width || $0.a.y.height != height }
+        let ready = free.popLast()
+        lock.unlock()
+        if let ready { return ready }
+        func planes() -> Planes? {
+            guard let y = texture(.r8Unorm, width, height), let c = texture(.rg8Unorm, (width + 1) / 2, (height + 1) / 2) else { return nil }
+            return (y, c)
+        }
+        guard let a = planes(), let b = planes() else { return nil }
+        return Scratch(a: a, b: b)
+    }
+
+    private func giveBack(_ scratch: Scratch) {
+        lock.lock()
+        if free.count < 3 { free.append(scratch) }
+        lock.unlock()
+    }
+
+    /// Nobody plays or saves a video any more.
+    func rest() {
+        lock.lock()
+        free = []
+        lock.unlock()
+        CVMetalTextureCacheFlush(textures, 0)
+    }
+
+    private func texture(_ format: MTLPixelFormat, _ width: Int, _ height: Int) -> MTLTexture? {
+        let shape = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height, mipmapped: false)
+        shape.usage = [.shaderRead, .shaderWrite]
+        shape.storageMode = .private
+        return device.makeTexture(descriptor: shape)
+    }
+
+    /// A mark, as a picture that can be laid over the film.
+    func texture(_ picture: CGImage) -> MTLTexture? {
+        let shape = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: picture.width, height: picture.height, mipmapped: false)
+        shape.usage = .shaderRead
+        shape.storageMode = device.hasUnifiedMemory ? .shared : .managed
+        guard let data = picture.dataProvider?.data, let bytes = CFDataGetBytePtr(data), let texture = device.makeTexture(descriptor: shape) else { return nil }
+        texture.replace(region: MTLRegionMake2D(0, 0, picture.width, picture.height), mipmapLevel: 0, withBytes: bytes, bytesPerRow: picture.bytesPerRow)
+        return texture
+    }
+
+    private func planes(_ buffer: CVPixelBuffer, _ usage: MTLTextureUsage, _ held: inout [CVMetalTexture]) -> Planes? {
+        guard CVPixelBufferGetPlaneCount(buffer) == 2, let y = texture(buffer, 0, .r8Unorm, usage), let c = texture(buffer, 1, .rg8Unorm, usage),
+              let first = CVMetalTextureGetTexture(y), let second = CVMetalTextureGetTexture(c) else { return nil }
+        held += [y, c]
+        return (first, second)
     }
 
     private func texture(_ buffer: CVPixelBuffer, _ plane: Int, _ format: MTLPixelFormat, _ usage: MTLTextureUsage) -> CVMetalTexture? {
@@ -80,10 +232,15 @@ final class ZoomPainter: @unchecked Sendable {
         return texture
     }
 
+    // MARK: - On the graphics chip
+
     /// In words, so that building Captura needs no extra download from Apple.
     private static let source = """
     #include <metal_stdlib>
     using namespace metal;
+
+    typedef texture2d<float, access::read> Read;
+    typedef texture2d<float, access::write> Write;
 
     struct Camera { float2 origin; float2 scale; };
 
@@ -94,10 +251,8 @@ final class ZoomPainter: @unchecked Sendable {
         return 0;
     }
 
-    kernel void zoom(texture2d<float, access::read> from [[texture(0)]],
-                     texture2d<float, access::write> to [[texture(1)]],
-                     constant Camera &camera [[buffer(0)]],
-                     uint2 at [[thread_position_in_grid]]) {
+    kernel void zoom(Read from [[texture(0)]], Write to [[texture(1)]],
+                     constant Camera &camera [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
         float2 middle = camera.origin + (float2(at) + 0.5) * camera.scale - 0.5;
         // When the result is smaller than the film, every pixel counts.
         float2 wide = max(camera.scale, 1.0);
@@ -114,6 +269,128 @@ final class ZoomPainter: @unchecked Sendable {
             }
         }
         to.write(sum / all, at);
+    }
+
+    struct Area { int2 origin; int2 size; int tile; float share; float2 cells; float4 color; };
+
+    // Video keeps black at 16 and white at 235, with the weights of Rec. 709.
+    constant float3 bright = float3(0.2126, 0.7152, 0.0722);
+
+    static float toY(float3 rgb) { return dot(rgb, bright) * 219.0 / 255.0; }
+    static float2 toC(float3 rgb) {
+        float y = dot(rgb, bright);
+        return float2((rgb.b - y) / 1.8556, (rgb.r - y) / 1.5748) * 224.0 / 255.0;
+    }
+    static float3 toRGB(float y, float2 c) {
+        y = (y * 255.0 - 16.0) / 219.0;
+        c = (c * 255.0 - 128.0) / 224.0;
+        float r = y + 1.5748 * c.y, b = y + 1.8556 * c.x;
+        return saturate(float3(r, (y - bright.r * r - bright.b * b) / bright.g, b));
+    }
+
+    // Averages of small tiles, and of them the averages of the cells.
+    kernel void tiles(Read filmY [[texture(0)]], Read filmC [[texture(1)]], Write to [[texture(2)]],
+                      constant Area &area [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+        int2 low = int2(at) * area.tile, high = min(low + area.tile, area.size);
+        float3 sum = 0;
+        for (int y = low.y; y < high.y; y++)
+            for (int x = low.x; x < high.x; x++) {
+                uint2 place = uint2(area.origin + int2(x, y));
+                sum += float3(filmY.read(place).r, filmC.read(place / 2).rg);
+            }
+        to.write(float4(sum / float((high.x - low.x) * (high.y - low.y)), 1), at);
+    }
+
+    kernel void cells(Read from [[texture(0)]], Write to [[texture(1)]],
+                      constant Area &area [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+        float2 low = float2(at) * area.cells / float(area.tile), high = float2(at + 1) * area.cells / float(area.tile);
+        int2 last = min(int2(ceil(high)), int2(from.get_width(), from.get_height()));
+        float3 sum = 0;
+        float all = 0;
+        for (int y = int(low.y); y < last.y; y++)
+            for (int x = int(low.x); x < last.x; x++) {
+                float2 part = min(high, float2(x, y) + 1) - max(low, float2(x, y));
+                float share = max(part.x, 0.0) * max(part.y, 0.0);
+                sum += from.read(uint2(x, y)).rgb * share;
+                all += share;
+            }
+        to.write(float4(sum / max(all, 1e-6), 1), at);
+    }
+
+    // Very soft between the cells, and nothing but the cells.
+    static float3 smooth(Read cells, float2 at) {
+        float2 place = at - 0.5, base = floor(place), t = place - base;
+        int2 edge = int2(cells.get_width(), cells.get_height()) - 1;
+        float2 w[4] = { (1 - t) * (1 - t) * (1 - t) / 6, (3 * t * t * t - 6 * t * t + 4) / 6, (-3 * t * t * t + 3 * t * t + 3 * t + 1) / 6, t * t * t / 6 };
+        float3 sum = 0;
+        for (int y = 0; y < 4; y++)
+            for (int x = 0; x < 4; x++)
+                sum += cells.read(uint2(clamp(int2(base) + int2(x, y) - 1, int2(0), edge))).rgb * w[x].x * w[y].y;
+        return sum;
+    }
+
+    kernel void blurY(Read under [[texture(0)]], Read cells [[texture(1)]], Write to [[texture(2)]],
+                      constant Area &area [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+        uint2 place = uint2(area.origin) + at;
+        float y = smooth(cells, (float2(at) + 0.5) / area.cells).r;
+        to.write(float4(mix(under.read(place).r, y, area.share)), place);
+    }
+
+    kernel void blurC(Read under [[texture(0)]], Read cells [[texture(1)]], Write to [[texture(2)]],
+                      constant Area &area [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+        uint2 place = uint2(area.origin) / 2 + at;
+        float2 c = smooth(cells, (float2(at) * 2 + 1) / area.cells).gb;
+        to.write(float4(mix(under.read(place).rg, c, area.share), 0, 0), place);
+    }
+
+    kernel void solidY(Read underY [[texture(0)]], Read underC [[texture(1)]], Write to [[texture(2)]],
+                       constant Area &area [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+        uint2 place = uint2(area.origin) + at;
+        to.write(float4(mix(underY.read(place).r, toY(area.color.rgb) + 16.0 / 255.0, area.share)), place);
+    }
+
+    kernel void solidC(Read underY [[texture(0)]], Read underC [[texture(1)]], Write to [[texture(2)]],
+                       constant Area &area [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+        uint2 place = uint2(area.origin) / 2 + at;
+        to.write(float4(mix(underC.read(place).rg, toC(area.color.rgb) + 128.0 / 255.0, area.share), 0, 0), place);
+    }
+
+    // Like a real marker: it only takes light away, so black letters stay black.
+    static float3 marked(float3 rgb, constant Area &area) { return rgb * (1 - 0.4 * area.share * (1 - area.color.rgb)); }
+
+    kernel void highlightY(Read underY [[texture(0)]], Read underC [[texture(1)]], Write to [[texture(2)]],
+                           constant Area &area [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+        uint2 place = uint2(area.origin) + at;
+        float3 rgb = toRGB(underY.read(place).r, underC.read(place / 2).rg);
+        to.write(float4(toY(marked(rgb, area)) + 16.0 / 255.0), place);
+    }
+
+    kernel void highlightC(Read underY [[texture(0)]], Read underC [[texture(1)]], Write to [[texture(2)]],
+                           constant Area &area [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+        uint2 place = uint2(area.origin) / 2 + at, first = place * 2;
+        float y = (underY.read(first).r + underY.read(first + uint2(1, 0)).r + underY.read(first + uint2(0, 1)).r + underY.read(first + 1).r) / 4;
+        to.write(float4(toC(marked(toRGB(y, underC.read(place).rg), area)) + 128.0 / 255.0, 0, 0), place);
+    }
+
+    kernel void pictureY(Read under [[texture(0)]], Write to [[texture(1)]], Read picture [[texture(2)]],
+                         constant Area &area [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+        uint2 place = uint2(area.origin) + at;
+        float4 ink = picture.read(at) * area.share;
+        to.write(float4(under.read(place).r * (1 - ink.a) + toY(ink.rgb) + ink.a * 16.0 / 255.0), place);
+    }
+
+    kernel void pictureC(Read under [[texture(0)]], Write to [[texture(1)]], Read picture [[texture(2)]],
+                         constant Area &area [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+        uint2 place = uint2(area.origin) / 2 + at;
+        // A color belongs to the left one of two pixels, between two rows.
+        int width = int(picture.get_width()) - 1;
+        float4 ink = 0;
+        for (int x = -1; x <= 1; x++) {
+            int column = clamp(int(at.x) * 2 + x, 0, width);
+            ink += (picture.read(uint2(column, at.y * 2)) + picture.read(uint2(column, at.y * 2 + 1))) * (x == 0 ? 0.25 : 0.125);
+        }
+        ink *= area.share;
+        to.write(float4(under.read(place).rg * (1 - ink.a) + toC(ink.rgb) + ink.a * 128.0 / 255.0, 0, 0), place);
     }
     """
 }

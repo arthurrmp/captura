@@ -125,7 +125,7 @@ final class EditorState: ObservableObject {
     private var toastTask: Task<Void, Never>?
 
     /// `stays` until the next message, for work that can take a while.
-    func showToast(icon: String, _ message: String, stays: Bool = false) {
+    func showToast(icon: String, _ message: String, stays: Bool = false, seconds: Double = 2.2) {
         toastTask?.cancel()
         withAnimation(Design.reducesMotion ? .easeOut(duration: 0.25) : .spring(duration: 0.35)) {
             toast = Toast(icon: icon, message: message)
@@ -136,7 +136,7 @@ final class EditorState: ObservableObject {
         ])
         guard !stays else { return }
         toastTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2.2))
+            try? await Task.sleep(for: .seconds(seconds))
             guard let self, !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.25)) { self.toast = nil }
         }
@@ -243,8 +243,10 @@ struct EditorRootView: View {
 
 // MARK: - Floating tool palette
 
-private struct ToolPalette: View {
+struct ToolPalette: View {
     @ObservedObject var state: EditorState
+    /// A video has no background around it.
+    var isForVideo = false
     @State private var colorPopoverShown = false
     @State private var backgroundPopoverShown = false
 
@@ -277,6 +279,8 @@ private struct ToolPalette: View {
                 .padding(6)
                 .floatingBar()
 
+                // A crop has no color. Its place stays, or the tools would jump.
+                if isForVideo, state.tool == .crop { Color.clear.frame(width: 44, height: 44) } else {
                 HStack(spacing: 2) {
                     PaletteAccessoryButton(help: state.showsCover ? "Blur or a solid color" : "Color of arrows and text") {
                         colorPopoverShown.toggle()
@@ -292,13 +296,13 @@ private struct ToolPalette: View {
                     }
                     .popover(isPresented: $colorPopoverShown, arrowEdge: .top) {
                         if state.showsCover {
-                            CoverSwatchPopover(selection: $state.coverColor)
+                            CoverSwatchPopover(selection: $state.coverColor, isForVideo: isForVideo)
                         } else {
                             ColorSwatchPopover(selection: $state.color)
                         }
                     }
 
-                    PaletteAccessoryButton(help: "Background behind the picture") {
+                    if !isForVideo { PaletteAccessoryButton(help: "Background behind the picture") {
                         backgroundPopoverShown.toggle()
                     } label: {
                         // The picture on its backdrop, in the chosen color.
@@ -310,10 +314,11 @@ private struct ToolPalette: View {
                     }
                     .popover(isPresented: $backgroundPopoverShown, arrowEdge: .top) {
                         BackgroundPopover(state: state)
-                    }
+                    } }
                 }
                 .padding(6)
                 .floatingBar()
+                }
             }
         }
     }
@@ -341,12 +346,14 @@ struct BlurSpot: View {
 /// tools: a color makes the cover solid.
 struct CoverSwatchPopover: View {
     @Binding var selection: Color?
+    var isForVideo = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         ColorSwatchPopover(
             selection: Binding(get: { selection ?? .black }, set: { selection = $0 }),
-            pickBlur: { selection = nil; dismiss() }, isBlur: selection == nil
+            pickBlur: { selection = nil; dismiss() }, isBlur: selection == nil,
+            note: isForVideo ? "For a password choose a color. What moves under a blur can be made out." : nil
         )
     }
 }
@@ -356,6 +363,7 @@ struct ColorSwatchPopover: View {
     /// Only for covers, where the first spot is the blur.
     var pickBlur: (() -> Void)?
     var isBlur = false
+    var note: String?
     @Environment(\.dismiss) private var dismiss
 
     private static let presets: [Color] = [
@@ -401,6 +409,9 @@ struct ColorSwatchPopover: View {
 
             ColorPicker("Custom", selection: $selection, supportsOpacity: false)
                 .font(.system(size: 12))
+            if let note {
+                Text(note).font(.system(size: 11)).foregroundStyle(Design.quiet).fixedSize(horizontal: false, vertical: true).frame(width: 170, alignment: .leading)
+            }
         }
         .padding(14)
     }
@@ -658,14 +669,16 @@ private struct EditorToolbar: ToolbarContent {
 /// The one filled button of a toolbar.
 struct CopyButton: View {
     let hint: String
+    /// While another button is the next step.
+    var isQuiet = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Text("Copy").fontWeight(.semibold).foregroundStyle(Design.paper).padding(.horizontal, 6)
+            Text("Copy").fontWeight(.semibold).foregroundStyle(isQuiet ? Design.ink : Design.paper).padding(.horizontal, 6)
         }
         .buttonStyle(.glassProminent)
-        .tint(Design.ink)
+        .tint(isQuiet ? Color.white.opacity(0.12) : Design.ink)
         .hint(hint, "\u{2318}C")
     }
 }
@@ -756,7 +769,7 @@ struct AnchorProvider: NSViewRepresentable {
 
 // MARK: - Toast
 
-private struct ToastView: View {
+struct ToastView: View {
     let toast: EditorState.Toast
 
     var body: some View {
@@ -773,6 +786,8 @@ private struct ToastView: View {
 
 struct CanvasHost: NSViewRepresentable {
     let canvasView: EditorCanvasView
+    /// What the tools at the bottom cover.
+    var bars: CGFloat = 72
 
     func makeNSView(context: Context) -> NSScrollView {
         let clipView = CenteringClipView()
@@ -784,7 +799,7 @@ struct CanvasHost: NSViewRepresentable {
         // system to auto-set contentInsets (which it does in screen-space and
         // conflicts with magnification scaling).
         scrollView.automaticallyAdjustsContentInsets = false
-        scrollView.additionalSafeAreaInsets.bottom = 72 // the tools
+        scrollView.additionalSafeAreaInsets.bottom = bars
         // They come when there is something to scroll.
         scrollView.hasVerticalScroller = false
         scrollView.hasHorizontalScroller = false
@@ -797,7 +812,7 @@ struct CanvasHost: NSViewRepresentable {
         scrollView.drawsBackground = false
 
         scrollView.documentView = canvasView
-        scrollView.registerForDraggedTypes([.fileURL, .png, .tiff])
+        if !canvasView.isOverFilm { scrollView.registerForDraggedTypes([.fileURL, .png, .tiff]) }
 
         // Re-fit whenever the live framing (background/padding) changes so the
         // padded card stays fully visible.

@@ -94,6 +94,9 @@ final class AppState: ObservableObject {
 
         AppPresence.staysOutOfDock = isPreview
 
+        ZoomStore.shared.onMove = { [weak self] old, new, zoom in
+            Task { await self?.historyService.moveRecording(old, to: new, zoom: zoom) }
+        }
         ZoomStore.shared.onChange = { [weak self] file, zoom in
             Task { await self?.historyService.refreshRecording(file, zoom: zoom, onlyListed: true) }
         }
@@ -699,7 +702,7 @@ final class AppState: ObservableObject {
     }
 
     func openRecording(_ url: URL, zoom: String? = nil, takesKeyboard: Bool = true) {
-        RecordingWindowController.show(url, zoom: zoom, takesKeyboard: takesKeyboard) { [weak self] changed, zoom in
+        RecordingWindowController.show(url, zoom: zoom, preferences: preferences, takesKeyboard: takesKeyboard) { [weak self] changed, zoom in
             Task { await self?.historyService.refreshRecording(changed, zoom: zoom) }
         }
     }

@@ -5,7 +5,7 @@ import AppKit
 extension EditorCanvasView {
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .group }
-    override func accessibilityLabel() -> String? { "Picture" }
+    override func accessibilityLabel() -> String? { isOverFilm ? "Video" : "Picture" }
 
     override func accessibilityChildren() -> [Any]? {
         if let buttons = cropButtons { return buttons }
@@ -26,7 +26,12 @@ extension EditorCanvasView {
     private var cropButtons: [PaintedElement]? {
         guard case .crop = mode else { return nil }
         guard let rects = cropButtonRects() else { return [] }
-        return [("Cancel", rects.cancel, { [weak self] in self?.cancelCrop() }), ("Crop", rects.apply, { [weak self] in self?.onCropCommit?() })].map { name, rect, press in
+        let whole = wholeButtonRect().map { [("Whole video", $0, { [weak self] in
+            guard let self else { return }
+            setCropSelection(imageRect)
+            onCropCommit?()
+        })] } ?? []
+        return (whole + [("Cancel", rects.cancel, { [weak self] in self?.cancelCrop() }), ("Crop", rects.apply, { [weak self] in self?.onCropCommit?() })]).map { name, rect, press in
             let button = PaintedElement(on: self)
             button.setAccessibilityRole(.button)
             button.setAccessibilityLabel(name)

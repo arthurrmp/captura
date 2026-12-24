@@ -191,7 +191,7 @@ private struct RecentCapturesSection: View {
         if item.isRecording {
             Button("Open") { leave { appState.openFromHistory(item) } }
             Button("Copy") { leave { appState.copy(item) } }
-            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
+            Button("Show in Finder") { history.exportURL(for: item).map { NSWorkspace.shared.activateFileViewerSelecting([$0]) } }
         } else {
             Button("Open in the editor") { leave { appState.openFromHistory(item) } }
             Button("Copy") { leave { appState.copy(item) } }

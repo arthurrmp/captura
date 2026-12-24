@@ -8,6 +8,12 @@ enum ResizeHandle: CaseIterable {
     // Drag up/down to change stroke width
     case strokeControl
 
+    /// One point of a handle on the canvas. A film is shown smaller than it is, and
+    /// what people take hold of must not shrink with it. The canvas sets it before
+    /// it draws or asks.
+    nonisolated(unsafe) static var unit: CGFloat = 1
+    static func spot(_ center: CGPoint) -> CGRect { CGRect(x: center.x - 4 * unit, y: center.y - 4 * unit, width: 8 * unit, height: 8 * unit) }
+
     /// Case names describe rect coordinates (minY = "top"), but the canvas is
     /// unflipped, so minY is visually the BOTTOM, cursors map to what the
     /// user sees.
@@ -57,6 +63,8 @@ protocol Annotation: AnyObject {
     var color: NSColor { get set }
     var strokeWidth: CGFloat { get set }
     var isSelected: Bool { get set }
+    /// Only in a video: from when to when it is there, in seconds. Nil: always.
+    var time: ClosedRange<Double>? { get set }
     /// Stroked annotations expose a drag-dot that adjusts their width.
     var supportsStrokeControl: Bool { get }
     /// Everything that is painted, without the soft shadow.
@@ -77,6 +85,13 @@ protocol Annotation: AnyObject {
 extension Annotation {
     var supportsStrokeControl: Bool { false }
     var inkBounds: CGRect { bounds.insetBy(dx: -strokeWidth / 2, dy: -strokeWidth / 2) }
+
+    /// The same mark once more, with its time.
+    func copied() -> Annotation {
+        let copy = duplicated()
+        copy.time = time
+        return copy
+    }
 
     /// The tool that makes this kind of mark.
     var tool: AnnotationTool? {
@@ -100,13 +115,13 @@ extension Annotation {
 
     /// The accent dot that adjusts stroke width, shown while selected.
     var strokeControlPoint: CGPoint {
-        CGPoint(x: bounds.midX, y: bounds.minY - 24)
+        CGPoint(x: bounds.midX, y: bounds.minY - 24 * ResizeHandle.unit)
     }
 
     func strokeControlHit(_ point: CGPoint) -> Bool {
         guard isSelected, supportsStrokeControl else { return false }
         let dot = strokeControlPoint
-        return hypot(point.x - dot.x, point.y - dot.y) <= 9
+        return hypot(point.x - dot.x, point.y - dot.y) <= 9 * ResizeHandle.unit
     }
 
     /// Shared by every stroke-dot drag: up = thicker, down = thinner. The
@@ -118,10 +133,10 @@ extension Annotation {
     func drawStrokeControlDot(in ctx: CGContext) {
         guard isSelected, supportsStrokeControl else { return }
         let dot = strokeControlPoint
-        let rect = CGRect(x: dot.x - 4, y: dot.y - 4, width: 8, height: 8)
+        let rect = ResizeHandle.spot(dot)
         ctx.setFillColor(Design.handle)
         ctx.setStrokeColor(NSColor.white.cgColor)
-        ctx.setLineWidth(1.5)
+        ctx.setLineWidth(1.5 * ResizeHandle.unit)
         ctx.fillEllipse(in: rect)
         ctx.strokeEllipse(in: rect)
     }
@@ -129,7 +144,7 @@ extension Annotation {
     func handleAtPoint(_ point: CGPoint) -> ResizeHandle? {
         guard isSelected else { return nil }
         if strokeControlHit(point) { return .strokeControl }
-        let handleSize: CGFloat = 8
+        let handleSize = 8 * ResizeHandle.unit
         let handles = handleRects(handleSize: handleSize)
         for (handle, rect) in handles {
             if rect.contains(point) { return handle }
@@ -154,10 +169,10 @@ extension Annotation {
 
     func drawHandles(in ctx: CGContext) {
         guard isSelected else { return }
-        let handleSize: CGFloat = 8
+        let handleSize = 8 * ResizeHandle.unit
         ctx.setFillColor(NSColor.white.cgColor)
         ctx.setStrokeColor(Design.handle)
-        ctx.setLineWidth(1.5)
+        ctx.setLineWidth(1.5 * ResizeHandle.unit)
         for (_, rect) in handleRects(handleSize: handleSize) {
             ctx.fillEllipse(in: rect)
             ctx.strokeEllipse(in: rect)
@@ -220,6 +235,7 @@ final class ArrowAnnotation: Annotation {
     var color: NSColor
     var strokeWidth: CGFloat
     var isSelected = false
+    var time: ClosedRange<Double>?
     var supportsStrokeControl: Bool { true }
     var startPoint: CGPoint
     var endPoint: CGPoint
@@ -248,7 +264,7 @@ final class ArrowAnnotation: Annotation {
         let dx = endPoint.x - from.x
         let dy = endPoint.y - from.y
         let length = max(hypot(dx, dy), 0.001)
-        let offset = headLength * 0.75 + 10
+        let offset = headLength * 0.75 + 10 * ResizeHandle.unit
         return CGPoint(x: endPoint.x + dx / length * offset, y: endPoint.y + dy / length * offset)
     }
 
@@ -320,7 +336,7 @@ final class ArrowAnnotation: Annotation {
     // Arrow handles are always live (no selection required).
     func handleAtPoint(_ point: CGPoint) -> ResizeHandle? {
         if strokeControlHit(point) { return .strokeControl }
-        let grabRadius: CGFloat = 9
+        let grabRadius = 9 * ResizeHandle.unit
         let handles: [(ResizeHandle, CGPoint)] = [
             (.lineStart, startPoint), (.lineEnd, endHandlePoint), (.curveMid, midHandlePoint),
         ]
@@ -332,9 +348,9 @@ final class ArrowAnnotation: Annotation {
 
     func drawHandles(in ctx: CGContext) {
         drawStrokeControlDot(in: ctx)
-        ctx.setLineWidth(1.5)
+        ctx.setLineWidth(1.5 * ResizeHandle.unit)
         for (handle, p) in [(ResizeHandle.lineStart, startPoint), (.lineEnd, endHandlePoint), (.curveMid, midHandlePoint)] {
-            let rect = CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8)
+            let rect = ResizeHandle.spot(p)
             // The curve handle reads as secondary: accent fill, white ring.
             if handle == .curveMid {
                 ctx.setFillColor(Design.handle)
@@ -480,6 +496,7 @@ final class LineAnnotation: Annotation {
     var color: NSColor
     var strokeWidth: CGFloat
     var isSelected = false
+    var time: ClosedRange<Double>?
     var supportsStrokeControl: Bool { true }
     var startPoint: CGPoint
     var endPoint: CGPoint
@@ -524,7 +541,7 @@ final class LineAnnotation: Annotation {
     // Line handles are always live (no selection required).
     func handleAtPoint(_ point: CGPoint) -> ResizeHandle? {
         if strokeControlHit(point) { return .strokeControl }
-        let grabRadius: CGFloat = 9
+        let grabRadius = 9 * ResizeHandle.unit
         if hypot(point.x - startPoint.x, point.y - startPoint.y) <= grabRadius { return .lineStart }
         if hypot(point.x - endPoint.x, point.y - endPoint.y) <= grabRadius { return .lineEnd }
         return nil
@@ -534,9 +551,9 @@ final class LineAnnotation: Annotation {
         drawStrokeControlDot(in: ctx)
         ctx.setFillColor(NSColor.white.cgColor)
         ctx.setStrokeColor(Design.handle)
-        ctx.setLineWidth(1.5)
+        ctx.setLineWidth(1.5 * ResizeHandle.unit)
         for p in [startPoint, endPoint] {
-            let rect = CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8)
+            let rect = ResizeHandle.spot(p)
             ctx.fillEllipse(in: rect)
             ctx.strokeEllipse(in: rect)
         }
@@ -582,6 +599,7 @@ final class RectangleAnnotation: Annotation {
     var color: NSColor
     var strokeWidth: CGFloat
     var isSelected = false
+    var time: ClosedRange<Double>?
     var supportsStrokeControl: Bool { true }
     var filled: Bool
 
@@ -623,6 +641,7 @@ final class EllipseAnnotation: Annotation {
     var color: NSColor
     var strokeWidth: CGFloat
     var isSelected = false
+    var time: ClosedRange<Double>?
     var supportsStrokeControl: Bool { true }
 
     init(bounds: CGRect, color: NSColor, strokeWidth: CGFloat) {
@@ -657,6 +676,7 @@ final class TextAnnotation: Annotation {
     var color: NSColor
     var strokeWidth: CGFloat
     var isSelected = false
+    var time: ClosedRange<Double>?
     var text: String
     var fontSize: CGFloat
 
@@ -783,6 +803,7 @@ final class BlurAnnotation: Annotation {
     var color: NSColor
     var strokeWidth: CGFloat = 0
     var isSelected = false
+    var time: ClosedRange<Double>?
     var blurRadius: CGFloat
 
     init(bounds: CGRect, blurRadius: CGFloat = 10, color: NSColor = .clear) {
@@ -827,6 +848,7 @@ final class HighlightAnnotation: Annotation {
     var color: NSColor
     var strokeWidth: CGFloat
     var isSelected = false
+    var time: ClosedRange<Double>?
 
     init(bounds: CGRect, color: NSColor, strokeWidth: CGFloat = 20) {
         self.bounds = bounds
@@ -860,6 +882,7 @@ final class TranslationPatchAnnotation: Annotation {
     var color: NSColor          // ink color
     var strokeWidth: CGFloat = 0
     var isSelected = false
+    var time: ClosedRange<Double>?
     var text: String
     /// The original's measured face and layout: the translation is typeset
     /// in the matched design (sans/serif/mono), size, weight and slant, on
@@ -1078,6 +1101,7 @@ final class NumberAnnotation: Annotation {
     var color: NSColor
     var strokeWidth: CGFloat = 0
     var isSelected = false
+    var time: ClosedRange<Double>?
     var number: Int
     /// Optional leader line pointing from the badge to a target (created by
     /// dragging while placing; drag the end back onto the badge to remove).
@@ -1154,7 +1178,7 @@ final class NumberAnnotation: Annotation {
 
     // The tail end is a live handle, like arrow endpoints.
     func handleAtPoint(_ point: CGPoint) -> ResizeHandle? {
-        if let tail = tailPoint, hypot(point.x - tail.x, point.y - tail.y) <= 9 {
+        if let tail = tailPoint, hypot(point.x - tail.x, point.y - tail.y) <= 9 * ResizeHandle.unit {
             return .lineEnd
         }
         return nil
@@ -1169,8 +1193,8 @@ final class NumberAnnotation: Annotation {
         guard let tail = tailPoint else { return }
         ctx.setFillColor(NSColor.white.cgColor)
         ctx.setStrokeColor(Design.handle)
-        ctx.setLineWidth(1.5)
-        let rect = CGRect(x: tail.x - 4, y: tail.y - 4, width: 8, height: 8)
+        ctx.setLineWidth(1.5 * ResizeHandle.unit)
+        let rect = ResizeHandle.spot(tail)
         ctx.fillEllipse(in: rect)
         ctx.strokeEllipse(in: rect)
     }

@@ -1,18 +1,24 @@
 import AVFoundation
 
-/// Shows the zoom in the player while the file is still without it. Same
-/// camera and same painter as the file, so what people see is what they get.
+/// Shows the zoom, the crop and the marks in the player while the file is still
+/// without them. Same plan and same painter as the file, so what people see is
+/// what they get.
 enum ZoomPreview {
-    static func composition(for asset: AVAsset, camera: ZoomCamera, size: CGSize) async throws -> AVVideoComposition? {
-        guard ZoomPainter.shared != nil, let track = try await asset.loadTracks(withMediaType: .video).first else { return nil }
+    static func composition(for asset: AVAsset, _ plan: VideoPlan) async throws -> AVVideoComposition? {
+        try await asset.loadTracks(withMediaType: .video).first.flatMap { composition(track: $0.trackID, plan) }
+    }
+
+    /// At once, for what changes under the pointer.
+    static func composition(track: CMPersistentTrackID, _ plan: VideoPlan) -> AVVideoComposition? {
+        guard ZoomPainter.shared != nil else { return nil }
         let composition = AVMutableVideoComposition()
         composition.customVideoCompositorClass = Compositor.self
-        composition.renderSize = size
+        composition.renderSize = plan.size
         composition.frameDuration = CMTime(value: 1, timescale: 60)
         composition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
         composition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
         composition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
-        composition.instructions = [Instruction(track: track.trackID, camera: camera)]
+        composition.instructions = [Instruction(track: track, plan: plan)]
         return composition
     }
 
@@ -23,11 +29,11 @@ enum ZoomPreview {
         let requiredSourceTrackIDs: [NSValue]?
         let passthroughTrackID = kCMPersistentTrackID_Invalid
         let track: CMPersistentTrackID
-        let camera: ZoomCamera
+        let plan: VideoPlan
 
-        init(track: CMPersistentTrackID, camera: ZoomCamera) {
+        init(track: CMPersistentTrackID, plan: VideoPlan) {
             self.track = track
-            self.camera = camera
+            self.plan = plan
             requiredSourceTrackIDs = [NSNumber(value: track)]
         }
     }
@@ -42,7 +48,7 @@ enum ZoomPreview {
             guard let instruction = request.videoCompositionInstruction as? Instruction,
                   let frame = request.sourceFrame(byTrackID: instruction.track),
                   let result = request.renderContext.newPixelBuffer(),
-                  ZoomPainter.shared?.draw(frame, view: instruction.camera.view(at: request.compositionTime.seconds), into: result) == true
+                  ZoomPainter.shared?.draw(frame, instruction.plan, at: request.compositionTime.seconds, into: result) == true
             else { return request.finish(with: RecordingError.noFrames) }
             request.finish(withComposedVideoFrame: result)
         }

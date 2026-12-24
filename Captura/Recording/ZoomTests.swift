@@ -300,7 +300,7 @@ enum ZoomTests {
 
     /// The player shows the same as the file.
     static func same(_ file: URL, film: URL, _ entry: ZoomStore.Entry?) async throws {
-        guard let entry, let composition = try await ZoomPreview.composition(for: AVURLAsset(url: film), camera: entry.camera, size: entry.size) else { return check("there is a preview", false) }
+        guard let entry, let composition = try await ZoomPreview.composition(for: AVURLAsset(url: film), VideoPlan(entry, entry.look)) else { return check("there is a preview", false) }
         func picture(_ url: URL, _ composition: AVVideoComposition?, at time: Double) async throws -> CGImage {
             let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
             generator.videoComposition = composition
@@ -347,7 +347,7 @@ enum ZoomTests {
         camera.move(to: CGRect(x: 0.5, y: 0.5, width: 0.4, height: 0.4), at: 2, length: 1.2)
         camera.move(to: ZoomCamera.whole, at: 5, length: 1.5)
         let size = CGSize(width: 900, height: 600), began = Date()
-        try await VideoTrimmer.zoom(AVURLAsset(url: film), .init(camera: camera, size: size, bitRate: 6_000_000, painter: painter), into: result)
+        try await VideoTrimmer.zoom(AVURLAsset(url: film), .init(plan: VideoPlan(size: size, camera: camera), bitRate: 6_000_000, painter: painter), into: result)
         let took = Date().timeIntervalSince(began)
         // Encoding a film changes a color a little; the zoom must not.
         let plain = try await self.frames(film)[0].corners
@@ -374,7 +374,7 @@ enum ZoomTests {
         for (index, time) in [1.0, 3.7, 6.6, 9.4, 12.3, 15.9].enumerated() {
             many.move(to: index % 2 == 0 ? CGRect(x: 0.1, y: 0.1, width: 0.6, height: 0.6) : ZoomCamera.whole, at: time, length: 1.5)
         }
-        try await VideoTrimmer.zoom(AVURLAsset(url: busy), .init(camera: many, size: CGSize(width: 640, height: 400), bitRate: 2_000_000, painter: painter), into: smooth)
+        try await VideoTrimmer.zoom(AVURLAsset(url: busy), .init(plan: VideoPlan(size: CGSize(width: 640, height: 400), camera: many), bitRate: 2_000_000, painter: painter), into: smooth)
         let all = try await self.frames(smooth).map(\.time), gaps = zip(all.dropFirst(), all).map { $0 - $1 }
         check("no picture is missing while it moves", all.count == 1_200 && gaps.allSatisfy { $0 < 0.02 }, "\(all.count) pictures, longest gap \(String(format: "%.4f", gaps.max() ?? 0)) s")
     }

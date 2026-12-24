@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import CoreImage
 
 enum EditorMode {
@@ -118,6 +119,8 @@ final class EditorCanvasView: NSView {
         case resize(CropHandle)
     }
     private var cropDrag: CropDrag?
+    /// The box before somebody took hold of it.
+    private var cropRectBefore: CGRect?
     /// The crop rect as it stood when a resize drag began; the moved edges
     /// are recomputed from here so crossing over an edge flips naturally.
     private var cropDragBaseRect: CGRect?
@@ -131,7 +134,7 @@ final class EditorCanvasView: NSView {
     /// whole layer in offscreen renders, and manual drawing keeps hit
     /// testing and hover in one coordinate space anyway.
     private enum CropBarButton {
-        case cancel, apply
+        case cancel, apply, whole
     }
     private var hoveredCropButton: CropBarButton?
     /// Fired by the Crop chip; the window controller applies the crop (it
@@ -145,8 +148,9 @@ final class EditorCanvasView: NSView {
             if case .tool = mode {
                 deselectAll()
             }
-            if case .crop = mode {} else {
+            if case .crop = mode { openCrop() } else {
                 cropRect = nil
+                dropCrop()
             }
             needsDisplay = true
             refreshCursor()
@@ -236,6 +240,183 @@ final class EditorCanvasView: NSView {
     /// for the frame it left. They must not make the picture grow back; one
     /// that is moved afterwards counts again.
     private var cutMarks: [(frame: CGRect, places: [UUID: CGRect])] = []
+
+    // MARK: - Over a video
+
+    /// The film plays in here, under the marks. Then only the marks are painted:
+    /// what changes the film itself (covers and highlights) is painted into it by
+    /// whoever plays it.
+    private(set) var film: FilmView?
+    private var ink: InkView?
+    var isOverFilm: Bool { film != nil }
+    /// How much of a mark is there at the moment shown, from 0 to 1.
+    var presence: ((Annotation) -> CGFloat)? { didSet { needsDisplay = true } }
+    /// The film plays: no handles, and a press stops it first.
+    var isPlaying = false { didSet { if isPlaying != oldValue { needsDisplay = true } } }
+    var onPress: (() -> Void)?
+    /// A mark changes under the pointer, also one that is not finished.
+    var onDrag: (() -> Void)?
+    /// The nearest frame that the video can have, and its size in pixels.
+    var fitCrop: ((CGRect) -> CGRect)?
+    var cropSize: ((CGRect) -> CGSize)?
+    /// Marks whose time is shown on the line. Only they have handles.
+    var focus: [Annotation] = [] { didSet { needsDisplay = true } }
+    /// The crop from before, while somebody chooses another one.
+    private var cropBefore: CGRect?
+
+    /// For drawing on a film of this size, in points.
+    convenience init(film size: CGSize, player: AVPlayer) {
+        self.init(image: NSImage(size: size))
+        let film = FilmView(player: player), ink = InkView(canvas: self)
+        addSubview(film)
+        addSubview(ink)
+        self.film = film
+        self.ink = ink
+        placeFilm()
+    }
+
+    override var needsDisplay: Bool {
+        get { super.needsDisplay }
+        set {
+            super.needsDisplay = newValue
+            if newValue { ink?.needsDisplay = true }
+        }
+    }
+
+    private func placeFilm() {
+        guard let film, let ink else { return }
+        film.frame = imageRect
+        film.show(CGRect(origin: CGPoint(x: -frameOrigin.x, y: -frameOrigin.y), size: capture.size))
+        ink.frame = bounds
+        ink.setBoundsOrigin(bounds.origin)
+        ink.needsDisplay = true
+    }
+
+    private func share(of mark: Annotation) -> CGFloat { presence?(mark) ?? 1 }
+
+    /// A point of the screen for what people take hold of, over a film.
+    private var controlUnit: CGFloat { isOverFilm ? screenPoint : 1 }
+
+    private func hasHandles(_ mark: Annotation) -> Bool { !isOverFilm || mark.isSelected || focus.contains { $0 === mark } }
+
+    /// What nobody sees now must not take a new color, or be doubled.
+    func deselectHidden() {
+        guard isOverFilm, annotations.contains(where: { $0.isSelected && !isThere($0) }) else { return }
+        for mark in annotations where !isThere(mark) { mark.isSelected = false }
+        onSelectionChanged?()
+    }
+
+    /// Escape with the button still down. False when nothing was drawn or moved.
+    func cancelDrag() -> Bool {
+        guard dragStart != nil || cropDrag != nil else { return false }
+        if let number = pendingNumber {
+            annotations.removeAll { $0 === number }
+            undoActions.removeLast()
+            onAnnotationsChanged?()
+        }
+        pendingGeometryRestore?()
+        if cropDrag != nil { cropRect = cropRectBefore }
+        (tempAnnotation, pendingNumber, pressedMark, activeAnnotation, activeHandle) = (nil, nil, nil, nil, nil)
+        (pendingGeometryRestore, dragStart, cropDrag, cropDragBaseRect) = (nil, nil, nil, nil)
+        didDragSelection = false
+        endStroke()
+        needsDisplay = true
+        onDrag?()
+        return true
+    }
+
+    /// What is painted into the film and not here, with what is just drawn.
+    var marksInFilm: [Annotation] {
+        let new = unfinished.flatMap { mark in annotations.contains { $0 === mark } ? nil : mark }
+        return (annotations + [new].compactMap { $0 }).filter(\.staysInPicture)
+    }
+
+    /// The part that stays, in points of the film. Nil: all of it.
+    var filmCrop: CGRect? {
+        let frame = cropBefore ?? frameInCapture
+        return Self.isSame(frame, CGRect(origin: .zero, size: capture.size)) ? nil : frame
+    }
+
+    private func paintOverFilm(in ctx: CGContext) {
+        ctx.saveGState()
+        ctx.clip(to: imageRect)
+        for mark in inDrawingOrder + [unfinished].compactMap({ $0 }) {
+            guard !mark.staysInPicture else {
+                // Its edge, while it is drawn.
+                if mark === unfinished, mark is BlurAnnotation { mark.draw(in: ctx, imageSize: image.size) }
+                continue
+            }
+            let share = mark === unfinished ? 1 : share(of: mark)
+            guard share > 0 else { continue }
+            ctx.saveGState()
+            if share < 1 {
+                ctx.setAlpha(share)
+                ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            }
+            mark.draw(in: ctx, imageSize: image.size)
+            if share < 1 { ctx.endTransparencyLayer() }
+            ctx.restoreGState()
+        }
+        ctx.restoreGState()
+    }
+
+    /// Shows this part of the film. The marks keep their place on it.
+    private func showPart(_ part: CGRect) {
+        let shift = CGPoint(x: part.minX - frameOrigin.x, y: part.minY - frameOrigin.y)
+        for mark in annotations { mark.move(by: CGSize(width: -shift.x, height: -shift.y)) }
+        moveFrame(by: shift)
+        replaceImage(with: NSImage(size: part.size))
+    }
+
+    /// Opens with a crop and marks from before, both in points of the whole film.
+    func load(_ marks: [Annotation], crop: CGRect?) {
+        loadAnnotations(marks)
+        if let crop { showPart(crop) }
+    }
+
+    /// The whole film again, with the present crop as a box that can be pulled.
+    private func openCrop() {
+        guard isOverFilm, cropBefore == nil else { return }
+        // Marks move while the whole film is shown, so nobody may change them.
+        deselectAll()
+        let before = frameInCapture, crop = filmCrop
+        cropBefore = before
+        if crop != nil { showPart(CGRect(origin: .zero, size: capture.size)) }
+        cropRect = crop
+    }
+
+    /// Back to the crop from before.
+    private func dropCrop() {
+        (cropDrag, cropDragBaseRect) = (nil, nil)
+        guard let before = cropBefore else { return }
+        cropBefore = nil
+        if !Self.isSame(before, frameInCapture) { showPart(before) }
+    }
+
+    private func cropFilm(to rect: CGRect) -> Bool {
+        let whole = CGRect(origin: .zero, size: capture.size), before = cropBefore ?? frameInCapture
+        var part = rect.offsetBy(dx: frameOrigin.x, dy: frameOrigin.y).intersection(whole)
+        guard part.width >= 4, part.height >= 4 else { return false }
+        part = fitCrop?(part) ?? part
+        cropBefore = nil
+        cropRect = nil
+        showPart(part)
+        guard !Self.isSame(part, before) else { return false }
+        recordUndo(.edit(revert: { [weak self] in self?.showPart(before) }, reapply: { [weak self] in self?.showPart(part) }))
+        onAnnotationsChanged?()
+        return true
+    }
+
+    /// Another time for some marks, as one step to undo. `old` is how it was
+    /// before the hand began to pull.
+    func recordTimes(_ marks: [Annotation], from old: [ClosedRange<Double>?]) {
+        let new = marks.map(\.time)
+        guard new != old else { return }
+        func set(_ times: [ClosedRange<Double>?]) { for (mark, time) in zip(marks, times) { mark.time = time } }
+        recordUndo(.edit(revert: { set(old) }, reapply: { set(new) }))
+        onAnnotationsChanged?()
+        needsDisplay = true
+    }
 
     /// Working margin around the image: annotations may overhang the capture
     /// (the export grows to include them) but can never escape the canvas.
@@ -347,6 +528,7 @@ final class EditorCanvasView: NSView {
     /// The rect the export will cover: the picture plus the ink of marks that
     /// hang over its edge.
     func expandedContentRect(includeTemp: Bool = false) -> CGRect {
+        guard !isOverFilm else { return imageRect }
         let picture = pictureRect, scale = pixelScale
         var rect = picture
         for mark in annotations + (includeTemp ? [unfinished].compactMap { $0 } : [])
@@ -386,6 +568,11 @@ final class EditorCanvasView: NSView {
 
     private var frameInCapture: CGRect { CGRect(origin: frameOrigin, size: image.size) }
 
+    /// A mark that nobody sees cannot be found with the pointer, nor deleted.
+    func isThere(_ mark: Annotation) -> Bool {
+        !isOverFilm || !isPlaying && share(of: mark) > 0 && mark.inkBounds.intersects(imageRect)
+    }
+
     private func isCut(_ mark: Annotation) -> Bool {
         !cutMarks.isEmpty && cutMarks(in: frameInCapture).contains(mark.id)
     }
@@ -406,13 +593,14 @@ final class EditorCanvasView: NSView {
     /// The strongest last, whatever was drawn last: a blur is made from the
     /// original, so on top of a stronger cover it would bring back what that
     /// one hides.
-    private static func covers(in marks: [Annotation]) -> [BlurAnnotation] {
+    static func covers(in marks: [Annotation]) -> [BlurAnnotation] {
         let covers = marks.compactMap { $0 as? BlurAnnotation }
         return covers.filter { !$0.isSolid }.sorted { $0.blockSize < $1.blockSize } + covers.filter(\.isSolid)
     }
 
     /// What the pointer can find: not the marks that a crop left outside.
     var reachable: [Annotation] {
+        guard !isOverFilm else { return inDrawingOrder.filter(isThere) }
         guard !cutMarks.isEmpty else { return inDrawingOrder }
         let cut = cutMarks(in: frameInCapture)
         return inDrawingOrder.filter { !cut.contains($0.id) || ink(of: $0).intersects(imageRect) }
@@ -478,6 +666,7 @@ final class EditorCanvasView: NSView {
 
     /// The cursor that makes sense for whatever is under the pointer.
     private func cursor(at point: CGPoint) -> NSCursor {
+        ResizeHandle.unit = controlUnit
         if isPickingActive { return .pointingHand }
         if isTextSelectionActive { return .iBeam }
 
@@ -487,7 +676,7 @@ final class EditorCanvasView: NSView {
 
         if case .crop = mode {
             if let buttons = cropButtonRects(),
-               buttons.cancel.contains(point) || buttons.apply.contains(point) {
+               buttons.cancel.contains(point) || buttons.apply.contains(point) || wholeButtonRect()?.contains(point) == true {
                 return .pointingHand
             }
             if let rect = cropRect {
@@ -499,7 +688,7 @@ final class EditorCanvasView: NSView {
 
         // Handles show how they resize, and a hand is for what a drag moves.
         // Everywhere else a drag draws.
-        for annotation in reachable.reversed() {
+        for annotation in reachable.reversed() where hasHandles(annotation) {
             if let handle = annotation.handleAtPoint(point) {
                 return handle.cursor
             }
@@ -588,6 +777,7 @@ final class EditorCanvasView: NSView {
             if let buttons = cropButtonRects() {
                 if buttons.cancel.contains(point) { hovered = .cancel }
                 else if buttons.apply.contains(point) { hovered = .apply }
+                else if wholeButtonRect()?.contains(point) == true { hovered = .whole }
             }
             if hovered != hoveredCropButton {
                 hoveredCropButton = hovered
@@ -603,19 +793,30 @@ final class EditorCanvasView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        if !isOverFilm { drawAll() }
+    }
+
+    fileprivate func drawAll() {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ResizeHandle.unit = controlUnit
 
         // Live preview of the grown canvas: overhanging annotations extend
         // the image with its own border color, Shottr-style. Transparent
         // images get a checkerboard instead, and no color fill.
-        let content = expandedContentRect(includeTemp: true)
-        if imageHasTransparency, background == .none { drawCheckerboard(in: content, ctx: ctx) }
-        paint(content, in: ctx, temp: unfinished)
+        if isOverFilm { paintOverFilm(in: ctx) } else {
+            let content = expandedContentRect(includeTemp: true)
+            if imageHasTransparency, background == .none { drawCheckerboard(in: content, ctx: ctx) }
+            paint(content, in: ctx, temp: unfinished)
+        }
 
         // Arrow/line handles are always visible (dimmed until selected);
         // shape handles appear on selection. Hidden while cropping.
         if case .crop = mode {} else {
-            for annotation in reachable {
+            for annotation in reachable where hasHandles(annotation) {
+                // What the line below is about. Arrows and lines have handles that say it.
+                if isOverFilm, !annotation.isSelected, !(annotation is ArrowAnnotation || annotation is LineAnnotation) {
+                    ctx.strokeThinFrame((annotation.staysInPicture ? annotation.bounds : annotation.inkBounds).insetBy(dx: -4 * screenPoint, dy: -4 * screenPoint), radius: 5, alpha: 0.45, unit: screenPoint)
+                }
                 ctx.saveGState()
                 if !annotation.isSelected { ctx.setAlpha(0.55) }
                 annotation.drawHandles(in: ctx)
@@ -809,17 +1010,18 @@ final class EditorCanvasView: NSView {
         // Dim everything outside the crop region.
         ctx.saveGState()
         ctx.setFillColor(NSColor.black.withAlphaComponent(0.5).cgColor)
-        ctx.addRect(bounds)
+        ctx.addRect(isOverFilm ? imageRect : bounds)
         ctx.addRect(rect)
         ctx.fillPath(using: .evenOdd)
 
         // Border + rule-of-thirds grid.
+        let unit = controlUnit
         ctx.setStrokeColor(NSColor.white.cgColor)
-        ctx.setLineWidth(1.5)
+        ctx.setLineWidth(1.5 * unit)
         ctx.stroke(rect)
 
         ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.35).cgColor)
-        ctx.setLineWidth(0.5)
+        ctx.setLineWidth(0.5 * unit)
         for i in 1...2 {
             let x = rect.minX + rect.width * CGFloat(i) / 3
             let y = rect.minY + rect.height * CGFloat(i) / 3
@@ -833,13 +1035,13 @@ final class EditorCanvasView: NSView {
         // Grab handles: rounded white arms at the corners plus ticks at the
         // edge midpoints, the system screenshot UI's visual language for
         // "this box is adjustable".
-        let arm = min(18, min(rect.width, rect.height) / 3)
-        if arm >= 6 {
+        let arm = min(18 * unit, min(rect.width, rect.height) / 3)
+        if arm >= 6 * unit {
             ctx.setStrokeColor(NSColor.white.cgColor)
-            ctx.setLineWidth(4)
+            ctx.setLineWidth(4 * unit)
             ctx.setLineCap(.round)
             ctx.setLineJoin(.round)
-            let o: CGFloat = 1.25 // sit just outside the hairline border
+            let o = 1.25 * unit // sit just outside the hairline border
             let corners: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
                 (rect.minX - o, rect.maxY + o, 1, -1),
                 (rect.maxX + o, rect.maxY + o, -1, -1),
@@ -863,36 +1065,37 @@ final class EditorCanvasView: NSView {
             // A dark edge, or they vanish on white pages.
             if let handles = ctx.path {
                 ctx.setStrokeColor(Design.hex(0x17181B, 0.55).cgColor)
-                ctx.setLineWidth(6)
+                ctx.setLineWidth(6 * unit)
                 ctx.strokePath()
                 ctx.addPath(handles)
                 ctx.setStrokeColor(NSColor.white.cgColor)
-                ctx.setLineWidth(4)
+                ctx.setLineWidth(4 * unit)
             }
             ctx.strokePath()
         }
         ctx.restoreGState()
 
         // Size label above the box (the action bar owns the space below).
-        let text = "\(Int(rect.width)) × \(Int(rect.height))"
+        let shown = cropSize?(rect.offsetBy(dx: frameOrigin.x, dy: frameOrigin.y)) ?? rect.size
+        let text = "\(Int(shown.width)) × \(Int(shown.height))"
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11 * unit, weight: .medium),
             .foregroundColor: NSColor.white,
         ]
         let size = (text as NSString).size(withAttributes: attrs)
-        var labelY = rect.maxY + 14
-        if labelY + size.height > bounds.maxY - 4 { labelY = rect.maxY - size.height - 14 }
+        var labelY = rect.maxY + 14 * unit
+        if labelY + size.height > controlRoom.maxY - 4 * unit { labelY = rect.maxY - size.height - 14 * unit }
         let labelRect = NSRect(
-            x: max(bounds.minX + 4, min(rect.midX - size.width / 2 - 8, bounds.maxX - size.width - 20)),
+            x: max(bounds.minX + 4, min(rect.midX - size.width / 2 - 8 * unit, bounds.maxX - size.width - 20)),
             y: labelY,
-            width: size.width + 16,
-            height: size.height + 6
+            width: size.width + 16 * unit,
+            height: size.height + 6 * unit
         )
         let bg = NSBezierPath(roundedRect: labelRect, xRadius: labelRect.height / 2, yRadius: labelRect.height / 2)
         NSColor.black.withAlphaComponent(0.75).setFill()
         bg.fill()
         (text as NSString).draw(
-            at: NSPoint(x: labelRect.origin.x + 8, y: labelRect.origin.y + 3),
+            at: NSPoint(x: labelRect.origin.x + 8 * unit, y: labelRect.origin.y + 3 * unit),
             withAttributes: attrs
         )
 
@@ -1006,9 +1209,20 @@ final class EditorCanvasView: NSView {
     // MARK: - Mouse Events
 
     override func mouseDown(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
+        var point = convert(event.locationInWindow, from: nil)
         let wasTyping = isEditingText
+        ResizeHandle.unit = controlUnit
+        onPress?()
         commitTextEditing()
+        // Nothing hangs over the edge of a video.
+        if isOverFilm, case .tool = mode, !reachable.contains(where: { hasHandles($0) && $0.handleAtPoint(point) != nil }) {
+            guard imageRect.insetBy(dx: -16 * screenPoint, dy: -16 * screenPoint).contains(point) else {
+                deselectAll()
+                needsDisplay = true
+                return
+            }
+            point = clamped(point, to: imageRect)
+        }
 
         if isPickingActive {
             guard let targets = pickTargets,
@@ -1048,12 +1262,18 @@ final class EditorCanvasView: NSView {
                     cancelCrop()
                     return
                 }
+                if wholeButtonRect()?.contains(point) == true {
+                    cropRect = imageRect
+                    onCropCommit?()
+                    return
+                }
                 if buttons.apply.contains(point) {
                     onCropCommit?()
                     return
                 }
             }
             dragStart = point
+            cropRectBefore = cropRect
             if let rect = cropRect, let handle = cropHandle(at: point, rect: rect) {
                 cropDrag = .resize(handle)
                 cropDragBaseRect = rect
@@ -1098,6 +1318,7 @@ final class EditorCanvasView: NSView {
         }
 
         needsDisplay = true
+        onDrag?()
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -1155,7 +1376,7 @@ final class EditorCanvasView: NSView {
     /// starting a geometry edit. Returns false when nothing is there.
     private func grabAnnotation(at point: CGPoint, onlySelected: Bool = false) -> Bool {
         // Handles win over bodies; topmost annotation wins.
-        for annotation in reachable.reversed() {
+        for annotation in reachable.reversed() where hasHandles(annotation) {
             if let handle = annotation.handleAtPoint(point) {
                 deselectAll()
                 annotation.isSelected = true
@@ -1193,8 +1414,11 @@ final class EditorCanvasView: NSView {
     /// outside it (where it would become unclickable), or for covers and
     /// highlights the picture. What a crop left outside may stay there.
     private func room(for mark: Annotation) -> CGRect {
-        mark.staysInPicture ? imageRect.union(mark.bounds) : bounds
+        mark.staysInPicture || isOverFilm ? imageRect.union(mark.bounds) : drawingRoom
     }
+
+    /// Where a new mark can go.
+    private var drawingRoom: CGRect { isOverFilm ? imageRect : bounds }
 
     private func clamped(_ point: CGPoint, to room: CGRect) -> CGPoint {
         CGPoint(
@@ -1500,7 +1724,7 @@ final class EditorCanvasView: NSView {
 
     /// The handle (corner or edge band, ~10pt tolerance) under `point`.
     private func cropHandle(at point: CGPoint, rect: CGRect) -> CropHandle? {
-        let tolerance: CGFloat = 10
+        let tolerance = 10 * controlUnit
         guard point.x >= rect.minX - tolerance, point.x <= rect.maxX + tolerance,
               point.y >= rect.minY - tolerance, point.y <= rect.maxY + tolerance else { return nil }
         let nearLeft = abs(point.x - rect.minX) <= tolerance
@@ -1542,25 +1766,53 @@ final class EditorCanvasView: NSView {
     func cropButtonRects() -> (cancel: CGRect, apply: CGRect)? {
         guard case .crop = mode, cropDrag == nil, let rect = cropRect,
               rect.width >= 4, rect.height >= 4 else { return nil }
-        let height: CGFloat = 32
-        let applyWidth: CGFloat = 88
-        let gap: CGFloat = 8
-        let total = height + gap + applyWidth
-        var y = rect.minY - height - 12
-        if y < bounds.minY + 4 { y = rect.minY + 12 }
+        let unit = controlUnit
+        let height = 32 * unit, applyWidth = 88 * unit, gap = 8 * unit
+        let whole = canShowWhole ? Self.wholeWidth * unit + gap : 0
+        let total = height + gap + whole + applyWidth
+        var y = rect.minY - height - 12 * unit
+        if y < controlRoom.minY + 4 * unit { y = rect.minY + 12 * unit }
         var x = rect.midX - total / 2
         x = min(max(x, bounds.minX + 4), max(bounds.minX + 4, bounds.maxX - total - 4))
         return (
             CGRect(x: x, y: y, width: height, height: height),
-            CGRect(x: x + height + gap, y: y, width: applyWidth, height: height)
+            CGRect(x: x + height + gap + whole, y: y, width: applyWidth, height: height)
         )
+    }
+
+    /// Where the buttons and the size of a crop can be seen. The bars lie close
+    /// under a film.
+    private var controlRoom: CGRect { isOverFilm ? imageRect.insetBy(dx: -16 * screenPoint, dy: -16 * screenPoint) : bounds }
+
+    private static let wholeWidth: CGFloat = 104
+    private var canShowWhole: Bool { isOverFilm && cropBefore.map { !Self.isSame($0, CGRect(origin: .zero, size: capture.size)) } ?? false }
+
+    /// When there is a crop already: the way back to all of it.
+    func wholeButtonRect() -> CGRect? {
+        guard canShowWhole, let buttons = cropButtonRects() else { return nil }
+        return CGRect(x: buttons.cancel.maxX + 8 * controlUnit, y: buttons.cancel.minY, width: Self.wholeWidth * controlUnit, height: buttons.cancel.height)
+    }
+
+    private func drawWholeButton() {
+        guard let rect = wholeButtonRect() else { return }
+        NSColor.black.withAlphaComponent(hoveredCropButton == .whole ? 0.8 : 0.65).setFill()
+        NSBezierPath(smooth: rect, radius: rect.height / 2).fill()
+        NSColor.white.withAlphaComponent(0.18).setStroke()
+        let ring = NSBezierPath(smooth: rect.insetBy(dx: 0.5 * controlUnit, dy: 0.5 * controlUnit), radius: rect.height / 2)
+        ring.lineWidth = controlUnit
+        ring.stroke()
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13 * controlUnit, weight: .medium), .foregroundColor: NSColor.white]
+        let title = "Whole video" as NSString, size = title.size(withAttributes: attrs)
+        title.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2), withAttributes: attrs)
     }
 
     private func drawCropButtons() {
         guard let buttons = cropButtonRects() else { return }
+        let unit = controlUnit
+        drawWholeButton()
 
         func drawSymbol(_ name: String, centeredIn rect: CGRect, offsetX: CGFloat = 0, color: NSColor = .white) {
-            let config = NSImage.SymbolConfiguration(pointSize: 12, weight: .bold)
+            let config = NSImage.SymbolConfiguration(pointSize: 12 * unit, weight: .bold)
                 .applying(.init(paletteColors: [color]))
             guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
                 .withSymbolConfiguration(config) else { return }
@@ -1594,12 +1846,12 @@ final class EditorCanvasView: NSView {
 
         let title = "Crop"
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+            .font: NSFont.systemFont(ofSize: 13 * unit, weight: .semibold),
             .foregroundColor: Design.hex(0x17181B),
         ]
         let textSize = (title as NSString).size(withAttributes: attrs)
-        let iconWidth: CGFloat = 15
-        let spacing: CGFloat = 5
+        let iconWidth = 15 * unit
+        let spacing = 5 * unit
         let contentWidth = iconWidth + spacing + textSize.width
         let contentX = buttons.apply.midX - contentWidth / 2
         drawSymbol("crop", centeredIn: CGRect(
@@ -1629,6 +1881,8 @@ final class EditorCanvasView: NSView {
 
     func cancelCrop() {
         cropRect = nil
+        dropCrop()
+        if isOverFilm { onCropLeft?() }
         needsDisplay = true
     }
 
@@ -1636,6 +1890,7 @@ final class EditorCanvasView: NSView {
     /// Returns true when a crop was applied.
     @discardableResult
     func applyCrop() -> Bool {
+        if isOverFilm { return cropRect.map(cropFilm) ?? false }
         guard let rect = cropRect?.intersection(imageRect).integral,
               rect.width >= 4, rect.height >= 4,
               let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
@@ -1719,15 +1974,18 @@ final class EditorCanvasView: NSView {
         landing = nil
         windowPictureCache = nil
         shadowCache = nil
-        pixelScale = Self.pixelScale(of: newImage)
-        edgeFillColor = Self.dominantEdgeColor(of: newImage)
-        imageHasTransparency = Self.hasTransparency(newImage)
+        if !isOverFilm {
+            pixelScale = Self.pixelScale(of: newImage)
+            edgeFillColor = Self.dominantEdgeColor(of: newImage)
+            imageHasTransparency = Self.hasTransparency(newImage)
+        }
         let margin = Self.contentMargin
         setFrameSize(NSSize(
             width: newImage.size.width + margin * 2,
             height: newImage.size.height + margin * 2
         ))
         setBoundsOrigin(NSPoint(x: -margin, y: -margin))
+        placeFilm()
         needsDisplay = true
         // Cropped or cut out: it goes back to the middle.
         onFitRequested?()
@@ -1971,14 +2229,14 @@ final class EditorCanvasView: NSView {
             beginDrawing(tool, at: start)
         }
         let shift = modifiers.contains(.shift)
-        var point = clamped(rawPoint, to: bounds)
+        var point = clamped(rawPoint, to: drawingRoom)
         if tool == .pen { return drawPen(to: point, straight: shift) }
 
         // Shift: 45-degree lock for line-based tools, squares for box tools.
         if shift {
             switch tool {
             case .arrow, .line:
-                point = clamped(Self.snapped45(from: start, to: point), to: bounds)
+                point = clamped(Self.snapped45(from: start, to: point), to: drawingRoom)
             default:
                 let w = point.x - start.x
                 let h = point.y - start.y
@@ -1986,7 +2244,7 @@ final class EditorCanvasView: NSView {
                 point = clamped(CGPoint(
                     x: start.x + (w < 0 ? -side : side),
                     y: start.y + (h < 0 ? -side : side)
-                ), to: bounds)
+                ), to: drawingRoom)
             }
         }
 
@@ -2030,7 +2288,7 @@ final class EditorCanvasView: NSView {
         if straight {
             straightFrom = straightFrom ?? penPoints.count
             penPoints = Array(penPoints.prefix(straightFrom!))
-            let from = penPoints.last!, end = clamped(Self.straightened(from: from, to: point), to: bounds)
+            let from = penPoints.last!, end = clamped(Self.straightened(from: from, to: point), to: drawingRoom)
             points = penPoints
             // Straight from the first point on, whatever was drawn before it.
             let length = hypot(end.x - from.x, end.y - from.y), step = 4 * screenPoint
@@ -2091,12 +2349,15 @@ final class EditorCanvasView: NSView {
 
     /// What is drawn as if it was there already.
     private var unfinished: Annotation? { tempAnnotation ?? typedText }
+    /// The text that somebody is typing.
+    var typed: Annotation? { typedText }
 
     private func beginTextEditing(at point: CGPoint, existing: TextAnnotation? = nil) {
         let typed = TextAnnotation(
             origin: existing?.bounds.origin ?? point, text: existing?.text ?? "",
             color: existing?.color ?? currentColor, fontSize: existing?.fontSize ?? 16 * markScale
         )
+        typed.time = existing?.time
         let height = TextAnnotation.size(of: typed.text, fontSize: typed.fontSize).height
         // A click puts the caret where the pointer is, not a line below it.
         typedTop = existing == nil ? point.y + height / 2 : typed.bounds.minY + height
@@ -2118,6 +2379,7 @@ final class EditorCanvasView: NSView {
         showTyping()
         window?.makeFirstResponder(view)
         view.setSelectedRange(NSRange(location: (typed.text as NSString).length, length: 0))
+        if isOverFilm { onSelectionChanged?() }
     }
 
     /// The first line stays where it is, more lines go below it.
@@ -2314,7 +2576,7 @@ final class EditorCanvasView: NSView {
 
     func selectAll() {
         guard !annotations.isEmpty else { return }
-        for a in annotations { a.isSelected = true }
+        for a in annotations where isThere(a) { a.isSelected = true }
         needsDisplay = true
         onSelectionChanged?()
     }
@@ -2328,15 +2590,20 @@ final class EditorCanvasView: NSView {
         for annotation in selected {
             delta = clampedMoveDelta(delta, for: annotation)
         }
+        guard delta != .zero else { return }
         let restores = selected.map { $0.captureGeometry() }
         for annotation in selected {
             annotation.move(by: delta)
         }
-        let reapplies = selected.map { $0.captureGeometry() }
-        recordUndo(.edit(
-            revert: { for restore in restores { restore() } },
-            reapply: { for reapply in reapplies { reapply() } }
-        ))
+        let reapplies = selected.map { $0.captureGeometry() }, reapply = { for reapply in reapplies { reapply() } }
+        // A key that is held is one step, or it would push everything else out.
+        let key = "nudge" + selected.map(\.id.uuidString).joined()
+        if let last = lastStyleEdit, last.key == key, Date().timeIntervalSince(last.time) < 1, case .edit(let revert, _)? = undoActions.last {
+            undoActions[undoActions.count - 1] = .edit(revert: revert, reapply: reapply)
+        } else {
+            recordUndo(.edit(revert: { for restore in restores { restore() } }, reapply: reapply))
+        }
+        lastStyleEdit = (key, Date())
         onAnnotationsChanged?()
         needsDisplay = true
     }
@@ -2408,7 +2675,7 @@ final class EditorCanvasView: NSView {
         deselectAll()
         var clones: [Annotation] = [], number = nextNumber
         for annotation in selected {
-            let clone = annotation.duplicated()
+            let clone = annotation.copied()
             if let badge = clone as? NumberAnnotation {
                 badge.number = number
                 number += 1
@@ -2431,11 +2698,12 @@ final class EditorCanvasView: NSView {
 
     func deleteSelected() {
         // One undoable step for the whole selection.
-        removeAnnotations(ids: Set(annotations.filter(\.isSelected).map(\.id)))
+        removeAnnotations(ids: Set(annotations.filter { $0.isSelected && isThere($0) }.map(\.id)))
     }
 
     func performUndo() {
         commitTextEditing()
+        leaveCrop()
         guard let action = undoActions.popLast() else { return }
         lastStyleEdit = nil
         switch action {
@@ -2465,6 +2733,7 @@ final class EditorCanvasView: NSView {
 
     func performRedo() {
         commitTextEditing()
+        leaveCrop()
         guard let action = redoActions.popLast() else { return }
         lastStyleEdit = nil
         switch action {
@@ -2491,6 +2760,14 @@ final class EditorCanvasView: NSView {
         onAnnotationsChanged?()
         needsDisplay = true
     }
+
+    /// Undo is about what is there, not about a box that is being pulled.
+    private func leaveCrop() {
+        guard cropBefore != nil else { return }
+        dropCrop()
+        onCropLeft?()
+    }
+    var onCropLeft: (() -> Void)?
 
     // MARK: - Zoom
 
@@ -2571,6 +2848,51 @@ final class EditorCanvasView: NSView {
         guard let output = ctx.makeImage() else { return image }
         return NSImage(cgImage: output, size: frame.size)
     }
+}
+
+/// The film under the marks. The mouse goes through it.
+final class FilmView: NSView {
+    private let film: AVPlayerLayer
+
+    init(player: AVPlayer) {
+        film = AVPlayerLayer(player: player)
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        film.videoGravity = .resize
+        layer?.addSublayer(film)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    var isReady: Bool { film.isReadyForDisplay }
+
+    /// The whole film, in here. What is outside is cropped away.
+    func show(_ rect: CGRect) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        film.frame = rect
+        CATransaction.commit()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// Everything the canvas draws, over the film. A view draws below what is in it.
+private final class InkView: NSView {
+    private weak var canvas: EditorCanvasView?
+
+    init(canvas: EditorCanvasView) {
+        self.canvas = canvas
+        super.init(frame: canvas.bounds)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) { canvas?.drawAll() }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 enum UndoAction {

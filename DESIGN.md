@@ -97,6 +97,26 @@ Never put squarish corners on a one-row glass bar.
   says "Saving 40%", for every kind of work. Copy never waits for the person: it is
   remembered and done when the file is ready.
 
+## Changing a video
+
+- **The same tools as for a picture**, in the same bar (`RecordingEditor`). One button,
+  Edit, because a video is watched first. Only undo, Done and Copy stay at the top.
+- **One line for the time.** The knob is the moment shown. The lit piece says when the
+  mark somebody works on is there, and its handles stand outside of it, so the knob
+  never covers them. Other marks are a thin line below. No layers, no numbers, no list.
+  In a long video the line grows while somebody holds a handle, and only then it says
+  how long the mark stays.
+- **A new mark comes at the moment shown, for 4 seconds, and fades softly.** A cover is
+  there all the time and never fades: hiding is safe without a thought.
+- **Marks belong to the picture.** The zoom on clicks takes them along and never cuts
+  one off. The crop comes first, and the zoom is planned inside of it.
+- **Crop opens again** with the whole film and the present box. What is outside is kept.
+- **What is open counts.** Done, Copy and the red button take a box that nobody
+  confirmed and a text that is being typed. Escape goes back one step, and never closes
+  the window.
+- **A blur is coarser than on a picture**, because a page that moves under it shows a
+  little more every moment.
+
 ## The editor
 
 - **A drag draws, a click selects.** Only what is selected, and the small handles,
@@ -124,10 +144,14 @@ Never put squarish corners on a one-row glass bar.
   text" when it failed. A message about waiting comes only after a second.
 - **News that somebody may miss** uses `HUD.show(..., untilSeen: true)`, and names a
   cause only when it is certain.
-- **The video in the folder is what the player shows.** The film without the zoom
+- **The video in the folder is what the player shows.** The untouched film
   belongs to its entry in Recents and goes with it. Trimming cuts it too, and the
   Trash takes it away (`ZoomStore`). A file that was deleted or changed by somebody
   else is never brought back.
+- **Until a cover or a crop is in the file, the file stays in the app.** Every way out asks
+  `ZoomStore.isReady`: copy, drag, share, save, GIF, Finder. A copy waits, and
+  after a failure the clipboard stays empty. Quitting waits for it, and after a crash the
+  next start goes on.
 - **Of the keyboard only that somebody types**, never which keys, and only after a
   click while recording.
 - **Any keys can be a shortcut, and one press starts one thing.** The field takes
