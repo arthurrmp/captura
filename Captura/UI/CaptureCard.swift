@@ -88,12 +88,27 @@ final class CaptureCard {
     /// and stays until somebody could have seen that it is done.
     func follow(_ zoom: String) {
         jobs = ZoomStore.shared.$jobs.sink { [weak self] jobs in
-            let text = jobs[zoom].map { job in job.percent.map { "Saving \($0)%" } ?? "Saving\u{2026}" }
-            guard let self, model.working != text else { return }
+            guard let self else { return }
+            let verb = model.isCopying ? "Copying" : "Saving", text = jobs[zoom].map { job in job.percent.map { "\(verb) \($0)%" } ?? "\(verb)\u{2026}" }
+            guard model.working != text else { return }
             model.working = text
             // The store says what went wrong. Only this must not say the opposite.
             model.isMissing = text == nil && !ZoomStore.shared.isReady(zoom)
         }
+    }
+
+    /// Somebody copied this video before its file was ready: the card says how far
+    /// it is, and then that it can be pasted.
+    func waitForCopy(_ zoom: String) {
+        model.isCopying = true
+        follow(zoom)
+    }
+
+    /// False when the card is about something else.
+    func copied(_ file: URL) -> Bool {
+        guard model.isCopying, model.video?.file == file else { return false }
+        (model.isCopying, model.isCopied, model.working) = (false, true, nil)
+        return true
     }
 
     /// At once, for the next screenshot.
@@ -268,7 +283,8 @@ final class CaptureCard {
     }
 
     private func copy() {
-        close(animated: true)
+        // It stays to say how far it is.
+        if model.working == nil { close(animated: true) }
         actions.copy()
     }
 
@@ -347,7 +363,9 @@ final class CaptureCardModel: ObservableObject {
     /// It is a recording: the file is there already, and this long.
     struct Video { var file: URL, seconds: Double }
     let video: Video?
-    let isCopied: Bool
+    @Published var isCopied: Bool
+    /// It goes to the clipboard when its file is ready.
+    var isCopying = false
     /// Saved without being asked, as chosen in the settings.
     let savesItself: Bool
     let folder: String

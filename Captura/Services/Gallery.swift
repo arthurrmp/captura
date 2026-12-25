@@ -2765,10 +2765,29 @@ enum Gallery {
         await wait(0.3)
         let isEmptyMeanwhile = clipboard.pasteboardItems?.isEmpty != false
         check("Copy closes the window", !player.isVisible)
-        await picture("video-edit-copying", around: bottomStrip(width: 720))
+        for _ in 0..<40 where CaptureCard.current?.model.working?.hasPrefix("Copying") != true && store.jobs[id] != nil { await wait(0.05) }
+        check("a card in the corner says how far it is", CaptureCard.current?.model.working?.hasPrefix("Copying") == true)
+        if let card = CaptureCard.current {
+            await wait(0.35)
+            await picture("video-edit-copying", around: card.testPanel.frame)
+        }
         await store.finish(id)
         await wait(0.2)
+        check("and then that it is copied", CaptureCard.current?.model.isCopied == true && CaptureCard.current?.model.working == nil)
         check("and the video comes when it is ready", isEmptyMeanwhile && (clipboard.readObjects(forClasses: [NSURL.self]) as? [URL])?.first?.lastPathComponent == file.lastPathComponent && store.entry(id)?.look.edits.marks.count == 4)
+        // It is made while somebody edits: Copy finds it ready.
+        state.openRecording(file, zoom: id, takesKeyboard: false)
+        guard let (ahead, aheadWindow) = await RecordingWindowController.testOpened(file) else { return check("it opens before a quick copy", false) }
+        ahead.canvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 300, y: 300, width: 200, height: 100), color: .black))
+        await wait(1.6)
+        await store.finish(id)
+        check("the file is made while the window is open", aheadWindow.isVisible && store.entry(id).map { $0.look == $0.wanted && $0.look.edits.marks.count == 5 } == true)
+        ahead.go(to: ahead.span.lowerBound + 3)
+        await wait(0.5)
+        check("the editor still plays its own film", ahead.player.currentItem?.status == .readyToPlay && ahead.player.currentItem?.error == nil)
+        RecordingWindowController.testCopy(file)
+        check("then Copy is there at once", store.jobs[id] == nil && (clipboard.readObjects(forClasses: [NSURL.self]) as? [URL])?.first?.lastPathComponent == file.lastPathComponent)
+        CaptureCard.close()
         // An older recording, small and ten minutes long.
         let long = folder.appendingPathComponent("Long 2025-01-01 at 09.00.00.mp4")
         try? FileManager.default.removeItem(at: long)

@@ -98,6 +98,9 @@ final class ZoomStore: ObservableObject {
     /// Somebody gave the file another name or place while it was made.
     var onMove: ((_ from: URL, _ to: URL, String) -> Void)?
 
+    /// Somebody copied a file that is not finished: something has to show how far it is.
+    var onWait: ((URL, String) -> Void)?
+
     private let folder: URL
     private var count = 0
     private var copies: [String: (pasteboard: NSPasteboard, change: Int, file: URL)] = [:]
@@ -204,7 +207,7 @@ final class ZoomStore: ObservableObject {
     func handOut(_ file: URL, _ id: String?) -> URL? {
         guard let id, jobs[id] != nil || !isCurrent(id) else { return isThere(file) ? file : nil }
         tryAgain(id, file)
-        HUD.show(icon: "hourglass", editing.contains(id) ? "This video is still open in the editor" : "The video is still being saved", duration: 3)
+        HUD.show(icon: "hourglass", editing.contains(id) ? "This video is still open in the editor" : jobs[id]?.percent.map { "Saving \($0)%. One moment" } ?? "Saving. One moment", duration: 2)
         return nil
     }
 
@@ -331,7 +334,7 @@ final class ZoomStore: ObservableObject {
             return want(entry.wanted, id, file: moved)
         }
         if isReady {
-            if let copy = copies.removeValue(forKey: id) { deliver(copy, waited: true) }
+            if let copy = copies.removeValue(forKey: id) { deliver(copy, waited: true, isQuiet: editing.contains(id)) }
         } else if result != .done {
             // Better nothing on the clipboard than what somebody has covered.
             copies[id] = nil
@@ -494,16 +497,15 @@ final class ZoomStore: ObservableObject {
         guard jobs[id] != nil || !editing.contains(id) else {
             return HUD.show(icon: "doc.on.doc", "This video is still open in the editor. You can paste it when you close that", duration: 4)
         }
-        let isShort = isReady(id)
         Task {
-            // The zoom of a short recording is there in a moment.
-            if isShort { try? await Task.sleep(for: .seconds(1)) }
-            guard copies[id] != nil else { return }
-            HUD.show(icon: "doc.on.doc", RecordingController.isRecording
-                ? "Still saving the video. That goes on after the recording"
-                : "Still saving the video. You'll get a message when you can paste it", duration: 4)
+            // Most are there in a moment.
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let copy = copies[id] else { return }
+            onWait?(copy.file, id)
         }
     }
+
+    func isWaitingForCopy(_ id: String) -> Bool { copies[id] != nil }
 
     /// Says so when somebody moved or deleted it in Finder.
     private func isThere(_ file: URL) -> Bool {
@@ -527,7 +529,7 @@ final class ZoomStore: ObservableObject {
         if jobs[id] == nil, isReady(id), let copy = copies.removeValue(forKey: id) { deliver(copy, waited: true) }
     }
 
-    private func deliver(_ copy: (pasteboard: NSPasteboard, change: Int, file: URL), waited: Bool = false) {
+    private func deliver(_ copy: (pasteboard: NSPasteboard, change: Int, file: URL), waited: Bool = false, isQuiet: Bool = false) {
         guard isThere(copy.file) else { return }
         // Something else was copied meanwhile.
         guard copy.pasteboard.changeCount == copy.change else {
@@ -537,6 +539,8 @@ final class ZoomStore: ObservableObject {
         copy.pasteboard.writeObjects([copy.file as NSURL])
         // Writing counts as a change on some versions of macOS, on others not.
         lastCopy = (copy.pasteboard, copy.pasteboard.changeCount, copy.file)
+        // The card in the corner says it, when it is there.
+        guard !isQuiet, CaptureCard.current?.copied(copy.file) != true else { return }
         // Who had to wait is in another app by now.
         HUD.show(icon: "doc.on.doc.fill", "Video copied, paste it anywhere", untilSeen: waited)
     }

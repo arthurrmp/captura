@@ -94,6 +94,10 @@ final class AppState: ObservableObject {
 
         AppPresence.staysOutOfDock = isPreview
 
+        ZoomStore.shared.onWait = { [weak self] file, zoom in
+            if let card = CaptureCard.current, card.model.video?.file == file { return card.waitForCopy(zoom) }
+            Task { await self?.showCard(of: file, zoom, isNew: false, isCopying: true) }
+        }
         ZoomStore.shared.onMove = { [weak self] old, new, zoom in
             Task { await self?.historyService.moveRecording(old, to: new, zoom: zoom) }
         }
@@ -723,7 +727,7 @@ final class AppState: ObservableObject {
     }
 
     /// As after a screenshot: it waits in the corner. `isNew`: not only its file.
-    private func showCard(of url: URL, _ zoom: String?, isNew: Bool = true) async {
+    private func showCard(of url: URL, _ zoom: String?, isNew: Bool = true, isCopying: Bool = false) async {
         // As the file will be, also while it is still being made.
         let store = ZoomStore.shared, entry = zoom.flatMap(store.entry), film = zoom.map { store.film($0, of: url) } ?? url
         let asset = AVURLAsset(url: film), generator = AVAssetImageGenerator(asset: asset)
@@ -737,6 +741,8 @@ final class AppState: ObservableObject {
             if isNew { openRecording(url, zoom: zoom, takesKeyboard: false) }
             return
         }
+        // It can be done by now, and the message was there.
+        if isCopying, !(zoom.map(store.isWaitingForCopy) ?? false) { return }
         // It can get a new name in Finder while the card is there.
         let now = { [weak self] in self?.historyService.items.first { $0.url == url || zoom != nil && $0.zoom == zoom } ?? item }
         let card = CaptureCard.show(
@@ -752,7 +758,8 @@ final class AppState: ObservableObject {
             )
         )
         card.item = item.id
-        if let zoom { card.follow(zoom) }
+        guard let zoom else { return }
+        isCopying ? card.waitForCopy(zoom) : card.follow(zoom)
     }
 
     func toggleRecording() {

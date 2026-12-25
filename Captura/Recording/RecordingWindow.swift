@@ -34,6 +34,8 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
     var onChange: ((URL, String?) -> Void)?
     /// The window closed, and the file is still being made.
     var onLeave: ((URL, String) -> Void)?
+    private var early: Task<Void, Never>?
+    private var playedFilm: URL?
 
     /// `takesKeyboard` is off when nobody asked for the window right now.
     static func show(
@@ -189,7 +191,7 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
         // Its film can move while the file is made.
         for _ in 0..<3 {
             guard let entry = store.look(zoom, file: url) else { return false }
-            let film = store.film(zoom, of: url), player = AVPlayer(playerItem: AVPlayerItem(url: film))
+            let film = store.film(zoom, of: url), player = AVPlayer(playerItem: AVPlayerItem(url: ownFilm(film)))
             guard let track = try? await player.currentItem?.asset.loadTracks(withMediaType: .video).first,
                   let size = try? await track.load(.naturalSize), jobs != nil else { return false }
             // Covers would be beside what they hide on a film of another size.
@@ -198,6 +200,34 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
             return true
         }
         return false
+    }
+
+    /// The file is made while somebody edits, and the film can be moved or replaced
+    /// then. The player gets a copy of its own, which takes no room on the same disk.
+    private func ownFilm(_ film: URL) -> URL {
+        let copy = FileManager.default.temporaryDirectory.appendingPathComponent("captura-film-\(UUID().uuidString).mp4")
+        func disk(_ url: URL) -> NSObject? { (try? url.resourceValues(forKeys: [.volumeIdentifierKey]))?.volumeIdentifier as? NSObject }
+        guard let here = disk(film), here == disk(copy.deletingLastPathComponent()), (try? FileManager.default.copyItem(at: film, to: copy)) != nil else { return film }
+        dropFilm()
+        playedFilm = copy
+        return copy
+    }
+
+    private func dropFilm() {
+        if let playedFilm { try? FileManager.default.removeItem(at: playedFilm) }
+        playedFilm = nil
+    }
+
+    /// Makes the file as soon as the hand rests, so that Copy finds it ready.
+    private func makeSoon(_ id: String) {
+        early?.cancel()
+        // On another disk the player has no film of its own.
+        guard playedFilm != nil else { return }
+        early = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, let self, waiting == nil, let editor = model.editor, !ZoomStore.shared.failed.contains(id) else { return }
+            makeFile(wish(editor.look, isTaken: false), id)
+        }
     }
 
     /// What to write down for what the window shows. Somebody who only looked has
@@ -217,7 +247,7 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
             guard let self else { return }
             if !ZoomStore.shared.note(wish(look, isTaken: false), id, file: url) {
                 editor.state.showToast(icon: "externaldrive.badge.exclamationmark", "The changes could not be kept. Is the disk full?", stays: true)
-            }
+            } else { makeSoon(id) }
         }
         editor.onDone = { [weak self] in
             // A GIF would be lost without a word.
@@ -301,6 +331,7 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
         guard let editor = model.editor, let zoom else { return }
         waiting?.cancel()
         waiting = nil
+        early?.cancel()
         let wish = wish(editor.finish(), isTaken: isTaken)
         editor.player.replaceCurrentItem(with: nil)
         ZoomStore.shared.editing.remove(zoom)
@@ -437,6 +468,7 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
     private func delete() {
         let source = url
         waiting?.cancel()
+        early?.cancel()
         if let editor = model.editor { stopWaiting(editor) }
         Task {
             if let zoom { await ZoomStore.shared.cancel(zoom) }
@@ -472,11 +504,12 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
         endEditing()
         playerView.player?.pause()
         playerView.player = nil
+        dropFilm()
         jobs = nil
         if let zoom {
             ZoomStore.shared.open.remove(zoom)
             ZoomStore.shared.tidy(zoom)
-            // Who copied gets a message when it is ready.
+            // Who copied gets the card from the store.
             if ZoomStore.shared.jobs[zoom] != nil, !isCopying, !Self.isQuitting { onLeave?(url, zoom) }
         }
         ZoomStore.shared.restSoon()
