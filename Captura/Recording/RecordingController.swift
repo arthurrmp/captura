@@ -295,7 +295,7 @@ final class RecordingController {
         timer?.invalidate()
         hideBorder()
         removeStatusItem()
-        let folder = preferences.saveDirectory, zooms = preferences.recordZoom
+        let folder = preferences.saveDirectory, zooms = preferences.recordZoom, closer = preferences.recordCloseness
         Task {
             var saved: URL?, zoom: String?, problem = ""
             do {
@@ -308,7 +308,7 @@ final class RecordingController {
                 zoom = await ZoomStore.shared.add(file, activity: activity, size: recorder.fileSize, quality: recorder.settings.quality)
                 // The video is safe; the zoom comes on top. A film that was made
                 // for it still needs its chosen size when it was switched off.
-                if zooms || recorder.settings.zooms, let zoom { ZoomStore.shared.set(zooms, zoom, file: file) }
+                if zooms || recorder.settings.zooms, let zoom { ZoomStore.shared.set(zooms, closer: closer, zoom, file: file) }
             } catch {
                 AppState.debugLog("finishing the recording failed: \(error)")
                 // Whatever reached the disk can still be opened.

@@ -106,7 +106,7 @@ struct GeneralStage: View {
 // MARK: - Screenshots
 
 /// What the row pointed at is about.
-enum ScreenshotsHint { case file, window, area, desktop, copy, save, editor }
+enum ScreenshotsHint { case file, window, area, desktop, copy, editor }
 
 /// A small desktop right after a screenshot: what was captured, and what
 /// Captura does with it. Like the keyboard, it follows the row pointed at.
@@ -118,7 +118,7 @@ struct ScreenshotsStage: View {
     private var isArea: Bool { lit == .area }
     /// The file is on the desktop when it is saved there, and while its
     /// settings are being chosen.
-    private var showsFile: Bool { lit != .desktop && (preferences.autoSaveToFolder || lit == .file || lit == .save) }
+    private var showsFile: Bool { lit != .desktop && (preferences.autoSaveToFolder || lit == .file) }
     /// What lies on the desktop, while that is the question.
     private var showsDesktop: Bool { lit == .desktop && !preferences.hidesDesktopFiles }
 
@@ -137,7 +137,7 @@ struct ScreenshotsStage: View {
                     .padding(.leading, 44)
                     .padding(.top, 10)
                 VStack(alignment: .trailing, spacing: 0) {
-                    if showsFile { file.opacity(preferences.autoSaveToFolder ? light(.file, .save) : lit == .save ? 0.4 : 1).transition(.scale(scale: 0.7).combined(with: .opacity)) }
+                    if showsFile { file.opacity(preferences.autoSaveToFolder ? light(.file) : 1).transition(.scale(scale: 0.7).combined(with: .opacity)) }
                     if showsDesktop { desktop.transition(.scale(scale: 0.7).combined(with: .opacity)) }
                     Spacer(minLength: 0)
                     if !preferences.openEditorAfterCapture {
@@ -316,10 +316,11 @@ struct RecordingStage: View {
                         .overlay(alignment: .bottomTrailing) { pointer.offset(x: -14, y: -26) }
                         .padding(8)
                         // The frame is the edge of the video: only what is in it moves.
-                        .scaleEffect(isClose ? 1.6 : 1, anchor: UnitPoint(x: 1, y: 0.8))
+                        .scaleEffect(isClose ? preferences.recordCloseness : 1, anchor: UnitPoint(x: 1, y: 0.8))
                         .clipShape(RoundedRectangle(cornerRadius: Viewfinder.radius))
                         .overlay { AreaFrame(color: Design.live, hasEdge: false).padding(-3) }
                         .animation(Design.reducesMotion ? nil : .smooth(duration: 1), value: isClose)
+                        .animation(Design.reducesMotion ? nil : .smooth(duration: 0.25), value: preferences.recordCloseness)
                     HStack(spacing: 7) {
                         chip("Microphone", "mic", preferences.recordMicrophone)
                         chip("Mac sound", "speaker", preferences.recordSystemAudio)

@@ -66,13 +66,13 @@ It cannot find everything, so it asks you to check the rest.
 
 ## Show it in a video
 
-Record an area, a window or the whole screen. Add your voice and the sound of the Mac if you like. Press Zoom afterwards, and the video moves softly closer where you clicked. Press it again and it is gone.
+Record an area, a window or the whole screen. Add your voice and the sound of the Mac if you like. Press Zoom afterwards, and the video moves closer where you clicked and softly follows your pointer. You choose how close. Press it again and it is gone.
 
 <p align="center">
   <img src="docs/images/zoom.webp" width="760" alt="A recording that moves closer to a click, and back again">
 </p>
 
-Then cut it, crop it, draw on it, cover something in it, or make a GIF.
+Then trim it, crop it, draw on it, cover something in it, or make a GIF, all on one screen.
 
 <p align="center">
   <img src="docs/images/video.webp" width="880" alt="Drawing on a video: an arrow that is there for four seconds, a highlighted line and a covered code">

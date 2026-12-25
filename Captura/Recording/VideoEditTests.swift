@@ -45,8 +45,7 @@ enum VideoEditTests {
         check("a mark is all there in its time, and fades outside of it", mark.share(at: 3) == 1 && mark.share(at: 6) == 1 && abs(mark.share(at: 2.9) - 0.5) < 1e-9 && mark.share(at: 2.79) == 0 && mark.share(at: 6.21) == 0)
         check("a cover never fades", [2.98, 3, 4, 6, 6.02].map(cover.share) == [0, 1, 1, 1, 0])
         check("without a time it is always there", VideoPlan.Time().share(at: 1_000) == 1)
-        let edits = VideoEdits(marks: [cover_(nil), cover_(1...3), cover_(4...9), cover_(12...14)])
-        check("a cut moves the times, and forgets what is outside", edits.cut(to: 2...8).marks.map(\.time) == [nil, 0...1, 2...6])
+        check("a cut hides what is cut off", VideoEdits(cut: 2...8).hides && !VideoEdits(cut: 2...8).isEmpty && !VideoLook(edits: VideoEdits(cut: 2...8)).isPlain)
         let size = CGSize(width: 1_201, height: 799)
         var isRight = true
         for step in 0..<400 {

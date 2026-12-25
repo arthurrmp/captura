@@ -1,9 +1,10 @@
 import AppKit
+import Combine
 import SwiftUI
 
-/// A new screenshot waits in the corner for a moment: copy it, edit it, save
-/// it, or drag it straight into another app. It never takes the keyboard, so
-/// people can go on with what they were doing. The picture is in Recents
+/// A new screenshot or recording waits in the corner for a moment: copy it, edit
+/// it, save it, or drag it straight into another app. It never takes the
+/// keyboard, so people can go on with what they were doing. It is in Recents
 /// already, so letting the card go loses nothing.
 @MainActor
 final class CaptureCard {
@@ -24,6 +25,8 @@ final class CaptureCard {
     }
 
     static let firstSeconds = 6.0
+    /// Somebody who stopped a recording is still at the other end of the screen.
+    static let firstSecondsOfVideo = 10.0
     /// After the pointer leaves.
     static let laterSeconds = 3.0
     /// From the edge of the screen.
@@ -44,12 +47,14 @@ final class CaptureCard {
     private var home = NSPoint.zero
     /// How far two fingers pushed it.
     private var push: CGSize?
+    private var jobs: AnyCancellable?
 
     #if DEBUG
     static var testPointer: NSPoint?
     static var testVoiceOver = false
     var testPanel: NSPanel { panel }
     func testCopy() { copy() }
+    func testEdit() { edit() }
     #endif
     private static var pointer: NSPoint {
         #if DEBUG
@@ -66,9 +71,9 @@ final class CaptureCard {
 
     /// A newer screenshot replaces the one that is waiting.
     @discardableResult
-    static func show(_ image: NSImage, isCopied: Bool, isSaving: Bool, folder: String, actions: Actions) -> CaptureCard {
+    static func show(_ image: NSImage, isCopied: Bool, isSaving: Bool, folder: String, video: CaptureCardModel.Video? = nil, actions: Actions) -> CaptureCard {
         close()
-        let card = CaptureCard(image, isCopied: isCopied, isSaving: isSaving, folder: folder, actions: actions)
+        let card = CaptureCard(image, isCopied: isCopied, isSaving: isSaving, folder: folder, video: video, actions: actions)
         current = card
         card.takePlace()
         Task {
@@ -79,12 +84,25 @@ final class CaptureCard {
         return card
     }
 
+    /// The file of this recording is still being made: the card says how far it is,
+    /// and stays until somebody could have seen that it is done.
+    func follow(_ zoom: String) {
+        jobs = ZoomStore.shared.$jobs.sink { [weak self] jobs in
+            let text = jobs[zoom].map { job in job.percent.map { "Saving \($0)%" } ?? "Saving\u{2026}" }
+            guard let self, model.working != text else { return }
+            model.working = text
+            // The store says what went wrong. Only this must not say the opposite.
+            model.isMissing = text == nil && !ZoomStore.shared.isReady(zoom)
+        }
+    }
+
     /// At once, for the next screenshot.
     static func close() { current?.close(animated: false) }
 
-    private init(_ image: NSImage, isCopied: Bool, isSaving: Bool, folder: String, actions: Actions) {
+    private init(_ image: NSImage, isCopied: Bool, isSaving: Bool, folder: String, video: CaptureCardModel.Video?, actions: Actions) {
         self.actions = actions
-        model = CaptureCardModel(image, isCopied: isCopied, isSaving: isSaving, folder: folder)
+        model = CaptureCardModel(image, isCopied: isCopied, isSaving: isSaving, folder: folder, video: video)
+        if video != nil { secondsLeft = Self.firstSecondsOfVideo }
         panel = CardPanel(
             contentRect: NSRect(origin: .zero, size: model.cardSize).insetBy(dx: -Self.room, dy: -Self.room), styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered, defer: false
@@ -105,11 +123,12 @@ final class CaptureCard {
             file: { [weak self] in self?.dragFile() },
             onDrag: { [weak self] in self?.dragChanged($0) },
             onEnter: { [weak self] in self?.tick(0) },
-            keepOnTop: { [weak self] in self?.keepOnTop() }
+            keepOnTop: { [weak self] in self?.keepOnTop() },
+            delete: { [weak self] in self?.delete() }
         ))
         host.sizingOptions = []
         host.makeMenu = { [weak self] in
-            QuickMenu([("Keep on top", { self?.keepOnTop() }), ("Move to the Trash", { self?.delete() })]) { self?.isBusy = $0 }
+            QuickMenu((video == nil ? [("Keep on top", { self?.keepOnTop() })] : []) + [("Move to the Trash", { self?.delete() })]) { self?.isBusy = $0 }
         }
         panel.contentView = host
         // It never has the keyboard: nobody needs an order of its buttons.
@@ -159,6 +178,7 @@ final class CaptureCard {
         let isUnderPointer = Self.hasVoiceOver || frame.contains(Self.pointer)
         if isUnderPointer, !model.isHovered { actions.prepare() }
         if model.isHovered != isUnderPointer { model.isHovered = isUnderPointer }
+        if model.working != nil { secondsLeft = max(secondsLeft, Self.firstSeconds) }
         if isUnderPointer {
             secondsLeft = max(secondsLeft - seconds, Self.laterSeconds)
         } else {
@@ -175,6 +195,7 @@ final class CaptureCard {
         guard Self.current === self else { return }
         Self.current = nil
         life?.cancel()
+        jobs = nil
         HintPanel.shared.hide()
         guard animated else { return panel.orderOut(nil) }
         panel.ignoresMouseEvents = true
@@ -252,7 +273,9 @@ final class CaptureCard {
     }
 
     private func save() {
-        if let saved = model.saved {
+        if model.saved != nil {
+            // A video can still be on its way into its file.
+            guard let saved = model.video == nil ? model.saved : actions.file() else { return }
             close(animated: true)
             NSWorkspace.shared.activateFileViewerSelecting([saved])
             return
@@ -270,7 +293,8 @@ final class CaptureCard {
 
     private func dragFile() -> URL? {
         guard let file = actions.file() else {
-            HUD.show(icon: "exclamationmark.triangle", "The picture could not be made ready")
+            // About a video there was a message already.
+            if model.video == nil { HUD.show(icon: "exclamationmark.triangle", "The picture could not be made ready") }
             return nil
         }
         return file
@@ -315,6 +339,14 @@ final class CaptureCardModel: ObservableObject {
     /// The file in the person's own folder, when there is one.
     @Published var saved: URL?
 
+    /// How far the file of a recording is, in words. Nil when it is done.
+    @Published var working: String?
+    /// That did not work: the changes are not in the file.
+    @Published var isMissing = false
+
+    /// It is a recording: the file is there already, and this long.
+    struct Video { var file: URL, seconds: Double }
+    let video: Video?
     let isCopied: Bool
     /// Saved without being asked, as chosen in the settings.
     let savesItself: Bool
@@ -329,11 +361,13 @@ final class CaptureCardModel: ObservableObject {
     /// A long page shows its top.
     let isLong: Bool
 
-    init(_ image: NSImage, isCopied: Bool, isSaving: Bool, folder: String) {
+    init(_ image: NSImage, isCopied: Bool, isSaving: Bool, folder: String, video: Video? = nil) {
         self.isCopied = isCopied
         self.isSaving = isSaving
         self.folder = folder
-        savesItself = isSaving
+        self.video = video
+        saved = video?.file
+        savesItself = isSaving || video != nil
         let real = CGSize(width: max(image.size.width, 1), height: max(image.size.height, 1))
         size = Self.size(for: real)
         isLong = real.height > real.width * 2.5
@@ -381,6 +415,7 @@ private struct CaptureCardView: View {
     let onDrag: (CardDragView.Phase) -> Void
     let onEnter: () -> Void
     let keepOnTop: () -> Void
+    let delete: () -> Void
 
     var body: some View {
         ZStack {
@@ -389,13 +424,15 @@ private struct CaptureCardView: View {
                 .frame(width: model.size.width, height: model.size.height, alignment: model.isLong ? .top : .center)
                 .clipped()
             CardDragArea(picture: model.picture, click: edit, file: file, onDrag: onDrag, onEnter: onEnter)
-            if let done {
-                CardBadge(text: done)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                    .padding(8)
-                    .opacity(model.isHovered ? 0 : 1)
-                    .allowsHitTesting(false)
+            HStack {
+                if let working = model.working { CardBadge(text: working, icon: "hourglass") } else if model.isMissing { CardBadge(text: "Not saved", icon: "exclamationmark.triangle") } else if let done { CardBadge(text: done) }
+                Spacer(minLength: 0)
+                if let video = model.video { CardBadge(text: RecordingModel.clock(video.seconds.rounded()), icon: "video.fill") }
             }
+            .frame(maxHeight: .infinity, alignment: .bottom)
+            .padding(8)
+            .opacity(model.isHovered ? 0 : 1)
+            .allowsHitTesting(false)
             // Most cards leave without the pointer ever coming.
             if model.isHovered { controls.transition(.opacity) }
         }
@@ -406,12 +443,12 @@ private struct CaptureCardView: View {
         .animation(.easeOut(duration: 0.14), value: model.isHovered)
         .padding(CaptureCard.room)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("New screenshot")
+        .accessibilityLabel(model.video == nil ? "New screenshot" : "New recording")
         .accessibilityActions {
             Button("Edit", action: edit)
             Button("Copy", action: copy)
             Button(saveName, action: save)
-            Button("Keep on top", action: keepOnTop)
+            if model.video == nil { Button("Keep on top", action: keepOnTop) } else { Button("Move to the Trash", action: delete) }
             Button("Close", action: close)
         }
     }
@@ -437,19 +474,25 @@ private struct CaptureCardView: View {
             // Generous: just missing it would open the editor.
             CardButton(icon: "xmark", label: "Close", size: 26, reach: 8, action: close)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            CardButton(icon: "pin", label: "Keep on top", size: 26, reach: 8, action: keepOnTop)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            Group {
+                if model.video == nil { CardButton(icon: "pin", label: "Keep on top", size: 26, reach: 8, action: keepOnTop) } else {
+                    // Most recordings that are not kept are thrown away right here.
+                    CardButton(icon: "trash", label: "Move to the Trash", size: 26, reach: 8, action: delete)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         }
     }
 }
 
 struct CardBadge: View {
     let text: String
+    var icon = "checkmark"
     var height: CGFloat = 24
 
     var body: some View {
-        HStack(spacing: 5) { Image(systemName: "checkmark"); Text(text) }
-            .font(.system(size: 11, weight: .semibold))
+        HStack(spacing: 5) { Image(systemName: icon); Text(text) }
+            .font(.system(size: 11, weight: .semibold).monospacedDigit())
             .foregroundStyle(.white)
             .fixedSize()
             .padding(.horizontal, height * 0.42)

@@ -20,13 +20,14 @@ The full list. For a short tour, see the [start page](../README.md).
 ## Record the screen
 - **Record an area, a window, or a whole screen**: choose Video in the bar, then drag, click a window, or press Whole screen
 - **Microphone and Mac sound**, mixed into one track so every app plays both. The microphone icon moves with your voice, and the bar says so when it hears nothing. Choose the microphone in Options
-- **Private**: notifications never appear in a recording, and trimming really removes what you cut
-- **Zoom in on clicks**: the video moves closer where you click, softly, and stays while you type or click nearby. It is added afterwards, so you can switch it on or off for each video, for as long as it is in Recents. Switch it on in Settings and every new recording starts with it, filmed sharper
-- **Crop and draw on a video** with the tools of the picture editor: arrows, text, shapes, numbers, a marker, and covers that hide something in the whole video. Pull the ends on the line to say when a mark is there. The untouched film is kept while the recording is in Recents, so you can change or undo all of it later
+- **Private**: notifications never appear in a recording, and what you cut off, crop away or cover is not in the video you share
+- **Zoom in on clicks**: the video moves closer where you click, and then follows your pointer softly until it rests. Choose how close, from 1.25 to 2.5 times. It is added afterwards, so you can switch it on or off for each video, for as long as it is in Recents. Switch it on in Settings and every new recording starts with it, filmed sharper
+- **Crop and draw on a video** with the tools of the picture editor: arrows, text, shapes, numbers, a marker, and covers that hide something in the whole video. Drag the ends on the line to say when a mark is there. The untouched film is kept while the recording is in Recents, so you can change or undo all of it later
 - **Pause and resume**, click highlights, optional countdown, 30 or 60 fps
 - **Light files**: three quality levels, H.264 MP4 that plays everywhere
-- **Trim**, **Make GIF**, copy, share or drag out from the player that opens afterwards. The GIF only stores what changed between frames
-- **Hard to lose**: the file is written in pieces, so a recording cut short by a crash is recovered on the next launch, and a full disk stops and saves it. Recordings go to your save folder and are never deleted by Captura. A video with the zoom also has its original in Captura, for as long as it is in Recents
+- **Trim** on the same line, and undo it like everything else. **GIF** makes a small one next to the video: it only stores what changed between frames
+- **One screen for all of it**, as for a picture. A new recording waits in the corner first: click it to change it, or copy it, drag it out or throw it away right there. Prefer the editor right away? There is a switch in Settings, Recording
+- **Hard to lose**: the file is written in pieces, so a recording cut short by a crash is recovered on the next launch, and a full disk stops and saves it. Recordings go to your save folder and are never deleted by Captura. A video that you changed also has its original in Captura, for as long as it is in Recents
 - When a recording ends by itself, Captura says why and how much was saved
 - Screenshots keep working while a recording runs, and Captura's own controls never show in the video
 
@@ -37,11 +38,11 @@ The full list. For a short tour, see the [start page](../README.md).
 - Edits always start from a full quality original
 
 ## After the capture
-- **A card in the corner** shows the new screenshot for 6 seconds, and longer while the pointer is on it: copy, edit, save, or drag it straight into another app. It never takes the keyboard. Prefer the editor right away? There is a switch in Settings, Screenshots
+- **A card in the corner** shows a new screenshot for 6 seconds and a recording for 10, and longer while the pointer is on it: copy, edit, save, or drag it straight into another app. It never takes the keyboard. Prefer the editor right away? There is a switch in Settings, Screenshots
 - **Keep on top**: press the pin on the card and the picture floats above your other windows while you work
 - **Recents** in the menu bar panel, for a day, a week, a month or a year: click to edit again, drag out to share, right-click to copy, save or keep on top. Hold <kbd>⌥</kbd> there to copy the file path. What leaves Captura always has your covers, crop and marks on it
 - **Names you can find again**: "Safari 2026-12-24 at 14.05.12"
-- **Auto-save**, optionally write every capture to your save folder as it happens. The file gets your edits too
+- **Auto-save**, optionally write every screenshot to your save folder as it happens (Settings, General). The file gets your edits too
 - Copy-to-clipboard on capture (on by default)
 - **Open any picture**: Open With in Finder, or drop it on the icon. Your file is never changed. Copied a picture in another app? The menu offers to edit it
 - **Shortcuts app**: Take a Screenshot, Copy Text from the Screen, Start Recording and Stop Recording

@@ -31,48 +31,91 @@ enum ZoomTests {
 
     // MARK: - The camera
 
-    private static let screen = CGSize(width: 1512, height: 982)
+    private nonisolated static let screen = CGSize(width: 1512, height: 982)
 
-    private static func click(_ time: Double, _ x: Double, _ y: Double, until end: Double? = nil, to: CGPoint? = nil, typed: Double? = nil) -> RecordingActivity.Item {
+    private nonisolated static func click(_ time: Double, _ x: Double, _ y: Double, until end: Double? = nil, to: CGPoint? = nil, typed: Double? = nil) -> RecordingActivity.Item {
         let start = CGPoint(x: x, y: y)
         return .init(start: time, end: end ?? time + 0.08, box: CGRect(origin: start, size: .zero).union(CGRect(origin: to ?? start, size: .zero)), typed: typed)
     }
 
-    private static func camera(_ items: [RecordingActivity.Item], length: Double, most: Double = 1.75) -> ZoomCamera {
+    private nonisolated static func camera(_ items: [RecordingActivity.Item], length: Double, most: Double = 1.75) -> ZoomCamera {
         ZoomCamera(RecordingActivity(items: items, points: screen), length: length, most: most)
     }
 
     private static func rules() {
-        func text(_ camera: ZoomCamera) -> String { camera.steps.map { String(format: "%.1f s: %.2fx", $0.time, 1 / $0.view.width) }.joined(separator: ", ") }
+        func text(_ camera: ZoomCamera) -> String { camera.steps.map { String(format: "%.1f s: %.2fx", $0.time, 1 / $0.side) }.joined(separator: ", ") }
         func times(_ camera: ZoomCamera, _ wanted: [Double]) -> Bool {
             camera.steps.count == wanted.count && zip(camera.steps, wanted).allSatisfy { abs($0.time - $1) < 0.11 }
         }
         let one = camera([click(4, 0.3, 0.4)], length: 10)
-        check("one click: closer before it, back after it", times(one, [3.2, 6.2]) && abs(one.steps[0].view.width - 1 / 1.75) < 1e-6, text(one))
+        check("one click: closer before it, back after it", times(one, [3.2, 6.2]) && abs(one.steps[0].side - 1 / 1.75) < 1e-6, text(one))
         check("it has arrived when the click happens", one.view(at: 4).width < 1 / 1.75 + 0.03 && one.view(at: 4).contains(CGPoint(x: 0.3, y: 0.4)))
         let early = camera([click(0.2, 0.3, 0.4)], length: 10)
         check("the video begins with the whole picture", times(early, [0.5, 2.5]), text(early))
         check("nothing starts just before the end", camera([click(9.5, 0.3, 0.4)], length: 10).steps.isEmpty)
         check("it does not turn back at the very end", times(camera([click(7, 0.3, 0.4)], length: 10), [6.2]))
-        check("a long drag needs the whole picture", camera([click(3, 0.1, 0.5, until: 4.5, to: CGPoint(x: 0.8, y: 0.5))], length: 10).steps.isEmpty)
-        let list = camera((0..<8).map { click(2 + Double($0) * 2, $0 % 2 == 0 ? 0.08 : 0.55, 0.4) }, length: 24)
-        check("a side bar and its page share one view", list.steps.count == 2 && list.steps[0].view.width > 1 / 1.7, text(list))
-        check("two far clicks at once: it stays out", camera([click(3, 0.05, 0.1), click(3.5, 0.95, 0.9)], length: 10).steps.isEmpty)
         let slow = camera((0..<4).map { click(3 + Double($0) * 6.2, $0 % 2 == 0 ? 0.1 : 0.9, 0.5) }, length: 26)
-        check("far clicks some seconds apart do not go in and out", slow.steps.count <= 5, text(slow))
-        let far = camera([click(4, 0.05, 0.1), click(7.5, 0.95, 0.9)], length: 14)
-        check("between two far places it takes its time", far.steps.count == 3 && far.steps[1].length == 1.6 && abs(far.steps[1].time - 6.4) < 1e-6 && far.view(at: 7.5).insetBy(dx: -0.025, dy: -0.025).contains(CGPoint(x: 0.95, y: 0.9)), text(far))
+        check("clicks some seconds apart do not go in and out", slow.steps.count <= 2, text(slow))
         let typing = camera([click(3, 0.3, 0.4, typed: 9)], length: 20)
         check("it stays while somebody types", times(typing, [2.2, 10.2]), text(typing))
-        check("a small picture gets no zoom", camera([click(4, 0.3, 0.4)], length: 10, most: ZoomCamera.most(points: CGSize(width: 700, height: 500), film: screen, file: screen)).steps.isEmpty)
+        check("a small picture gets no zoom", camera([click(4, 0.3, 0.4)], length: 10, most: ZoomCamera.most(points: CGSize(width: 600, height: 380), film: screen, file: screen)).steps.isEmpty)
         let points = CGSize(width: 1512, height: 982), film = CGSize(width: 2560, height: 1662)
-        check("text stays sharp", abs(ZoomCamera.most(points: points, film: film, file: film) - 1.5) < 1e-6 && ZoomCamera.most(points: points, film: CGSize(width: 3024, height: 1964), file: film) == 1.75)
+        check("it goes as close as somebody wants", ZoomCamera.most(points: points, film: film, file: film) == 1.75 && ZoomCamera.most(points: points, film: film, file: film, wish: 1.4) == 1.4 && abs(ZoomCamera.most(points: points, film: film, file: film, wish: 2.5) - 2.2) < 1e-6)
+
+        // The way of the pointer, thirty times a second.
+        func going(_ length: Double, _ clicks: [Double], most: Double = 1.75, _ guests: [ZoomCamera.Guest] = [], _ place: (Double) -> CGPoint) -> ZoomCamera {
+            var activity = RecordingActivity(points: screen)
+            for index in 0..<Int(length * 30) { activity.move(to: place(Double(index) / 30), time: Double(index) / 30) }
+            for time in clicks { activity.press(at: place(time), time: time) }
+            return ZoomCamera(activity, length: length, most: most, keeping: guests)
+        }
+        func way(_ time: Double) -> CGPoint {
+            let share = ZoomCamera.ease((time - 4.5) / 1.5)
+            return CGPoint(x: 0.15 + 0.7 * share, y: 0.25 + 0.5 * share)
+        }
+        for most in [1.4, 1.75, 2.5] {
+            let along = going(14, [3, 8], most: most) { way($0) }, from = along.view(at: 4), to = along.view(at: 7)
+            let isThere = stride(from: 3.0, through: 9, by: 1.0 / 60).allSatisfy { along.view(at: $0).contains(way($0)) }
+            check("the view goes along with the pointer, \(most) times", isThere && along.steps.count == 2 && to.midX - from.midX > 0.5 * (1 - 1 / most), String(format: "%.2f to %.2f", from.midX, to.midX))
+        }
+        let along = going(14, [3, 8]) { way($0) }
+        check("it sets off before the pointer does", along.view(at: 4.5).midX > along.view(at: 3.6).midX + 0.004)
+        let trembling = going(12, [4]) { CGPoint(x: 0.4 + 0.012 * sin($0 * 9), y: 0.5 + 0.012 * cos($0 * 7)) }
+        check("it stands still while the pointer trembles", stride(from: 4.5, to: 6, by: 0.1).allSatisfy { !trembling.isMoving(at: $0) })
+        let far = camera([click(4, 0.05, 0.1), click(7.5, 0.95, 0.9)], length: 14)
+        check("an older recording goes from click to click", far.steps.count == 2 && far.view(at: 4).contains(CGPoint(x: 0.05, y: 0.1)) && far.view(at: 7.5).contains(CGPoint(x: 0.95, y: 0.9)) && abs(far.view(at: 5.8).midX - 0.5) < 0.2, text(far))
+        let box = CGRect(x: 0.1, y: 0.1, width: 0.25, height: 0.2)
+        let kept = going(14, [3, 8], [.init(box: box, start: 3, end: 7)]) { way($0) }
+        check("a mark stays in the view", !kept.steps.isEmpty && stride(from: 3.0, through: 7, by: 0.05).allSatisfy { kept.view(at: $0).insetBy(dx: -2e-3, dy: -2e-3).contains(box) }, text(kept))
+        check("a mark over everything keeps the whole picture", going(14, [3, 8], [.init(box: CGRect(x: 0.02, y: 0.1, width: 0.95, height: 0.2), start: 3, end: 7)]) { way($0) }.steps.isEmpty)
     }
 
     /// Five hundred recordings with clicks at any time and place.
     private static func anyClicks() {
-        var random = Numbers(state: 7), outside = 0, overlaps = 0, fast = 0.0, lost = 0, clicks = 0, moves = 0
-        for _ in 0..<500 {
+        var outside = 0, overlaps = 0, fast = 0.0, lost = 0, clicks = 0, moves = 0
+        // Side by side: 1.8 million pictures take minutes one after the other.
+        let lock = NSLock()
+        nonisolated(unsafe) var all: [Found] = []
+        DispatchQueue.concurrentPerform(iterations: 500) { number in
+            let found = anyClicks(number)
+            lock.withLock { all.append(found) }
+        }
+        for one in all {
+            (outside, overlaps, fast) = (outside + one.outside, overlaps + one.overlaps, max(fast, one.fast))
+            (lost, clicks, moves) = (lost + one.lost, clicks + one.clicks, moves + one.moves)
+        }
+        check("the view never leaves the picture", outside == 0, "\(outside) of 1.8 million pictures")
+        check("one movement ends before the next", overlaps == 0, "\(overlaps)")
+        check("it goes in and out rarely, and moves softly", moves < 500 * 8 && fast < 2.6, String(format: "%.1f a minute, at most %.2f widths a second", Double(moves) / 500, fast))
+        // The camera may still settle, so an edge can be cut for a moment.
+        check("what is clicked is in the view", lost == 0, "\(lost) of \(clicks) are not")
+    }
+
+    private struct Found: Sendable { var outside = 0, overlaps = 0, fast = 0.0, lost = 0, clicks = 0, moves = 0 }
+
+    private nonisolated static func anyClicks(_ number: Int) -> Found {
+        var random = Numbers(state: UInt64(number + 1) &* 0x9E37_79B9_7F4A_7C15), found = Found()
+        do {
             var time = 0.0, items: [RecordingActivity.Item] = []
             while true {
                 time += pow(random.next(), 2) * 9 + 0.1
@@ -82,25 +125,22 @@ enum ZoomTests {
                 time = items.last!.end
             }
             let camera = camera(items, length: 60)
-            moves += camera.steps.count
-            for (a, b) in zip(camera.steps, camera.steps.dropFirst()) where b.time < a.time + a.length - 1e-9 { overlaps += 1 }
+            found.moves = camera.steps.count
+            for (a, b) in zip(camera.steps, camera.steps.dropFirst()) where b.time < a.time + a.length - 1e-9 { found.overlaps += 1 }
             var before = ZoomCamera.whole
             for frame in 0...3_600 {
                 let view = camera.view(at: Double(frame) / 60)
-                if view.minX < -1e-9 || view.minY < -1e-9 || view.maxX > 1 + 1e-9 || view.maxY > 1 + 1e-9 { outside += 1 }
-                fast = max(fast, abs(view.midX - before.midX) * 60 / view.width, abs(view.width - before.width) * 60 / view.width)
+                if view.minX < -1e-9 || view.minY < -1e-9 || view.maxX > 1 + 1e-9 || view.maxY > 1 + 1e-9 { found.outside += 1 }
+                found.fast = max(found.fast, abs(view.midX - before.midX) * 60 / view.width, abs(view.width - before.width) * 60 / view.width)
                 before = view
             }
             for item in items {
-                clicks += 1
-                if !camera.view(at: item.start).insetBy(dx: -0.025, dy: -0.025).contains(item.box.origin) { lost += 1 }
+                found.clicks += 1
+                // Only the middle of a drag is known here.
+                if item.box.size == .zero, !camera.view(at: item.start).insetBy(dx: -0.025, dy: -0.025).contains(item.box.origin) { found.lost += 1 }
             }
         }
-        check("the view never leaves the picture", outside == 0, "\(outside) of 1.8 million pictures")
-        check("one movement ends before the next", overlaps == 0, "\(overlaps)")
-        check("it moves rarely and softly", moves < 500 * 12 && fast < 1.6, String(format: "%.1f a minute, at most %.2f widths a second", Double(moves) / 500, fast))
-        // The camera may still settle, so an edge can be cut for a moment.
-        check("what is clicked is in the view", lost == 0, "\(lost) of \(clicks) are not")
+        return found
     }
 
     private struct Numbers {
@@ -125,6 +165,16 @@ enum ZoomTests {
         let cut = activity.cut(to: 1.5...3).items
         check("a cut takes the clicks along", cut.count == 1 && cut[0].start == 0.5 && cut[0].end == 1 && cut[0].typed == 1.5)
         check("and leaves the others behind", activity.cut(to: 5...20).items.map(\.start) == [7])
+
+        var walk = RecordingActivity(points: screen)
+        for (time, x) in [(0.0, 0.1), (0.03, 0.1), (0.06, 0.1), (2.0, 0.4), (2.03, 0.5), (2.06, 1.5), (4, 0.9)] { walk.move(to: CGPoint(x: x, y: 0.5), time: time) }
+        let spots = walk.path.map { String(format: "%.2f:%.1f", $0.time, $0.place.x) }.joined(separator: " ")
+        check("the way of the pointer: only what is new, and it waits where it left", spots == "0.00:0.1 1.97:0.1 2.00:0.4 2.03:0.5 3.97:0.5 4.00:0.9", spots)
+        let read = (try? JSONEncoder().encode(walk)).flatMap { try? JSONDecoder().decode(RecordingActivity.self, from: $0) }
+        check("it is the same from the disk", read.map { $0.points == walk.points && zip($0.path, walk.path).allSatisfy { abs($0.time - $1.time) < 0.0011 && abs($0.place.x - $1.place.x) < 1e-4 } && $0.path.count == walk.path.count } == true)
+        let half = walk.inside(CGRect(x: 0.4, y: 0, width: 0.4, height: 1)).path.map(\.place.x)
+        check("in a part it waits at the edge", zip(half, [0, 0, 0, 0.25, 0.25, 1]).allSatisfy { abs($0 - $1) < 1e-9 } && half.count == 6, "\(half)")
+        check("a cut knows where it was", walk.cut(to: 1...3).path.first == .init(time: 0, place: CGPoint(x: 0.1, y: 0.5)))
     }
 
     // MARK: - Files in the person's folder
@@ -224,15 +274,6 @@ enum ZoomTests {
         let took = Date().timeIntervalSince(began)
         check("quitting leaves the plain video, and what was copied", (try? Data(contentsOf: d.file)) == d.plain && copied() == "d.mp4" && store.entry(d.id)?.isOn == false && !kept(d.id) && took < 1, String(format: "%.2f s", took))
 
-        // During a cut the uncut video must not be copied.
-        store.set(true, d.id, file: d.file)
-        store.copy(d.file, d.id, to: board)
-        let held = store.holdCopy(d.id)
-        await store.cancel(d.id)
-        let during = copied()
-        store.goOn(held, d.file, nil)
-        check("a copy that waits stays back during a cut", held != nil && during == nil && copied() == "d.mp4")
-
         // Two at once: nobody waits for the other one.
         store.set(true, a.id, file: a.file)
         store.set(false, a.id, file: a.file)
@@ -315,7 +356,7 @@ enum ZoomTests {
         // it moves; everywhere else both are the same.
         var far: [String] = [], sum = 0, count = 0
         for time in [0.5, 1.5, 1.8, 3.0, 4.6] {
-            let a = try await picture(film, composition, at: time), b = try await picture(file, nil, at: time)
+            let a = try await picture(film, composition, at: time + (entry.look.edits.cut?.lowerBound ?? 0)), b = try await picture(file, nil, at: time)
             for x in stride(from: 0.05, to: 1, by: 0.045) {
                 for y in stride(from: 0.05, to: 1, by: 0.045) {
                     let away = distance(color(a, x, y), color(b, x, y))
@@ -346,9 +387,7 @@ enum ZoomTests {
         let film = folder.appendingPathComponent("film.mov"), result = folder.appendingPathComponent("zoomed.mp4")
         // A picture every half second: the camera has to move over still ones.
         try await self.film(film, size: CGSize(width: 1200, height: 800), pictures: 16, each: 0.5)
-        var camera = ZoomCamera()
-        camera.move(to: CGRect(x: 0.5, y: 0.5, width: 0.4, height: 0.4), at: 2, length: 1.2)
-        camera.move(to: ZoomCamera.whole, at: 5, length: 1.5)
+        let camera = ZoomCamera([(CGRect(x: 0.5, y: 0.5, width: 0.4, height: 0.4), 2, 1.2), (ZoomCamera.whole, 5, 1.5)])
         let size = CGSize(width: 900, height: 600), began = Date()
         try await VideoTrimmer.zoom(AVURLAsset(url: film), .init(plan: VideoPlan(size: size, camera: camera), bitRate: 6_000_000, painter: painter), into: result)
         let took = Date().timeIntervalSince(began)
@@ -373,10 +412,9 @@ enum ZoomTests {
         // A film that has sixty pictures a second already.
         let busy = folder.appendingPathComponent("busy.mov"), smooth = folder.appendingPathComponent("smooth.mp4")
         try await self.film(busy, size: CGSize(width: 640, height: 400), pictures: 1_200, each: 1.0 / 60)
-        var many = ZoomCamera()
-        for (index, time) in [1.0, 3.7, 6.6, 9.4, 12.3, 15.9].enumerated() {
-            many.move(to: index % 2 == 0 ? CGRect(x: 0.1, y: 0.1, width: 0.6, height: 0.6) : ZoomCamera.whole, at: time, length: 1.5)
-        }
+        let many = ZoomCamera([1.0, 3.7, 6.6, 9.4, 12.3, 15.9].enumerated().map { index, time in
+            (index % 2 == 0 ? CGRect(x: 0.1, y: 0.1, width: 0.6, height: 0.6) : ZoomCamera.whole, time, 1.5)
+        })
         try await VideoTrimmer.zoom(AVURLAsset(url: busy), .init(plan: VideoPlan(size: CGSize(width: 640, height: 400), camera: many), bitRate: 2_000_000, painter: painter), into: smooth)
         let all = try await self.frames(smooth).map(\.time), gaps = zip(all.dropFirst(), all).map { $0 - $1 }
         check("no picture is missing while it moves", all.count == 1_200 && gaps.allSatisfy { $0 < 0.02 }, "\(all.count) pictures, longest gap \(String(format: "%.4f", gaps.max() ?? 0)) s")
@@ -491,7 +529,7 @@ enum ZoomTests {
         writer.endSession(atSourceTime: CMTime(seconds: length, preferredTimescale: 600))
         await writer.finishWriting()
         guard writer.status == .completed else { throw RecordingError.writer(writer.error) }
-        return RecordingActivity(items: clicks, points: points)
+        return RecordingActivity(items: clicks, path: (0..<Int(length * 30)).map { .init(time: Double($0) / 30, place: pointer(at: Double($0) / 30)) }, points: points)
     }
 
     private static func film(_ url: URL, size: CGSize, pictures: Int, each: Double) async throws {

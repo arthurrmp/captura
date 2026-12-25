@@ -251,6 +251,10 @@ private struct GeneralPage: View {
                 SettingsRow(title: "Save to", detail: folder) {
                     Button("Change\u{2026}", action: chooseFolder).buttonStyle(.quiet)
                 }
+                SwitchRow(
+                    title: "Save screenshots there too",
+                    detail: "Videos are always saved. Without this, screenshots only stay in Recents.", isOn: $preferences.autoSaveToFolder
+                )
                 SettingsRow(title: "Keep Recents for", detail: used) {
                     InkMenu(label: "Keep Recents for", options: Preferences.recentsChoices.map { ($0.days, $0.title) }, selection: $preferences.recentsDays)
                 }
@@ -279,7 +283,8 @@ private struct GeneralPage: View {
     }
 
     private var folder: String {
-        (preferences.saveDirectory.path as NSString).abbreviatingWithTildeInPath
+        let path = (preferences.saveDirectory.path as NSString).abbreviatingWithTildeInPath
+        return path.hasPrefix("~/") ? String(path.dropFirst(2)) : path
     }
 
     private func chooseFolder() {
@@ -342,11 +347,6 @@ private struct ScreenshotsPage: View {
                 SwitchRow(title: "Copy it", detail: "Ready to paste right away.", isOn: $preferences.copyToClipboardAfterCapture)
                     .onHover { point(.copy, $0) }
                 SwitchRow(
-                    title: "Save it to \(preferences.saveDirectory.lastPathComponent)",
-                    detail: "Without this, screenshots only stay in Recents.", isOn: $preferences.autoSaveToFolder
-                )
-                .onHover { point(.save, $0) }
-                SwitchRow(
                     title: "Open the editor", detail: "Without this, a small picture waits in the corner for a moment.",
                     isOn: $preferences.openEditorAfterCapture
                 )
@@ -388,20 +388,28 @@ private struct RecordingPage: View {
                     .disabled(!preferences.recordCursor)
                 SwitchRow(
                     title: "Zoom in on clicks",
-                    detail: "The video moves closer where you click. You can still change it for each video.",
+                    detail: "The video moves closer where you click and follows the pointer. You can change it for each video.",
                     isOn: $preferences.recordZoom
                 )
                 .onHover { isAtZoom = $0 }
                 // From here on the picture shows the switch, not the pointer.
                 .onChange(of: preferences.recordZoom) { isAtZoom = false }
+                if preferences.recordZoom {
+                    SettingsRow(title: "How close") { CloserSlider(value: $preferences.recordCloseness).frame(width: 220) }
+                        .transition(.opacity)
+                }
             }
+            .animation(Design.reducesMotion ? nil : .snappy(duration: 0.25), value: preferences.recordZoom)
             SettingsGroup(title: "Sound") {
                 SwitchRow(title: "Microphone", detail: "Your voice.", isOn: $preferences.recordMicrophone)
                 SwitchRow(title: "Mac sound", detail: "Music, videos and calls.", isOn: $preferences.recordSystemAudio)
             }
-            Text("Recordings are saved to \(preferences.saveDirectory.lastPathComponent). Captura never deletes them by itself.")
-                .font(.system(size: 12))
-                .foregroundStyle(Design.quiet)
+            SettingsGroup(title: "After each recording") {
+                SwitchRow(
+                    title: "Open the editor", detail: "Without this, a small picture waits in the corner for a moment.",
+                    isOn: $preferences.openEditorAfterRecording
+                )
+            }
         }
     }
 

@@ -54,3 +54,14 @@ shortcut it offers to turn that one off.
 | <kbd>←↑↓→</kbd> | Nudge selection (<kbd>⇧</kbd> for 10 pt) |
 | <kbd>⌘+</kbd> / <kbd>⌘−</kbd> / <kbd>⌘0</kbd> | Zoom in / out / 100% |
 | <kbd>Esc</kbd> | Deselect → cancel crop/OCR → close |
+
+## In a video
+The same letters choose the same tools. These are different:
+
+| Keys | What they do |
+| --- | --- |
+| <kbd>Space</kbd> | Play / stop |
+| <kbd>←</kbd> <kbd>→</kbd> | One picture back or on (<kbd>⇧</kbd> for a second), when nothing is selected |
+| <kbd>⌘T</kbd> | Trim: pull the ends, then <kbd>⏎</kbd>, or <kbd>Esc</kbd> to leave it |
+| <kbd>⌘C</kbd> / <kbd>⌘S</kbd> | Copy the video / save a copy somewhere else |
+| <kbd>⌘⌫</kbd> | Delete the selection, or throw the video away |

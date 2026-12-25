@@ -1,11 +1,12 @@
 import AppKit
 
-/// Where the person clicked during a recording. The zoom is made from this
-/// afterwards.
+/// Where the person clicked during a recording, and the way of the pointer. The
+/// zoom is made from this afterwards.
 ///
 /// Places go from 0 to 1 over the picture, from the top left. Times are
-/// seconds in the file. It holds no path of the pointer, and of the keyboard
-/// only until when somebody was typing after a click, never which keys.
+/// seconds in the file. It stays on this Mac, for as long as the recording is in
+/// Recents. Of the keyboard it holds only until when somebody was typing after a
+/// click, never which keys.
 struct RecordingActivity: Codable, Equatable, Sendable {
     struct Item: Codable, Equatable, Sendable {
         var start: Double, end: Double
@@ -14,16 +15,35 @@ struct RecordingActivity: Codable, Equatable, Sendable {
         var typed: Double?
     }
 
+    /// The pointer was here.
+    struct Spot: Equatable, Sendable { var time: Double, place: CGPoint }
+
     private(set) var items: [Item] = []
+    /// In order. Empty in older recordings. Between two spots it went straight.
+    private(set) var path: [Spot] = []
     /// The size of what was recorded, in points.
     var points: CGSize
 
     /// Typing that goes on belongs to the click before it, but not for ever.
     private static let typingPause = 2.2, longestTyping = 10.0
 
-    init(items: [Item] = [], points: CGSize) {
+    init(items: [Item] = [], path: [Spot] = [], points: CGSize) {
         self.items = items
+        self.path = path
         self.points = points
+    }
+
+    /// Asked again and again; only what is new is kept. Outside of the picture it
+    /// stands where it left.
+    mutating func move(to place: CGPoint, time: Double) {
+        guard CGRect(x: 0, y: 0, width: 1, height: 1).insetBy(dx: -0.01, dy: -0.01).contains(place) else { return }
+        let place = CGPoint(x: min(max(place.x, 0), 1), y: min(max(place.y, 0), 1))
+        if let last = path.last {
+            guard hypot(place.x - last.place.x, place.y - last.place.y) > 0.002, time > last.time else { return }
+            // It stood still, or was away, until just now.
+            if time - last.time > 0.1 { path.append(Spot(time: time - 1.0 / 30, place: last.place)) }
+        }
+        path.append(Spot(time: time, place: place))
     }
 
     mutating func press(at place: CGPoint, time: Double) {
@@ -51,7 +71,46 @@ struct RecordingActivity: Codable, Equatable, Sendable {
                 start: $0.start - range.lowerBound, end: min($0.end, range.upperBound) - range.lowerBound, box: $0.box,
                 typed: $0.typed.map { min($0, range.upperBound) - range.lowerBound }
             )
+        }, path: (path.last { $0.time < range.lowerBound }.map { [Spot(time: 0, place: $0.place)] } ?? []) + path.filter { range.contains($0.time) }.map {
+            Spot(time: $0.time - range.lowerBound, place: $0.place)
         }, points: points)
+    }
+}
+
+extension RecordingActivity {
+    private enum Key: String, CodingKey { case items, path, points }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: Key.self)
+        items = try values.decode([Item].self, forKey: .items)
+        points = try values.decode(CGSize.self, forKey: .points)
+        path = try values.decodeIfPresent(Data.self, forKey: .path).map(Self.spots) ?? []
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: Key.self)
+        try values.encode(items, forKey: .items)
+        try values.encode(points, forKey: .points)
+        if !path.isEmpty { try values.encode(Self.packed(path), forKey: .path) }
+    }
+
+    /// Eight bytes for each spot, because an hour has many of them: thousandths of
+    /// a second, and the place.
+    private static func packed(_ path: [Spot]) -> Data {
+        var data = Data(capacity: path.count * 8)
+        for spot in path {
+            withUnsafeBytes(of: UInt32(min(max(spot.time, 0) * 1000, 4e9)).littleEndian) { data.append(contentsOf: $0) }
+            for value in [spot.place.x, spot.place.y] { withUnsafeBytes(of: UInt16((min(max(value, 0), 1) * 65535).rounded()).littleEndian) { data.append(contentsOf: $0) } }
+        }
+        return data
+    }
+
+    private static func spots(_ data: Data) -> [Spot] {
+        let bytes = [UInt8](data)
+        return stride(from: 0, to: bytes.count - 7, by: 8).map { at in
+            func number(_ from: Int, _ count: Int) -> Double { Double((0..<count).reduce(UInt32(0)) { $0 | UInt32(bytes[at + from + $1]) << (8 * UInt32($1)) }) }
+            return Spot(time: number(0, 4) / 1000, place: CGPoint(x: number(4, 2) / 65535, y: number(6, 2) / 65535))
+        }
     }
 }
 

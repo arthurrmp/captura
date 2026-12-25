@@ -52,7 +52,9 @@ As native as possible. If macOS already draws it, let macOS draw it.
   "Whole screen" leads to the options, so the keys stand beside it: "Record it now".
 - **A new screenshot waits in a card** (`CaptureCard`) in the corner: glass
   `.panel`, 8 points of rim, the picture with `.item` corners inside. At rest it
-  only says what already happened ("Copied"); the buttons come with the pointer.
+  only says what already happened ("Copied"); the buttons come with the pointer. A
+  recording waits there too, a little longer, with its length. While its file is being
+  made the card says "Saving 40%" and stays.
 - **A picture kept on top** (`PinnedPicture`) is the card without its buttons: the
   same glass, rim and corners, and a cross only under the pointer. It is a normal
   thing on the screen, so it is in screenshots (`ShownInPictures`); the card, bars
@@ -86,34 +88,41 @@ Never put squarish corners on a one-row glass bar.
 
 ## The zoom on clicks
 
-- **It moves rarely.** Only clicks move it, never the pointer alone. Clicks that fit
-  into one view share it, and it only goes back when the whole picture then has a
-  quiet moment. When unsure, it stays where it is (`ZoomCamera`).
-- **There before the click, softly.** 1.2 seconds in, 1.5 out, 1.6 between two far
-  places, never faster. At most 1.75 times, and never so close that text gets soft.
-- **One switch.** It says Zoom and nothing else; being lit is the answer. No
-  strength, no speed, no timeline.
-- **The player shows the result at once, the file follows.** The line under the name
-  says "Saving 40%", for every kind of work. Copy never waits for the person: it is
-  remembered and done when the file is ready.
+- **Clicks bring it closer, the pointer leads it.** Only a click starts it. Then the
+  view follows the pointer a little later and softly, as somebody with a camera would,
+  and small movements of the hand do not move it (`ZoomCamera`).
+- **It goes back when the pointer rests**, not in the middle of work. Every click, what
+  somebody types and every mark is in the view. Where that is not possible it stays
+  less close, or shows the whole picture.
+- **One switch and one slider.** Zoom is lit or not; the arrow beside it says how close.
+  1.75 times at first, and never so close that text gets soft. No speed, no list.
+- **The window shows the result at once, the file follows** when somebody wants it or
+  leaves. "Saving 40%" is on the film meanwhile. Copy never waits for the person: it
+  is remembered and done when the file is ready.
 
 ## Changing a video
 
-- **The same tools as for a picture**, in the same bar (`RecordingEditor`). One button,
-  Edit, because a video is watched first. Only undo, Done and Copy stay at the top.
+- **One screen, as for a picture** (`RecordingEditor`): the same tools in the same bar,
+  and the line of the time above it. No player first, no Edit, no Done. The player of
+  macOS is only there for a file that cannot be changed.
+- **The view comes closer for the zoom**, and so do the marks: people can draw there.
+  Pinching takes the view in the hand, playing gives it back.
 - **One line for the time.** The knob is the moment shown. The lit piece says when the
   mark somebody works on is there, and its handles stand outside of it, so the knob
-  never covers them. Other marks are a thin line below. No layers, no numbers, no list.
+  never covers them. It has the color of the mark, because white is what stays of the
+  video. Other marks are a thin line below, in their color. No layers, no numbers, no list.
   In a long video the line grows while somebody holds a handle, and only then it says
   how long the mark stays.
+- **Trim is that line too.** The same handles are around the whole video, and Cancel and
+  Trim are where the tools were. A cut can be undone, and pulled again later.
 - **A new mark comes at the moment shown, for 4 seconds, and fades softly.** A cover is
   there all the time and never fades: hiding is safe without a thought.
 - **Marks belong to the picture.** The zoom on clicks takes them along and never cuts
   one off. The crop comes first, and the zoom is planned inside of it.
 - **Crop opens again** with the whole film and the present box. What is outside is kept.
-- **What is open counts**, for pictures too. Done, Copy and the red button take a box
-  that nobody confirmed and a text that is being typed. Escape goes back one step, and never closes
-  the window.
+- **What is open counts**, for pictures too. Copy and the red button take a box that
+  nobody confirmed, a text that is being typed and ends that were pulled. Escape goes
+  back one step.
 - **A blur is coarser than on a picture**, because a page that moves under it shows a
   little more every moment.
 
@@ -154,11 +163,11 @@ Never put squarish corners on a one-row glass bar.
   cause only when it is certain. It waits behind the lock screen.
 - **Covered once, covered everywhere.** When the person leaves the editor window, the
   clipboard, the saved file and a picture kept on top get the covers too.
-- **The video in the folder is what the player shows.** The untouched film
-  belongs to its entry in Recents and goes with it. Trimming cuts it too, and the
+- **The video in the folder is what the window shows.** The untouched film, also of
+  what was cut off, belongs to its entry in Recents and goes with it, and the
   Trash takes it away (`ZoomStore`). A file that was deleted or changed by somebody
   else is never brought back.
-- **Until a cover or a crop is in the file, the file stays in the app.** Every way out asks
+- **Until a cover, a crop or a cut is in the file, the file stays in the app.** Every way out asks
   `ZoomStore.isReady`: copy, drag, share, save, GIF, Finder. A copy waits, and
   after a failure the clipboard stays empty. Quitting waits for it, and after a crash the
   next start goes on.

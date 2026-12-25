@@ -1018,14 +1018,12 @@ extension SpeedTests {
         NSApp.windows.first { $0.isVisible && $0.delegate is RecordingWindowController && $0.title == file.deletingPathExtension().lastPathComponent }
     }
 
-    private static func playerView(_ view: NSView?) -> AVPlayerView? { view as? AVPlayerView ?? view?.subviews.lazy.compactMap { playerView($0) }.first }
-
     /// Milliseconds until the first picture is there.
     private static func openPlayer(_ file: URL, zoom: String? = nil, _ state: AppState) async -> Double {
         let started = CACurrentMediaTime()
         state.openRecording(file, zoom: zoom, takesKeyboard: false)
         for _ in 0..<4_000 {
-            if let view = playerView(recordingWindow(file)?.contentView), view.isReadyForDisplay { break }
+            if let film = RecordingWindowController.testEditor(file)?.canvas.film ?? nil, film.window?.isVisible == true, film.isReady { break }
             await wait(0.002)
         }
         return (CACurrentMediaTime() - started) * 1000
@@ -1064,10 +1062,10 @@ extension SpeedTests {
             freezes.append(freeze)
             if round == 0 {
                 say("the player", "memory when open", memory() - before, "MB")
-                RecordingWindowController.testPlayer(file)?.play()
+                RecordingWindowController.testEditor(file)?.playOrStop()
                 await wait(0.5)
                 await spend("the player: playing", 4, above: before)
-                RecordingWindowController.testPlayer(file)?.pause()
+                RecordingWindowController.testEditor(file)?.stop()
                 await wait(0.5)
             }
             recordingWindow(file)?.close()
@@ -1165,24 +1163,20 @@ extension SpeedTests {
     /// Apart from the scene, so that nothing of it is held afterwards.
     private static func useEditor(_ file: URL, _ id: String, _ state: AppState, above before: Double) async {
         let store = ZoomStore.shared
-        _ = await openPlayer(file, zoom: id, state)
-        await wait(0.7)
-        RecordingWindowController.testZoom(file, true)
-        await store.finish(id)
-        await wait(0.5)
-        guard let window = recordingWindow(file), let player = RecordingWindowController.testPlayer(file) else { return print("speed: no player") }
-        await player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
-        player.play()
-        await wait(0.5)
-        await spend("the player: playing with the zoom", 4, above: before)
-        player.pause()
-
         let freeze = Freeze()
-        RecordingWindowController.testEdit(file)
-        for _ in 0..<200 where RecordingWindowController.testEditor(file) == nil { await wait(0.02) }
-        guard let editor = RecordingWindowController.testEditor(file) else { return print("speed: no editor") }
+        state.openRecording(file, zoom: id, takesKeyboard: false)
+        guard let (editor, window) = await RecordingWindowController.testOpened(file) else { return print("speed: no editor") }
         await wait(1)
         freeze.stop()
+        editor.setZoom(true)
+        editor.stop()
+        editor.go(to: 0)
+        editor.playOrStop()
+        await wait(0.5)
+        await spend("drawing on a video: playing with the zoom", 4, above: before)
+        editor.stop()
+        editor.setZoom(false)
+        await wait(0.8)
         say("drawing on a video", "main thread at a time, opening", freeze.work, "ms")
         say("drawing on a video", "memory when open", memory() - before, "MB")
         // The hand goes along the line in two seconds, there and back.

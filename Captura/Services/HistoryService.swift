@@ -437,7 +437,7 @@ final class HistoryService: ObservableObject {
             if let old {
                 // Changes that are not in the file yet are kept: it can have a new
                 // name, and the work goes on there.
-                if !isConnected(url.path) { away.append(Self.saved(old)) } else if let zoom = old.zoom, ZoomStore.shared.isReady(zoom) { ZoomStore.shared.forget(zoom) }
+                if !isConnected(url.path) { away.append(Self.saved(old)) } else if let zoom = old.zoom, ZoomStore.shared.isReady(zoom) { ZoomStore.shared.leave(zoom) }
             }
         }
         saveRecordings()
@@ -462,7 +462,7 @@ final class HistoryService: ObservableObject {
         let kept = Set(away.compactMap(\.zoom))
         for item in items where item.isRecording && checked.contains(item.id) && !there.contains(item.id) {
             // Deleted in Finder: the film without the zoom goes too.
-            if let zoom = item.zoom, !kept.contains(zoom), ZoomStore.shared.isReady(zoom) { ZoomStore.shared.forget(zoom) }
+            if let zoom = item.zoom, !kept.contains(zoom), ZoomStore.shared.isReady(zoom) { ZoomStore.shared.leave(zoom) }
         }
         items.removeAll { $0.isRecording && checked.contains($0.id) && !there.contains($0.id) }
         let shown = Set(items.map(\.id))
@@ -785,9 +785,16 @@ final class HistoryService: ObservableObject {
         items.removeAll { $0.id == item.id }
         saveRecordings()
         inOrder(item.id) { [self] in
+            RecordingWindowController.leave(item.url)
             if let zoom = item.zoom { await ZoomStore.shared.cancel(zoom) }
-            let isGone = await moveToTrash(item.url)
-            guard isGone || !FileManager.default.fileExists(atPath: item.url.path) else { return bringBack(item) }
+            guard await moveToTrash(item.url) else {
+                guard !FileManager.default.fileExists(atPath: item.url.path) else { return bringBack(item) }
+                // Not there any more, so nothing went to the Trash. What is not in the
+                // file yet goes on when it only has a new name.
+                HUD.show(icon: "exclamationmark.triangle", "The video was moved or deleted")
+                if let zoom = item.zoom, ZoomStore.shared.isReady(zoom) { ZoomStore.shared.leave(zoom) }
+                return ZoomStore.shared.resume()
+            }
             ZoomStore.shared.thrownAway(item.zoom)
         }
     }

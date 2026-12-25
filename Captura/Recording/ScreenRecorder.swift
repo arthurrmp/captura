@@ -277,8 +277,8 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         heartbeat = timer
     }
 
-    /// Looks thirty times a second where a pressed pointer goes and whether
-    /// somebody types. That costs next to nothing.
+    /// Looks thirty times a second where the pointer is and whether somebody
+    /// types. That costs next to nothing.
     private func startPointer() {
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now(), repeating: 1.0 / 30, leeway: .milliseconds(4))
@@ -288,14 +288,23 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     }
 
     private func lookAtPointer() {
-        if isPressed {
-            isPressed = CGEventSource.buttonState(.combinedSessionState, button: .left)
-            if isPressed, let point = CGEvent(source: nil)?.location, let (time, spot) = spot(point, ago: 0) { activity.drag(to: spot, time: time) }
+        if isPressed { isPressed = CGEventSource.buttonState(.combinedSessionState, button: .left) }
+        if let point = Self.pointer, let (time, spot) = spot(point, ago: 0) {
+            activity.move(to: spot, time: time)
+            if isPressed { activity.drag(to: spot, time: time) }
         }
         // macOS says when some key was pressed, not which one.
         let ago = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
         if ago < 0.1, let time = position(ago: ago) { activity.type(time: time) }
     }
+
+    #if DEBUG
+    /// Instead of the real pointer, which somebody is using.
+    nonisolated(unsafe) static var testPointer: CGPoint?
+    private static var pointer: CGPoint? { testPointer ?? CGEvent(source: nil)?.location }
+    #else
+    private static var pointer: CGPoint? { CGEvent(source: nil)?.location }
+    #endif
 
     /// `point` is in points over all displays, from the top left.
     func noteClick(at point: CGPoint, ago: Double) {

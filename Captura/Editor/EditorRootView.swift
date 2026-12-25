@@ -820,19 +820,116 @@ struct CanvasHost: NSViewRepresentable {
 /// Fits and centers the capture during the FIRST layout pass, before any
 /// frame is drawn: no async correction, no visible jump.
 final class FittingScrollView: NSScrollView {
-    /// The size and zoom of the last automatic fit.
-    private var fitted: (size: NSSize, zoom: CGFloat)?
+    /// The room and the zoom of the last automatic fit.
+    private var fitted: (room: Room, zoom: CGFloat)?
+    private struct Room: Equatable {
+        var size: NSSize, top: CGFloat, bottom: CGFloat
+    }
+    /// What the toolbar and the tools leave can change after the size.
+    private var room: Room { Room(size: contentView.frame.size, top: safeAreaInsets.top, bottom: safeAreaInsets.bottom) }
 
     override func layout() {
         super.layout()
         // Again when the window changes size, unless the zoom was changed by
         // hand since.
-        guard fitted.map({ $0.size != contentView.frame.size && abs($0.zoom - magnification) < 0.0001 }) ?? true,
+        guard !isByHand, fitted.map({ $0.room != room && abs($0.zoom - magnification) < 0.0001 }) ?? true,
               contentView.frame.width > 1,
               let canvas = documentView as? EditorCanvasView,
               canvas.image.size.width > 0
         else { return }
         fitContent()
+    }
+
+    // MARK: - The zoom of a video
+
+    /// Covers what the zoom pushes out of the frame.
+    private var curtain: Curtain?
+    /// Somebody moved closer to the film by hand. The view stays there until it
+    /// is played.
+    private(set) var isByHand = false
+
+    /// The zoom of the video lets go of the view: it is in the hand now.
+    func takeInHand() {
+        guard let canvas = documentView as? EditorCanvasView, canvas.isOverFilm else { return }
+        isByHand = true
+        (contentView as? CenteringClipView)?.isFree = false
+        curtain?.isHidden = true
+    }
+
+    override func magnify(with event: NSEvent) {
+        takeInHand()
+        super.magnify(with: event)
+    }
+
+    override func smartMagnify(with event: NSEvent) {
+        takeInHand()
+        super.smartMagnify(with: event)
+    }
+
+    /// `close` of the canvas, in the same place and size as the whole film.
+    func goClose() {
+        guard let canvas = documentView as? EditorCanvasView, canvas.isOverFilm, !isByHand, let fit = fit() else { return }
+        let part = canvas.close, target = canvas.previewFitRect, margin = EditorCanvasView.contentMargin, isWhole = part == ZoomCamera.whole
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        (contentView as? CenteringClipView)?.isFree = !isWhole
+        let left = margin + target.minX - fit.origin.x, below = margin + target.minY - fit.origin.y
+        magnification = fit.zoom / part.width
+        contentView.setBoundsOrigin(NSPoint(
+            x: margin + target.minX + part.minX * target.width - left * part.width,
+            y: margin + target.minY + (1 - part.maxY) * target.height - below * part.width
+        ))
+        fitted = (room, magnification)
+        if curtain == nil, !isWhole {
+            let new = Curtain(frame: bounds)
+            addSubview(new, positioned: .above, relativeTo: contentView)
+            curtain = new
+        }
+        curtain?.isHidden = isWhole
+        curtain?.frame = bounds
+        if !isWhole { curtain?.open(NSRect(x: left * fit.zoom, y: below * fit.zoom, width: target.width * fit.zoom, height: target.height * fit.zoom)) }
+    }
+
+    /// From the toolbar down to the film, as it fits.
+    var filmTop: CGFloat? {
+        guard let canvas = documentView as? EditorCanvasView, let fit = fit() else { return nil }
+        return bounds.height - safeAreaInsets.top - (EditorCanvasView.contentMargin + canvas.previewFitRect.maxY - fit.origin.y) * fit.zoom
+    }
+
+    /// Four plain sides around the film, in the color behind it.
+    private final class Curtain: NSView {
+        private let sides = (0..<4).map { _ in CALayer() }
+        private var hole = NSRect.zero
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            for side in sides {
+                side.backgroundColor = NSColor(Design.graphite).cgColor
+                layer?.addSublayer(side)
+            }
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        /// Beside the film there is nothing to draw on.
+        override func hitTest(_ point: NSPoint) -> NSView? { isHidden || hole.contains(convert(point, from: superview)) ? nil : self }
+        override func mouseDown(with event: NSEvent) {}
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .arrow) }
+
+        /// `hole` counts from the lower left.
+        func open(_ hole: NSRect) {
+            let all = bounds
+            self.hole = hole
+            sides[0].frame = NSRect(x: 0, y: 0, width: all.width, height: max(0, hole.minY))
+            sides[1].frame = NSRect(x: 0, y: hole.maxY, width: all.width, height: max(0, all.height - hole.maxY))
+            // A little over the other two: between two pixels the film would shine
+            // through.
+            sides[2].frame = NSRect(x: 0, y: hole.minY - 2, width: max(0, hole.minX), height: hole.height + 4)
+            sides[3].frame = NSRect(x: hole.maxX, y: hole.minY - 2, width: max(0, all.width - hole.maxX), height: hole.height + 4)
+        }
     }
 
     // MARK: - Scrolling
@@ -845,6 +942,8 @@ final class FittingScrollView: NSScrollView {
 
     /// A picture that fits does not even give way a little.
     override func scrollWheel(with event: NSEvent) {
+        // The zoom of the video says where the view is.
+        if (contentView as? CenteringClipView)?.isFree == true { return }
         let can = canScroll
         horizontalScrollElasticity = can.x ? .automatic : .none
         verticalScrollElasticity = can.y ? .automatic : .none
@@ -885,14 +984,26 @@ final class FittingScrollView: NSScrollView {
     /// Zooms and centers so the capture (plus any live background padding) fits
     /// the viewport. Called on first layout and whenever the framing changes.
     func fitContent() {
+        guard let fit = fit() else { return }
+        isByHand = false
+        (contentView as? CenteringClipView)?.isFree = false
+        magnification = fit.zoom
+        fitted = (room, magnification)
+        contentView.setBoundsOrigin(fit.origin)
+        reflectScrolledClipView(contentView)
+        goClose()
+    }
+
+    /// The zoom and the start of the visible part that show all of it.
+    private func fit() -> (zoom: CGFloat, origin: NSPoint)? {
         guard contentView.frame.width > 1,
               let canvas = documentView as? EditorCanvasView,
               canvas.image.size.width > 0
-        else { return }
+        else { return nil }
 
         let clipSize = contentView.frame.size
         let target = canvas.previewFitRect
-        guard target.width > 0, target.height > 0 else { return }
+        guard target.width > 0, target.height > 0 else { return nil }
 
         // Between the toolbar and the tools, never under them.
         let safe = safeAreaInsets
@@ -902,18 +1013,16 @@ final class FittingScrollView: NSScrollView {
             (clipSize.height - safe.top - safe.bottom - viewportPad) / target.height
         )
         // Never enlarge past 100%; only shrink to fit.
-        magnification = max(min(fit, 1), minMagnification)
-        fitted = (clipSize, magnification)
+        let zoom = max(min(fit, 1), minMagnification)
 
         // contentView.bounds may not reflect the new magnification yet;
         // derive the visible size in document coordinates directly.
-        let m = max(magnification, 0.001)
+        let m = max(zoom, 0.001)
         let margin = EditorCanvasView.contentMargin
-        contentView.setBoundsOrigin(NSPoint(
+        return (zoom, NSPoint(
             x: margin + target.midX - (clipSize.width / m) / 2,
             y: margin + target.midY - ((clipSize.height + (canvas.isFlipped ? safe.top - safe.bottom : safe.bottom - safe.top)) / m) / 2
         ))
-        reflectScrolledClipView(contentView)
     }
 }
 
@@ -936,7 +1045,11 @@ enum ScrollRange {
 }
 
 private final class CenteringClipView: NSClipView {
+    /// The zoom of a video decides where it is, also between two pixels.
+    var isFree = false
+
     override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        if isFree { return proposedBounds }
         guard let ranges = ranges(for: proposedBounds.size) else { return super.constrainBoundsRect(proposedBounds) }
         var rect = proposedBounds
         rect.origin.x = min(max(rect.minX, ranges.x.lowerBound), ranges.x.upperBound)

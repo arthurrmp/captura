@@ -346,6 +346,11 @@ final class EditorCanvasView: NSView {
         } + edgeInk
     }
 
+    /// What the finished video shows at this moment, from 0 to 1 over the film as
+    /// it is cropped, from the top left. It takes the place of all of it, and
+    /// everything on the canvas goes along.
+    var close = ZoomCamera.whole { didSet { if close != oldValue { (enclosingScrollView as? FittingScrollView)?.goClose() } } }
+
     /// Shows this part of the film. The marks keep their place on it.
     private func showPart(_ part: CGRect) {
         let shift = CGPoint(x: part.minX - frameOrigin.x, y: part.minY - frameOrigin.y)
@@ -391,6 +396,12 @@ final class EditorCanvasView: NSView {
         recordUndo(.edit(revert: { [weak self] in self?.showPart(before) }, reapply: { [weak self] in self?.showPart(part) }))
         onAnnotationsChanged?()
         return true
+    }
+
+    /// Something about the film that is not on the canvas, as one step to undo.
+    func recordChange(revert: @escaping () -> Void, reapply: @escaping () -> Void) {
+        recordUndo(.edit(revert: revert, reapply: reapply))
+        onAnnotationsChanged?()
     }
 
     /// Another time for some marks, as one step to undo. `old` is how it was
@@ -818,7 +829,8 @@ final class EditorCanvasView: NSView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         // On whole pixels of the screen, or letters get soft.
-        let corner = convert(CGPoint.zero, to: nil), isStill = held == scale
+        // Not while a video plays: they would tremble against the film.
+        let corner = convert(CGPoint.zero, to: nil), isStill = held == scale && !isPlaying
         let place = isStill ? CGPoint(x: ((corner.x * density).rounded() - corner.x * density) / scale, y: ((corner.y * density).rounded() - corner.y * density) / scale) : .zero
         for layer in [paper.layer, ink.layer] where layer.position != place { layer.position = place }
 
@@ -3114,11 +3126,13 @@ final class EditorCanvasView: NSView {
     func zoomOut() { zoom(by: 0.8) }
 
     func zoomActualSize() {
+        (enclosingScrollView as? FittingScrollView)?.takeInHand()
         enclosingScrollView?.animator().magnification = 1
     }
 
     private func zoom(by factor: CGFloat) {
         guard let scrollView = enclosingScrollView else { return }
+        (scrollView as? FittingScrollView)?.takeInHand()
         let target = min(max(scrollView.magnification * factor, scrollView.minMagnification), scrollView.maxMagnification)
         let visible = scrollView.contentView.bounds
         let center = CGPoint(x: visible.midX, y: visible.midY)

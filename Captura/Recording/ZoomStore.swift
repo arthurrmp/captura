@@ -12,7 +12,7 @@ import AVFoundation
 final class ZoomStore: ObservableObject {
     static let shared = ZoomStore()
 
-    struct Entry {
+    struct Entry: Sendable {
         var activity: RecordingActivity
         /// Seconds.
         var length: Double
@@ -46,18 +46,22 @@ final class ZoomStore: ObservableObject {
         /// has covered.
         var isReady: Bool { look.edits == wanted.edits }
 
-        private func most(_ part: CGRect, _ size: CGSize) -> Double {
+        private func most(_ part: CGRect, _ size: CGSize, closer: Double? = nil) -> Double {
             ZoomCamera.most(
                 points: CGSize(width: activity.points.width * part.width, height: activity.points.height * part.height),
-                film: CGSize(width: film.width * part.width, height: film.height * part.height), file: size
+                film: CGSize(width: film.width * part.width, height: film.height * part.height), file: size,
+                wish: closer ?? ZoomCamera.usual
             )
         }
 
         /// The zoom inside a part of the picture. `marks` stay in the view for as
         /// long as they are there.
-        func camera(_ part: CGRect, _ size: CGSize, keeping marks: [ZoomCamera.Guest] = []) -> ZoomCamera {
-            ZoomCamera(activity.inside(part), length: length, most: most(part, size), keeping: marks)
+        func camera(_ part: CGRect, _ size: CGSize, closer: Double? = nil, keeping marks: [ZoomCamera.Guest] = [], cut: ClosedRange<Double>? = nil) -> ZoomCamera {
+            ZoomCamera(activity.inside(part), from: cut?.lowerBound ?? 0, length: min(length, cut?.upperBound ?? length), most: most(part, size, closer: closer), keeping: marks)
         }
+
+        /// As close as the zoom can come in this part.
+        func closest(_ part: CGRect, _ size: CGSize) -> Double { most(part, size, closer: ZoomCamera.choices.upperBound) }
     }
 
     /// Whether a file is still the one Captura wrote.
@@ -193,11 +197,14 @@ final class ZoomStore: ObservableObject {
     /// give away what is under it.
     func isReady(_ id: String?) -> Bool { id.flatMap(entry)?.isReady ?? true }
 
+    /// The file is just as somebody wants it, the zoom too.
+    private func isCurrent(_ id: String) -> Bool { entry(id).map { $0.look == $0.wanted } ?? true }
+
     /// The file, or a message that it has to wait.
     func handOut(_ file: URL, _ id: String?) -> URL? {
-        guard let id, !isReady(id) else { return isThere(file) ? file : nil }
+        guard let id, jobs[id] != nil || !isCurrent(id) else { return isThere(file) ? file : nil }
         tryAgain(id, file)
-        HUD.show(icon: "hourglass", editing.contains(id) ? "Somebody is still changing this video" : "The video is still being saved", duration: 3)
+        HUD.show(icon: "hourglass", editing.contains(id) ? "This video is still open in the editor" : "The video is still being saved", duration: 3)
         return nil
     }
 
@@ -229,10 +236,11 @@ final class ZoomStore: ObservableObject {
         return isWritten
     }
 
-    /// The zoom on or off; everything else stays as it is wished.
-    func set(_ isOn: Bool, _ id: String, file: URL) {
+    /// The zoom on or off, and how close; everything else stays as it is wished.
+    func set(_ isOn: Bool, closer: Double? = nil, _ id: String, file: URL) {
         guard var look = entry(id)?.wanted else { return }
         look.zooms = isOn
+        look.closer = isOn ? closer ?? look.closer : nil
         want(look, id, file: file)
     }
 
@@ -332,7 +340,7 @@ final class ZoomStore: ObservableObject {
         if result == .failed, isReady {
             // Only the zoom is missing: the file is what it was.
             if var entry = entry(id) {
-                entry.wanted.zooms = entry.look.zooms
+                (entry.wanted.zooms, entry.wanted.closer) = (entry.look.zooms, entry.look.closer)
                 _ = write(entry, id)
             }
             HUD.show(
@@ -367,9 +375,13 @@ final class ZoomStore: ObservableObject {
     /// The film as `look` shows it, at `made`. False when that is the film
     /// itself, copied.
     private func draw(_ look: VideoLook, _ entry: Entry, film: URL, into made: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
-        let plan = try VideoPlan(entry, look)
+        let plan = try VideoPlan(entry, look), range = plan.cut.map { CMTimeRange(start: CMTime(seconds: $0.lowerBound, preferredTimescale: 600), end: CMTime(seconds: $0.upperBound, preferredTimescale: 600)) }
         guard !plan.isPlain || entry.film != plan.size else {
-            return try await Task.detached(priority: .userInitiated) { try FileManager.default.copyItem(at: film, to: made) }.value
+            return try await Task.detached(priority: .userInitiated) {
+                guard let range else { return try FileManager.default.copyItem(at: film, to: made) }
+                // Only shorter: often without encoding it again.
+                try await VideoTrimmer.trim(AVURLAsset(url: film), to: range, into: made, progress: progress)
+            }.valueWithCancellation
         }
         guard let painter = ZoomPainter.shared else { throw RecordingError.noFrames }
         let zoom = VideoTrimmer.Zoom(plan: plan, bitRate: Self.bitRate(entry, plan, filmBytes: FileStamp(film)?.bytes ?? 0), painter: painter) {
@@ -377,7 +389,7 @@ final class ZoomStore: ObservableObject {
             while await RecordingController.isRecording, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(300)) }
         }
         try await Task.detached(priority: .userInitiated) {
-            try await VideoTrimmer.zoom(AVURLAsset(url: film), zoom, into: made, progress: progress)
+            try await VideoTrimmer.zoom(AVURLAsset(url: film), zoom, only: range, into: made, progress: progress)
         }.valueWithCancellation
     }
 
@@ -386,7 +398,7 @@ final class ZoomStore: ObservableObject {
         let film = film(id, of: file)
         // Not from the note: every place is counted in pixels of the film.
         if let real = try await AVURLAsset(url: film).loadTracks(withMediaType: .video).first?.load(.naturalSize) { entry.film = real }
-        let plan = try VideoPlan(entry, look), isFilm = plan.isPlain && entry.film == plan.size
+        let plan = try VideoPlan(entry, look), isFilm = plan.isPlain && plan.cut == nil && entry.film == plan.size
         // It already is what it should be.
         if film == file ? isFilm : entry.look == look {
             entry.look = look
@@ -447,29 +459,6 @@ final class ZoomStore: ObservableObject {
         }.value
     }
 
-    /// For a trimmed film with changes on it. The bare film never goes to the
-    /// person's folder, not even for a moment: `made` is the finished file, and
-    /// `film` is kept here. Moving `made` leaves its entry right.
-    func add(_ film: URL, like entry: Entry, activity: RecordingActivity, look: VideoLook, made: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> String {
-        guard let length = try? await AVURLAsset(url: film).load(.duration).seconds else { throw RecordingError.noFrames }
-        var new = entry
-        (new.activity, new.length, new.look, new.wanted, new.next, new.path) = (activity, length, look, look, nil, nil)
-        let id = UUID().uuidString
-        try await draw(look, new, film: film, into: made, progress: progress)
-        guard let stamp = FileStamp(made) else { throw CocoaError(.fileWriteUnknown) }
-        new.file = stamp
-        guard write(new, id) else { throw CocoaError(.fileWriteUnknown) }
-        do { try await Self.keep(film, as: kept(id)) } catch { forget(id); throw error }
-        return id
-    }
-
-    /// The trimmed file is at its place now, perhaps on another disk.
-    func settle(_ id: String, at file: URL) {
-        guard var entry = entry(id), let stamp = FileStamp(file) else { return }
-        (entry.file, entry.path, entry.place) = (stamp, file.path, try? file.bookmarkData())
-        _ = write(entry, id)
-    }
-
     /// What the film itself needs, and more only for the time something moves.
     /// Measured on a film of half a minute: 8 MB instead of 14, and even the
     /// worst picture looks the same.
@@ -496,20 +485,23 @@ final class ZoomStore: ObservableObject {
     /// emptied and gets it later: nobody has to wait and press again.
     func copy(_ file: URL, _ id: String?, to pasteboard: NSPasteboard = .general) {
         // One that is still worked on is followed when it gets a new name.
-        guard id.map({ jobs[$0] != nil || !isReady($0) }) == true || isThere(file) else { return }
+        guard id.map({ jobs[$0] != nil || !isCurrent($0) }) == true || isThere(file) else { return }
         pasteboard.clearContents()
         let copy = (pasteboard, pasteboard.changeCount, file)
-        if let id, !isReady(id) { tryAgain(id, file) }
-        guard let id, jobs[id] != nil || !isReady(id) else { return deliver(copy) }
+        if let id, !isCurrent(id) { tryAgain(id, file) }
+        guard let id, jobs[id] != nil || !isCurrent(id) else { return deliver(copy) }
         copies[id] = copy
+        guard jobs[id] != nil || !editing.contains(id) else {
+            return HUD.show(icon: "doc.on.doc", "This video is still open in the editor. You can paste it when you close that", duration: 4)
+        }
         let isShort = isReady(id)
         Task {
             // The zoom of a short recording is there in a moment.
             if isShort { try? await Task.sleep(for: .seconds(1)) }
             guard copies[id] != nil else { return }
             HUD.show(icon: "doc.on.doc", RecordingController.isRecording
-                ? "The video is still being saved. That goes on after the recording"
-                : "The video is still being saved. You get a message when you can paste it", duration: 4)
+                ? "Still saving the video. That goes on after the recording"
+                : "Still saving the video. You'll get a message when you can paste it", duration: 4)
         }
     }
 
@@ -533,16 +525,6 @@ final class ZoomStore: ObservableObject {
     /// Everything was undone: the file is right as it is, and so is the copy.
     func deliverWaiting(_ id: String) {
         if jobs[id] == nil, isReady(id), let copy = copies.removeValue(forKey: id) { deliver(copy, waited: true) }
-    }
-
-    /// While a cut is made the uncut video must not reach the clipboard. The
-    /// waiting copy is taken out for that time, and goes on with the new file.
-    func holdCopy(_ id: String) -> (pasteboard: NSPasteboard, change: Int, file: URL)? { copies.removeValue(forKey: id) }
-
-    func goOn(_ copy: (pasteboard: NSPasteboard, change: Int, file: URL)?, _ file: URL, _ id: String?) {
-        guard var copy else { return }
-        copy.file = file
-        if let id, jobs[id] != nil { copies[id] = copy } else { deliver(copy) }
     }
 
     private func deliver(_ copy: (pasteboard: NSPasteboard, change: Int, file: URL), waited: Bool = false) {

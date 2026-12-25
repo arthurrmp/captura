@@ -96,7 +96,7 @@ enum Gallery {
         if only.contains("freeze") { await freeze(state) }
         // Two halves that can run side by side.
         if wants("stage") {
-            for (name, hint) in [("rest", nil), ("file", .file), ("window", .window), ("area", .area), ("desktop", .desktop), ("copy", .copy), ("save", .save), ("editor", .editor)] as [(String, ScreenshotsHint?)] {
+            for (name, hint) in [("rest", nil), ("file", .file), ("window", .window), ("area", .area), ("desktop", .desktop), ("copy", .copy), ("editor", .editor)] as [(String, ScreenshotsHint?)] {
                 let view = NSHostingView(rootView: ScreenshotsStage(preferences: state.preferences, lit: hint).environment(\.stageBleed, 0).frame(width: 574))
                 let stage = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 574, height: 212), styleMask: .borderless, backing: .buffered, defer: false)
                 stage.contentView = view
@@ -105,6 +105,7 @@ enum Gallery {
         }
         if wants("card-use") { await card(looks: false) }
         if wants("card-look") { await card(looks: true) }
+        if wants("card-video") { await videoCard(state) }
         if only.contains("card-real") { await realCard(state) }
         if wants("pinned") { await pinned(state) }
         if only.contains("old") { await oldRecents(state) }
@@ -528,13 +529,10 @@ enum Gallery {
         let short = folder.appendingPathComponent("Safari 2026-12-24 at 11.01.10.mp4")
         try? FileManager.default.removeItem(at: short)
         if let activity = try? await ZoomTests.demo(short, isShort: true), let id = await ZoomStore.shared.add(short, activity: activity, size: CGSize(width: 2520, height: 1636), quality: .balanced) {
-            state.openRecording(short, zoom: id, takesKeyboard: false)
-            for _ in 0..<60 where !NSApp.windows.contains(where: { $0.representedURL == short }) { await wait(0.05) }
-            RecordingWindowController.testZoom(short, true)
+            ZoomStore.shared.set(true, closer: ZoomCamera.usual, id, file: short)
             await ZoomStore.shared.finish(id)
             try? FileManager.default.removeItem(at: folder.appendingPathComponent("readme-zoom.mp4"))
             try? FileManager.default.copyItem(at: short, to: folder.appendingPathComponent("readme-zoom.mp4"))
-            NSApp.windows.first { $0.representedURL == short }?.close()
         }
 
         let file = folder.appendingPathComponent("Safari 2026-12-24 at 11.02.40.mp4")
@@ -543,13 +541,8 @@ enum Gallery {
         await state.historyService.addRecording(file, zoom: id)
         UserDefaults.captura.set(true, forKey: "knowsMarkTimes")
         state.openRecording(file, zoom: id, takesKeyboard: false)
-        for _ in 0..<60 where !NSApp.windows.contains(where: { $0.representedURL == file }) { await wait(0.05) }
-        guard let window = NSApp.windows.first(where: { $0.representedURL == file }) else { return }
+        guard let (film, window) = await RecordingWindowController.testOpened(file) else { return }
         await wait(1)
-        RecordingWindowController.testEdit(file)
-        for _ in 0..<60 where RecordingWindowController.testEditor(file) == nil { await wait(0.05) }
-        await wait(1)
-        guard let film = RecordingWindowController.testEditor(file) else { return }
         film.go(to: 2.55)
         await wait(0.5)
         /// From 0 to 1 over the film, from the top left.
@@ -2043,11 +2036,8 @@ enum Gallery {
         guard let activity = try? await ZoomTests.demo(file), let id = await store.add(file, activity: activity, size: CGSize(width: 2520, height: 1636), quality: .balanced) else { return }
         UserDefaults.captura.set(true, forKey: "knowsMarkTimes")
         state.openRecording(file, zoom: id, takesKeyboard: false)
-        await wait(1.4)
-        RecordingWindowController.testEdit(file)
-        for _ in 0..<60 where RecordingWindowController.testEditor(file) == nil { await wait(0.05) }
-        await wait(0.6)
-        guard let editor = RecordingWindowController.testEditor(file), let window = editor.canvas.window else { return }
+        guard let (editor, window) = await RecordingWindowController.testOpened(file) else { return }
+        await wait(1)
         let canvas = editor.canvas
         canvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 398, y: 200, width: 150, height: 36)))
         editor.go(to: 11)
@@ -2055,9 +2045,8 @@ enum Gallery {
         canvas.addAnnotation(ArrowAnnotation(start: CGPoint(x: 895, y: 160), end: CGPoint(x: 800, y: 290), color: .systemRed, strokeWidth: 5, headLength: 26))
         await wait(6.5)
         await picture("video-edit-demo", around: window.frame.insetBy(dx: -40, dy: -40))
-        RecordingWindowController.testDone(file)
-        await store.finish(id)
         window.close()
+        await store.finish(id)
     }
 
     /// Somebody quits with a cover drawn a moment ago, the window still open and
@@ -2068,10 +2057,7 @@ enum Gallery {
         guard let activity = try? await ZoomTests.demo(file) else { return print("FAIL quit video: a film") }
         let id = await store.add(file, activity: activity, size: CGSize(width: 2520, height: 1636), quality: .balanced)
         state.openRecording(file, zoom: id, takesKeyboard: false)
-        await wait(1.2)
-        RecordingWindowController.testEdit(file)
-        for _ in 0..<60 where RecordingWindowController.testEditor(file) == nil { await wait(0.05) }
-        guard let id, let editor = RecordingWindowController.testEditor(file) else { return print("FAIL quit video: an editor") }
+        guard let id, let (editor, _) = await RecordingWindowController.testOpened(file) else { return print("FAIL quit video: an editor") }
         editor.canvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 300, y: 200, width: 300, height: 200), color: .black))
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
             MainActor.assumeIsolated {
@@ -2248,13 +2234,13 @@ enum Gallery {
         await wait(0.4)
         await picture("record-use-closed", around: bottomStrip(width: 720))
         guard let url = saved?.url else { return }
-        // As CapturaApp does it: the player must not take the keyboard.
+        // As CapturaApp does it: the window must not take the keyboard.
         var keyCalls = 0
         let watch = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: nil) { _ in keyCalls += 1 }
         state.openRecording(url, takesKeyboard: false)
-        await wait(1)
-        let window = NSApp.windows.first { $0.representedURL == url }
-        check("the player opens without the keyboard", window?.isVisible == true && keyCalls == 0)
+        let window = await RecordingWindowController.testOpened(url)?.window
+        await wait(0.5)
+        check("the editor opens without the keyboard", window?.isVisible == true && keyCalls == 0)
         NotificationCenter.default.removeObserver(watch)
         window?.close()
         await wait(0.3)
@@ -2270,16 +2256,20 @@ enum Gallery {
         preferences.recordQuality = .small
         await wait(0.5)
         var saved: (url: URL, zoom: String?)?
+        let top = NSScreen.screens[0].frame.maxY
+        // A hand that goes from the click to the right, and not the real one.
+        func point(_ x: Double, _ y: Double) { ScreenRecorder.testPointer = CGPoint(x: window.frame.minX + window.frame.width * x, y: top - window.frame.maxY + window.frame.height * y) }
+        defer { ScreenRecorder.testPointer = nil }
+        point(0.25, 0.5)
         RecordingController.begin(target: .window(CGWindowID(window.windowNumber)), preferences: preferences) { url, zoom, _ in saved = (url, zoom) }
         RecordingController.testRecord()
         for _ in 0..<100 where !RecordingController.isRecording { await wait(0.05) }
-        let top = NSScreen.screens[0].frame.maxY
         func click(_ x: Double, _ y: Double) {
             RecordingController.testClick(at: CGPoint(x: window.frame.minX + window.frame.width * x, y: top - window.frame.maxY + window.frame.height * y))
         }
         await wait(1.5)
         click(0.25, 0.5)
-        await wait(0.5)
+        for step in 0...20 { point(0.25 + 0.02 * Double(step), 0.5); await wait(0.025) }
         window.setFrameOrigin(NSPoint(x: window.frame.minX + 180, y: window.frame.minY + 90))
         await wait(1.5)
         click(0.25, 0.5)
@@ -2303,6 +2293,8 @@ enum Gallery {
         await ZoomStore.shared.finish(id)
         guard let entry = ZoomStore.shared.entry(id) else { return check("it knows its clicks", false) }
         let places = entry.activity.items.map { String(format: "%.1f s: %.3f %.3f", $0.start, $0.box.midX, $0.box.midY) }.joined(separator: ", ")
+        let way = entry.activity.path.map(\.place)
+        check("the way of the pointer is known", way.count > 8 && way.first.map { abs($0.x - 0.25) < 0.01 && abs($0.y - 0.5) < 0.01 } == true && way.contains { abs($0.x - 0.65) < 0.02 }, "\(way.count) places, \(way.first.map { "\($0)" } ?? "-")")
         // 800 wide in a picture that was 1000 wide: the right edge is at 0.8.
         let wanted = [0.25, 0.25, 0.8]
         check("clicks stay on their place in a window that moves", entry.activity.items.count == 3 && zip(entry.activity.items, wanted).allSatisfy { abs($0.box.midX - $1) < 0.01 && abs($0.box.midY - 0.5) < 0.01 }, places)
@@ -2375,6 +2367,51 @@ enum Gallery {
         for window in NSApp.windows where window !== backdrop { window.orderOut(nil) }
     }
 
+    /// The card after a recording, at rest and under the pointer.
+    private static func videoCard(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") video card: \(name)\(detail.isEmpty ? "" : " (\(detail))")") }
+        let file = folder.appendingPathComponent("Safari 2026-12-24 at 11.01.10.mp4")
+        try? FileManager.default.removeItem(at: file)
+        guard let activity = try? await ZoomTests.demo(file, isShort: true) else { return check("there is a film", false) }
+        let id = await ZoomStore.shared.add(file, activity: activity, size: CGSize(width: 2520, height: 1636), quality: .balanced)
+        CaptureCard.testPointer = NSPoint(x: 5, y: 5)
+        await state.recordingEnded(file, id, takesKeyboard: false)
+        await wait(1)
+        guard let card = CaptureCard.current else { return check("a recording waits in the corner", false) }
+        check("a recording waits in the corner", state.historyService.items.first?.url == file && RecordingWindowController.testEditor(file) == nil)
+        await picture("card-video", around: card.testPanel.frame)
+        CaptureCard.testPointer = NSPoint(x: card.testPanel.frame.midX, y: card.testPanel.frame.midY)
+        await wait(0.6)
+        await picture("card-video-hover", around: card.testPanel.frame)
+        card.testCopy()
+        await wait(0.3)
+        check("Copy takes the file", (Clipboard.pasteboard.readObjects(forClasses: [NSURL.self]) as? [URL])?.first?.lastPathComponent == file.lastPathComponent)
+        CaptureCard.testPointer = NSPoint(x: 5, y: 5)
+        await state.recordingEnded(file, id, takesKeyboard: false)
+        await wait(0.6)
+        CaptureCard.current?.testEdit()
+        let opened = await RecordingWindowController.testOpened(file)
+        check("Edit opens the one screen for it", opened != nil && CaptureCard.current == nil)
+        opened?.editor.setZoom(true)
+        opened?.window.close()
+        for _ in 0..<60 where CaptureCard.current?.testPanel.isVisible != true { await wait(0.05) }
+        let back = CaptureCard.current
+        check("closed with a change, it waits in the corner again and says how far it is", back?.model.working?.hasPrefix("Saving") == true && id.map { ZoomStore.shared.handOut(file, $0) == nil } == true, back?.model.working ?? "-")
+        await wait(0.3)
+        if let back { await picture("card-video-saving", around: back.testPanel.frame) }
+        if let id { await ZoomStore.shared.finish(id) }
+        await wait(0.3)
+        check("and then that it is saved", back != nil && back === CaptureCard.current && back?.model.working == nil && id.map { ZoomStore.shared.handOut(file, $0) == file } == true)
+        if let back { await picture("card-video-saved", around: back.testPanel.frame) }
+        state.preferences.openEditorAfterRecording = true
+        await state.recordingEnded(file, id, takesKeyboard: false)
+        let atOnce = await RecordingWindowController.testOpened(file)
+        check("or at once, for who wants that", atOnce != nil && CaptureCard.current == nil)
+        atOnce?.window.close()
+        state.preferences.openEditorAfterRecording = false
+        CaptureCard.testPointer = nil
+    }
+
     /// The switch in the player, with a film of somebody at work. The film with
     /// and without the zoom stays in the folder, to look at.
     private static func zoom(_ state: AppState) async {
@@ -2393,54 +2430,88 @@ enum Gallery {
         guard let id = await store.add(file, activity: activity, size: size, quality: .balanced) else { return check("its clicks are known", false) }
         await state.historyService.addRecording(file, zoom: id)
         state.openRecording(file, zoom: id, takesKeyboard: false)
-        await wait(1.6)
-        guard let window = NSApp.windows.first(where: { $0.representedURL == file }) else { return check("the player opens", false) }
+        guard let (editor, window) = await RecordingWindowController.testOpened(file) else { return check("the editor opens", false) }
+        await wait(1)
         func look(_ name: String) async { await picture(name, around: window.frame.insetBy(dx: -40, dy: -40)) }
         await look("zoom-off")
         await hints(window, "zoom")
-        let player = RecordingWindowController.testPlayer(file)
+        editor.setZoom(true)
+        await wait(2.4)
+        check("switching it on plays the first zoom", editor.isPlaying && editor.now > 2 && editor.canvas.close.width < 0.99, String(format: "at %.1f s", editor.now))
+        editor.stop()
         let began = Date()
-        RecordingWindowController.testZoom(file, true)
-        await wait(0.12)
+        var isReady = false
+        RecordingWindowController.testFile(file) { isReady = true }
+        await wait(0.3)
         await look("zoom-saving")
         await store.finish(id)
-        let took = Date().timeIntervalSince(began)
-        await wait(2.2)
-        check("switching it on plays the first zoom", (player?.currentTime().seconds ?? 0) > 2, String(format: "at %.1f s, saved in %.1f s", player?.currentTime().seconds ?? 0, took))
-        player?.pause()
-        await player?.seek(to: CMTime(seconds: 6.5, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        await wait(0.1)
+        check("who wants the file gets it when it is made", isReady, String(format: "%.1f s", Date().timeIntervalSince(began)))
+        editor.go(to: 6.5)
         await wait(0.8)
         await look("zoom-on")
+        let usual = editor.canvas.close.width
+        editor.setCloser(2.2)
+        await wait(0.3)
+        check("the slider shows at once how close", editor.canvas.close.width < usual - 0.05 && editor.now == 6.5, "\(usual) to \(editor.canvas.close.width)")
+        await look("zoom-closer")
+        let popover = panel(ZoomPopover(editor: editor), radius: 14)
+        await self.window("zoom-popover", popover, settle: 0.5)
+        editor.setCloser(ZoomCamera.usual)
         window.setContentSize(NSSize(width: 100, height: 100))
         await wait(0.6)
+        if let scroll = editor.canvas.enclosingScrollView {
+            // The part that the video shows is as large as the film was, in the middle
+            // of what the toolbar and the tools leave.
+            let close = editor.canvas.close, all = editor.canvas.imageRect, insets = scroll.safeAreaInsets
+            let part = editor.canvas.convert(CGRect(x: all.minX + close.minX * all.width, y: all.maxY - close.maxY * all.height, width: close.width * all.width, height: close.height * all.height), to: scroll)
+            let room = CGRect(x: 0, y: scroll.isFlipped ? insets.top : insets.bottom, width: scroll.bounds.width, height: scroll.bounds.height - insets.top - insets.bottom)
+            check("in the smallest window the film is where it belongs", close.width < 0.99 && room.insetBy(dx: 10, dy: 10).contains(part) && abs(part.midX - room.midX) < 1 && abs(part.midY - room.midY) < 1, "\(part) in \(room)")
+        }
         await look("zoom-smallest")
-        RecordingWindowController.testZoom(file, false)
+        editor.setZoom(false)
+        RecordingWindowController.testFile(file)
         await store.finish(id)
-        await wait(0.4)
+        await wait(0.8)
         check("switched off, the file is the old one", (try? Data(contentsOf: file)) == (try? Data(contentsOf: plain)))
-        RecordingWindowController.testZoom(file, true)
+        editor.setZoom(true)
+        RecordingWindowController.testFile(file)
         await store.finish(id)
         check("the film for the eyes is there", store.entry(id)?.isOn == true)
         try? FileManager.default.copyItem(at: file, to: folder.appendingPathComponent("zoomed.mp4"))
 
-        // Trimmed in the middle of a zoom, through the real player.
-        RecordingWindowController.testTrim(file, from: 4, to: 20)
-        func known() -> String? { state.historyService.items.first { $0.url == file }?.zoom }
-        for _ in 0..<200 where known() == nil || known() == id { await wait(0.05) }
-        let after = known()
-        if let after { await store.finish(after) }
+        // Cut in the middle of a zoom, on the same line. The film stays whole.
+        func length() async -> Double { (try? await AVURLAsset(url: file).load(.duration).seconds) ?? 0 }
+        editor.beginCut()
+        for (end, time) in [(RecordingEditor.End.start, 4.0), (.end, 20)] { editor.pull(end, to: time); editor.endPull() }
+        await wait(0.9)
+        await look("zoom-trim")
+        editor.applyCut()
+        check("the line is as long as the cut", editor.span == 4...20 && editor.cutting == nil)
+        RecordingWindowController.testFile(file)
+        await store.finish(id)
         await wait(0.6)
-        let entry = after.flatMap(store.entry), length = (try? await AVURLAsset(url: file).load(.duration).seconds) ?? 0
-        check("trimmed, it has the zoom again", after != nil && after != id && entry?.isOn == true && abs(length - 16) < 0.1, String(format: "%.2f s", length))
-        check("and nothing of the uncut one is left", store.entry(id) == nil && store.film(id, of: file) == file)
-        let film = after.map { store.film($0, of: file) }, filmLength = (try? await AVURLAsset(url: film ?? file).load(.duration).seconds) ?? 0
-        check("the film without the zoom is cut too", film != file && abs(filmLength - 16) < 0.1, String(format: "%.2f s", filmLength))
-        // In the middle of a zoom: the kept one must not have it, the file once.
-        let keptIsPlain = (try? await ZoomTests.difference(film ?? file, at: 2.5, plain, at: 6.5)) ?? 255
+        let film = store.film(id, of: file), cut = await length()
+        check("cut, it still has the zoom", store.entry(id)?.isOn == true && store.isReady(id) && abs(cut - 16) < 0.1, String(format: "%.2f s", cut))
         let fileIsZoomed = (try? await ZoomTests.difference(file, at: 2.5, plain, at: 6.5)) ?? 0
-        check("and it has no zoom in it", keptIsPlain < 3 && fileIsZoomed > 10, String(format: "%.1f and %.1f away from the original", keptIsPlain, fileIsZoomed))
-        try? await ZoomTests.same(file, film: film ?? file, entry)
+        check("the whole film stays in the app, without a zoom", film != file && (try? Data(contentsOf: film)) == (try? Data(contentsOf: plain)) && fileIsZoomed > 10, String(format: "the file is %.1f away from it", fileIsZoomed))
+        try? await ZoomTests.same(file, film: film, store.entry(id))
         await look("zoom-trimmed")
+        editor.canvas.performUndo()
+        RecordingWindowController.testFile(file)
+        await store.finish(id)
+        let whole = await length()
+        window.close()
+        // As a Captura before this one wrote it down.
+        store.want(VideoLook(zooms: true), id, file: file)
+        await store.finish(id)
+        state.openRecording(file, zoom: id, takesKeyboard: false)
+        let older = await RecordingWindowController.testOpened(file)
+        await wait(0.6)
+        let isLit = older?.editor.zooms == true && older?.editor.closer == ZoomCamera.usual
+        older?.window.close()
+        check("looking at an older zoom changes nothing", isLit && store.jobs[id] == nil && store.entry(id)?.wanted == VideoLook(zooms: true))
+        check("a cut can be undone", editor.cut == nil && editor.span == 0...editor.length && abs(whole - editor.length) < 0.1, String(format: "%.2f s", whole))
         window.close()
         await wait(0.3)
 
@@ -2449,8 +2520,8 @@ enum Gallery {
         try? FileManager.default.copyItem(at: plain, to: file)
         let none = await store.add(file, activity: RecordingActivity(points: activity.points), size: size, quality: .balanced)
         state.openRecording(file, zoom: none, takesKeyboard: false)
-        await wait(1.4)
-        if let window = NSApp.windows.first(where: { $0.representedURL == file && $0.isVisible }) {
+        if let (_, window) = await RecordingWindowController.testOpened(file) {
+            await wait(1)
             await picture("zoom-none", around: window.frame.insetBy(dx: -40, dy: -40))
             window.close()
         }
@@ -2466,14 +2537,8 @@ enum Gallery {
         await state.historyService.addRecording(file, zoom: id)
         UserDefaults.captura.set(true, forKey: "knowsMarkTimes")
         state.openRecording(file, zoom: id, takesKeyboard: false)
-        await wait(1.4)
-        guard let id, let window = NSApp.windows.first(where: { $0.representedURL == file }) else { return check("the player opens", false) }
+        guard let id, let (editor, window) = await RecordingWindowController.testOpened(file) else { return check("the editor opens", false) }
         func look(_ name: String) async { await picture(name, around: window.frame.insetBy(dx: -40, dy: -40)) }
-        await look("video-player")
-        await hints(window, "video-player")
-        RecordingWindowController.testEdit(file)
-        for _ in 0..<40 where RecordingWindowController.testEditor(file) == nil { await wait(0.05) }
-        guard let editor = RecordingWindowController.testEditor(file) else { return check("editing begins", false) }
         let canvas = editor.canvas
         await wait(0.8)
         check("the film is shown under the marks", canvas.film?.isReady == true)
@@ -2609,7 +2674,7 @@ enum Gallery {
         check("and is still one text", canvas.annotations.count == 4 && canvas.annotations.last?.time == 8...12 && (canvas.annotations.last as? TextAnnotation)?.text == "Ask first!", "\(canvas.annotations.last?.time as Any)")
         for _ in 0..<2 { canvas.performUndo() }
         check("undo takes the text away again", canvas.annotations.count == 3)
-        RecordingWindowController.testDone(file)
+        RecordingWindowController.testFile(file)
         await wait(0.2)
         await look("video-edit-saving")
         await store.finish(id)
@@ -2617,12 +2682,42 @@ enum Gallery {
         await look("video-edit-done")
         try? await ZoomTests.same(file, film: store.film(id, of: file), store.entry(id))
         check("the file has it all", store.entry(id).map { $0.isReady && $0.look.edits.marks.count == 3 && $0.look.edits.crop != nil } == true)
-        RecordingWindowController.testZoom(file, true)
+        // Close up: the tools work in the view that comes closer.
+        editor.setZoom(true)
+        editor.stop()
+        editor.go(to: 6)
+        await wait(0.9)
+        let close = canvas.close, many = canvas.annotations.count
+        editor.state.tool = .annotate(.rectangle)
+        let middle = CGPoint(x: canvas.imageRect.minX + close.midX * canvas.imageRect.width, y: canvas.imageRect.maxY - close.midY * canvas.imageRect.height), seen = canvas.convert(middle, to: nil)
+        let fit = canvas.enclosingScrollView.map { $0.convert(NSPoint(x: $0.bounds.midX, y: $0.bounds.midY), to: nil) } ?? .zero
+        canvas.mouseDown(with: down(.leftMouseDown, close.midX - 0.05, 1 - close.midY - 0.05))
+        canvas.mouseDragged(with: down(.leftMouseDragged, close.midX + 0.05, 1 - close.midY + 0.05))
+        canvas.mouseUp(with: down(.leftMouseUp, close.midX + 0.05, 1 - close.midY + 0.05))
+        check("close up, the middle of the view is in the middle of the film", close.width < 0.99 && abs(seen.x - fit.x) < 2, "\(close), \(seen) \(fit)")
+        check("and drawing works there", canvas.annotations.count == many + 1)
+        await look("video-edit-close")
+        if let scroll = canvas.enclosingScrollView as? FittingScrollView {
+            let beside = scroll.hitTest(scroll.superview?.convert(NSPoint(x: 6, y: scroll.bounds.midY), from: scroll) ?? .zero)
+            check("beside the film nothing can be drawn", beside.map { $0 !== canvas && !$0.isDescendant(of: canvas) } == true)
+            canvas.zoomIn()
+            await wait(0.5)
+            let held = scroll.magnification
+            editor.go(to: 6.4)
+            check("closer by hand, the view stays in the hand", scroll.isByHand && scroll.magnification == held && held > 0)
+            editor.playOrStop()
+            editor.stop()
+            check("until it is played", !scroll.isByHand && scroll.magnification != held)
+        }
+        canvas.performUndo()
+        window.close()
         await store.finish(id)
         await wait(0.6)
+        check("closing makes the file with the zoom", store.entry(id)?.isOn == true && store.jobs[id] == nil)
         try? FileManager.default.removeItem(at: folder.appendingPathComponent("edited.mp4"))
         try? FileManager.default.copyItem(at: file, to: folder.appendingPathComponent("edited.mp4"))
-        RecordingWindowController.testEdit(file)
+        state.openRecording(file, zoom: id, takesKeyboard: false)
+        guard let (_, window) = await RecordingWindowController.testOpened(file) else { return check("it opens again", false) }
         await wait(0.8)
         check("everything can be changed again", RecordingWindowController.testEditor(file)?.canvas.annotations.count == 3 && RecordingWindowController.testEditor(file)?.canvas.filmCrop != nil)
         await look("video-edit-again")
@@ -2631,37 +2726,39 @@ enum Gallery {
         await wait(0.4)
         check("closing changes nothing", store.jobs[id] == nil && store.entry(id)?.isReady == true && Clipboard.pasteboard.changeCount == board)
 
-        // Trimmed: the bare cut is never in the folder, not even for a moment.
-        func isCovered() async -> Bool? {
-            guard let entry = state.historyService.items.first(where: { $0.url == file })?.zoom.flatMap(store.entry) else { return nil }
-            return entry.isReady && entry.look.edits.marks.contains { $0.mark.kind == .blur } && entry.file.fits(file)
-        }
+        // Cut: a file that is only cut is never in the folder, not for a moment.
         state.openRecording(file, zoom: id, takesKeyboard: false)
-        await wait(1.2)
-        RecordingWindowController.testTrim(file, from: 5, to: 25)
+        guard let (trimmer, player) = await RecordingWindowController.testOpened(file) else { return check("it opens for a cut", false) }
+        await wait(0.8)
+        trimmer.beginCut()
+        trimmer.pull(.start, to: 5)
+        trimmer.endPull()
+        trimmer.pull(.end, to: 25)
+        trimmer.endPull()
+        await wait(0.9)
+        await picture("video-trim", around: player.frame.insetBy(dx: -40, dy: -40))
         var bare = 0, looks = 0, before = ZoomStore.FileStamp(file)
-        for _ in 0..<2_000 where state.historyService.items.first(where: { $0.url == file })?.zoom == id {
+        // Not confirmed: who wants the file wants it as the window shows it.
+        RecordingWindowController.testFile(file)
+        await wait(0.02)
+        while store.jobs[id] != nil {
             await wait(0.02)
             // Every file that shows up there must be a finished one.
             if let now = ZoomStore.FileStamp(file), now != before {
                 before = now
                 looks += 1
-                if let seconds = try? await AVURLAsset(url: file).load(.duration).seconds, abs(seconds - 20) < 0.2,
-                   let size = try? await AVURLAsset(url: file).loadTracks(withMediaType: .video).first?.load(.naturalSize), size.width > 1_600 { bare += 1 }
+                if let size = try? await AVURLAsset(url: file).loadTracks(withMediaType: .video).first?.load(.naturalSize), size.width > 1_600 { bare += 1 }
             }
         }
-        let covered = await isCovered(), trimmed = state.historyService.items.first { $0.url == file }?.zoom.flatMap(store.entry)
-        check("trimmed, it is still cropped and covered", covered == true && bare == 0 && looks > 0 && trimmed.map { abs($0.length - 20) < 0.1 && $0.look.edits.crop != nil } == true)
-        check("and the marks moved along", trimmed?.look.edits.marks.map(\.time) == [1...5, nil, 2...6], "\(String(describing: trimmed?.look.edits.marks.map(\.time)))")
+        let entry = store.entry(id), seconds = (try? await AVURLAsset(url: file).load(.duration).seconds) ?? 0
+        check("trimmed, it is still cropped and covered", entry.map { $0.isReady && $0.file.fits(file) && $0.look.edits.cut == 5...25 && $0.look.edits.crop != nil && $0.look.edits.marks.contains { $0.mark.kind == .blur } } == true && bare == 0 && abs(seconds - 20) < 0.1, "\(looks) files, \(seconds) s")
+        check("and the marks stay where they were", entry?.look.edits.marks.map(\.time) == [6...10, nil, 7...11], "\(String(describing: entry?.look.edits.marks.map(\.time)))")
+        try? await ZoomTests.same(file, film: store.film(id, of: file), entry)
         await wait(0.6)
-        await look("video-edit-trimmed")
+        await picture("video-edit-trimmed", around: player.frame.insetBy(dx: -40, dy: -40))
 
         // Copy goes on without the window.
-        guard let newID = state.historyService.items.first(where: { $0.url == file })?.zoom, let player = NSApp.windows.first(where: { $0.isVisible && $0.title == file.deletingPathExtension().lastPathComponent }) else { return check("the player is there after a cut", false) }
-        RecordingWindowController.testEdit(file)
-        for _ in 0..<40 where RecordingWindowController.testEditor(file) == nil { await wait(0.05) }
-        guard let last = RecordingWindowController.testEditor(file) else { return check("editing begins again", false) }
-        last.canvas.addAnnotation(TextAnnotation(origin: CGPoint(x: 200, y: 200), text: "Ask for the boat", color: .systemRed, fontSize: 32))
+        trimmer.canvas.addAnnotation(TextAnnotation(origin: CGPoint(x: 200, y: 200), text: "Ask for the boat", color: .systemRed, fontSize: 32))
         await wait(0.2)
         let clipboard = Clipboard.pasteboard
         RecordingWindowController.testCopy(file)
@@ -2669,19 +2766,16 @@ enum Gallery {
         let isEmptyMeanwhile = clipboard.pasteboardItems?.isEmpty != false
         check("Copy closes the window", !player.isVisible)
         await picture("video-edit-copying", around: bottomStrip(width: 720))
-        await store.finish(newID)
+        await store.finish(id)
         await wait(0.2)
-        check("and the video comes when it is ready", isEmptyMeanwhile && (clipboard.readObjects(forClasses: [NSURL.self]) as? [URL])?.first?.lastPathComponent == file.lastPathComponent && store.entry(newID)?.look.edits.marks.count == 4)
+        check("and the video comes when it is ready", isEmptyMeanwhile && (clipboard.readObjects(forClasses: [NSURL.self]) as? [URL])?.first?.lastPathComponent == file.lastPathComponent && store.entry(id)?.look.edits.marks.count == 4)
         // An older recording, small and ten minutes long.
         let long = folder.appendingPathComponent("Long 2025-01-01 at 09.00.00.mp4")
         try? FileManager.default.removeItem(at: long)
         guard (try? await VideoEditTests.stripes(long, size: CGSize(width: 1_280, height: 400), pictures: 300, each: 2)) != nil else { return check("a long film", false) }
         await state.historyService.addRecording(long)
         state.openRecording(long, takesKeyboard: false)
-        await wait(1.2)
-        RecordingWindowController.testEdit(long)
-        for _ in 0..<60 where RecordingWindowController.testEditor(long) == nil { await wait(0.05) }
-        guard let longEditor = RecordingWindowController.testEditor(long), let longWindow = longEditor.canvas.window else { return check("an older recording can be changed", false) }
+        guard let (longEditor, longWindow) = await RecordingWindowController.testOpened(long) else { return check("an older recording can be changed", false) }
         for _ in 0..<60 where state.historyService.items.first(where: { $0.url == long })?.zoom == nil { await wait(0.05) }
         check("an older recording is known in Recents", state.historyService.items.first { $0.url == long }?.zoom != nil)
         longEditor.go(to: 300)
@@ -2726,8 +2820,8 @@ enum Gallery {
         try? FileManager.default.removeItem(at: url)
         guard await GalleryVideo.write(SamplePicture.page, to: url) else { return }
         RecordingWindowController.show(url, preferences: state.preferences) { _, _ in }
-        await wait(1.8)
-        if let window = NSApp.windows.first(where: { $0.representedURL == url }) {
+        if let (_, window) = await RecordingWindowController.testOpened(url) {
+            await wait(0.8)
             await picture("player", around: window.frame.insetBy(dx: -40, dy: -40))
             await hints(window, "player")
             window.close()

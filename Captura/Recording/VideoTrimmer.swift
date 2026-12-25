@@ -20,7 +20,7 @@ enum VideoTrimmer {
         }
     }
 
-    /// The whole recording as `plan` shows it.
+    /// The recording as `plan` shows it.
     struct Zoom: Sendable {
         var plan: VideoPlan
         var bitRate: Int
@@ -29,9 +29,11 @@ enum VideoTrimmer {
         var pause: @Sendable () async -> Void = {}
     }
 
-    static func zoom(_ asset: AVAsset, _ zoom: Zoom, into destination: URL, progress: (@Sendable (Double) -> Void)? = nil) async throws {
+    static func zoom(_ asset: AVAsset, _ zoom: Zoom, only range: CMTimeRange? = nil, into destination: URL, progress: (@Sendable (Double) -> Void)? = nil) async throws {
         guard let picture = try await asset.loadTracks(withMediaType: .video).first else { throw RecordingError.noFrames }
-        try await encode(asset, picture, start: .zero, end: try await asset.load(.duration), zoom: zoom, to: destination, progress: progress)
+        let length = try await asset.load(.duration), start = max(range?.start ?? .zero, .zero), end = min(range?.end ?? length, length)
+        guard end > start else { throw RecordingError.noFrames }
+        try await encode(asset, picture, start: start, end: end, zoom: zoom, isCut: start > .zero || end < length, to: destination, progress: progress)
     }
 
     /// With the start kept, a copy is safe when the file hides nothing already
@@ -60,7 +62,7 @@ enum VideoTrimmer {
 
     // MARK: - Encoding
 
-    private static func encode(_ asset: AVAsset, _ picture: AVAssetTrack, start: CMTime, end: CMTime, zoom: Zoom?, to destination: URL, progress: (@Sendable (Double) -> Void)?) async throws {
+    private static func encode(_ asset: AVAsset, _ picture: AVAssetTrack, start: CMTime, end: CMTime, zoom: Zoom?, isCut: Bool = true, to destination: URL, progress: (@Sendable (Double) -> Void)?) async throws {
         let natural = try await picture.load(.naturalSize), size = zoom?.plan.size ?? natural
         let frameRate = try await picture.load(.nominalFrameRate)
         let writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
@@ -110,7 +112,7 @@ enum VideoTrimmer {
         var pumps: [RecordingFiles.Pump] = []
         for track in try await asset.loadTracks(withMediaType: .audio) {
             let format = try await track.load(.formatDescriptions).first, channels = format?.audioStreamBasicDescription?.mChannelsPerFrame ?? 1
-            if zoom != nil {
+            if !isCut {
                 // Nothing is cut, so the sound stays exactly as it is.
                 let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
                 let input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: format)

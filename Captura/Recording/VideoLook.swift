@@ -6,13 +6,17 @@ import Metal
 struct VideoLook: Codable, Equatable, Sendable {
     /// Closer where somebody clicked.
     var zooms = false
+    /// How close, as somebody chose it. Nil without the zoom, and in videos of an
+    /// older Captura.
+    var closer: Double?
     var edits = VideoEdits()
 
     var isPlain: Bool { !zooms && edits.isEmpty }
 }
 
-/// The part that stays, and marks that come and go. In points of the whole
-/// film, from the bottom left, like in the picture editor.
+/// The part that stays, of the picture and of the time, and marks that come and
+/// go. In points of the whole film, from the bottom left, like in the picture
+/// editor.
 struct VideoEdits: Codable, Equatable, Sendable {
     struct Mark: Codable, Equatable, Sendable {
         var mark: CodableAnnotation
@@ -24,20 +28,12 @@ struct VideoEdits: Codable, Equatable, Sendable {
     var crop: CGRect?
     /// In the order they were drawn.
     var marks: [Mark] = []
+    /// Seconds in the film. Nil: from the start to the end.
+    var cut: ClosedRange<Double>?
 
-    var isEmpty: Bool { crop == nil && marks.isEmpty }
+    var isEmpty: Bool { crop == nil && marks.isEmpty && cut == nil }
     /// It hides something: the file without it must not leave the app.
-    var hides: Bool { crop != nil || marks.contains { $0.mark.kind == .blur } }
-
-    /// What is left when only `range` of the recording stays.
-    func cut(to range: ClosedRange<Double>) -> VideoEdits {
-        VideoEdits(crop: crop, marks: marks.compactMap { mark in
-            guard let time = mark.time else { return mark }
-            guard time.overlaps(range) else { return nil }
-            let left = time.clamped(to: range)
-            return Mark(mark: mark.mark, time: (left.lowerBound - range.lowerBound)...(left.upperBound - range.lowerBound))
-        })
-    }
+    var hides: Bool { crop != nil || cut != nil || marks.contains { $0.mark.kind == .blur } }
 }
 
 /// A look, ready to be drawn: every place in pixels, every mark a picture.
@@ -98,9 +94,13 @@ struct VideoPlan: Sendable {
     let camera: ZoomCamera
     /// Bottom first.
     let layers: [Layer]
+    /// The time that stays. Every other time here counts from the start of the
+    /// film, also when that is cut off.
+    let cut: ClosedRange<Double>?
 
     /// The film as it is, in this size.
-    init(size: CGSize, film: CGSize? = nil, part: CGRect = ZoomCamera.whole, camera: ZoomCamera = ZoomCamera(), layers: [Layer] = []) {
+    init(size: CGSize, film: CGSize? = nil, part: CGRect = ZoomCamera.whole, camera: ZoomCamera = ZoomCamera(), layers: [Layer] = [], cut: ClosedRange<Double>? = nil) {
+        self.cut = cut
         self.film = film
         self.size = size
         self.part = part
@@ -117,11 +117,11 @@ struct VideoPlan: Sendable {
     /// Something moves, also while the film stands still.
     func isMoving(at time: Double) -> Bool { camera.isMoving(at: time) || layers.contains { $0.time.isChanging(at: time) } }
 
-    /// The film as it is, only perhaps in another size.
+    /// The film as it is, only perhaps in another size and shorter.
     var isPlain: Bool { part == ZoomCamera.whole && camera.steps.isEmpty && layers.isEmpty }
 
     /// Seconds in which every picture is new.
-    var movingLength: Double { camera.steps.reduce(0) { $0 + $1.length } + Double(layers.count { $0.time.range != nil }) * 2 * Time.fade }
+    var movingLength: Double { camera.movingLength + Double(layers.count { $0.time.range != nil }) * 2 * Time.fade }
 }
 
 extension VideoPlan {
@@ -155,15 +155,7 @@ extension VideoPlan {
             return (mark, Time(range: item.time, fades: !(mark is BlurAnnotation)))
         }
         var camera = ZoomCamera()
-        if look.zooms {
-            camera = entry.camera(part, size, keeping: all.filter { !($0.mark is BlurAnnotation) }.map { item in
-                let ink = item.mark.inkBounds
-                let box = CGRect(x: ink.minX / points.width, y: 1 - ink.maxY / points.height, width: ink.width / points.width, height: ink.height / points.height)
-                return .init(box: CGRect(
-                    x: (box.minX - part.minX) / part.width, y: (box.minY - part.minY) / part.height, width: box.width / part.width, height: box.height / part.height
-                ), start: item.time.range?.lowerBound ?? 0, end: item.time.range?.upperBound ?? entry.length)
-            })
-        }
+        if look.zooms { camera = Self.way(entry, look, all.map { ($0.mark, $0.time.range) })() }
         // As on a picture: covers first and the strongest last, then what else
         // belongs to the picture, then what lies on it.
         let covers = EditorCanvasView.covers(in: all.map(\.mark)), others = all.filter { !($0.mark is BlurAnnotation) }
@@ -186,7 +178,22 @@ extension VideoPlan {
                 layers.append(Layer(ink: .picture(texture), place: place, time: item.time))
             }
         }
-        self.init(size: size, film: entry.film, part: part, camera: camera, layers: layers)
+        self.init(size: size, film: entry.film, part: part, camera: camera, layers: layers, cut: look.edits.cut)
+    }
+
+    /// The zoom with these marks. Finding its way takes a moment in a recording of
+    /// an hour, so that can happen somewhere else.
+    @MainActor
+    static func way(_ entry: ZoomStore.Entry, _ look: VideoLook, _ marks: [(mark: Annotation, time: ClosedRange<Double>?)]) -> @Sendable () -> ZoomCamera {
+        let points = entry.activity.points, (part, size) = part(look.edits.crop, points: points, size: entry.size)
+        let guests = marks.filter { !($0.mark is BlurAnnotation) }.map { item in
+            let ink = item.mark.inkBounds
+            let box = CGRect(x: ink.minX / points.width, y: 1 - ink.maxY / points.height, width: ink.width / points.width, height: ink.height / points.height)
+            return ZoomCamera.Guest(box: CGRect(
+                x: (box.minX - part.minX) / part.width, y: (box.minY - part.minY) / part.height, width: box.width / part.width, height: box.height / part.height
+            ), start: item.time?.lowerBound ?? 0, end: item.time?.upperBound ?? entry.length)
+        }
+        return { entry.camera(part, size, closer: look.closer, keeping: guests, cut: look.edits.cut) }
     }
 
     /// In points. Coarser than on a picture: when a page moves under a blur,
@@ -249,6 +256,10 @@ extension RecordingActivity {
             var item = item
             item.box = CGRect(x: clamp(box.minX), y: clamp(box.minY), width: clamp(box.maxX) - clamp(box.minX), height: clamp(box.maxY) - clamp(box.minY))
             return item
+        }, path: path.map { spot in
+            // Outside of the part it waits at the edge.
+            func clamp(_ value: Double) -> Double { min(max(value, 0), 1) }
+            return Spot(time: spot.time, place: CGPoint(x: clamp((spot.place.x - part.minX) / part.width), y: clamp((spot.place.y - part.minY) / part.height)))
         }, points: CGSize(width: points.width * part.width, height: points.height * part.height))
     }
 }

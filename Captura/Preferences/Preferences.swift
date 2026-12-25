@@ -141,6 +141,14 @@ final class Preferences: ObservableObject {
     @Published var recordZoom: Bool {
         didSet { save() }
     }
+    /// How close it goes in them.
+    @Published var recordCloseness: Double {
+        didSet { save() }
+    }
+    /// The editor opens after a recording, instead of the card.
+    @Published var openEditorAfterRecording: Bool {
+        didSet { save() }
+    }
     @Published var recordCountdown: Bool {
         didSet { save() }
     }
@@ -279,6 +287,8 @@ final class Preferences: ObservableObject {
         self.recordCursor = defaults.object(forKey: "recordCursor") as? Bool ?? true
         self.recordClicks = defaults.object(forKey: "recordClicks") as? Bool ?? true
         self.recordZoom = defaults.bool(forKey: "recordZoom")
+        self.recordCloseness = (defaults.object(forKey: "recordCloseness") as? Double).map { min(max($0, ZoomCamera.choices.lowerBound), ZoomCamera.choices.upperBound) } ?? ZoomCamera.usual
+        self.openEditorAfterRecording = defaults.bool(forKey: "openEditorAfterRecording")
         self.recordCountdown = defaults.object(forKey: "recordCountdown") as? Bool ?? true
 
         if let path = defaults.string(forKey: "saveDirectory"),
@@ -350,6 +360,8 @@ final class Preferences: ObservableObject {
         defaults.set(recordCursor, forKey: "recordCursor")
         defaults.set(recordClicks, forKey: "recordClicks")
         defaults.set(recordZoom, forKey: "recordZoom")
+        defaults.set(recordCloseness, forKey: "recordCloseness")
+        defaults.set(openEditorAfterRecording, forKey: "openEditorAfterRecording")
         defaults.set(recordCountdown, forKey: "recordCountdown")
         defaults.set(true, forKey: "hasCoreHotkeys")
         defaults.set(true, forKey: "hasNewToolHotkeys")

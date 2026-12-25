@@ -708,12 +708,51 @@ final class AppState: ObservableObject {
                 ) { [weak self] url, zoom, endedByItself in
                     guard let self else { return }
                     // Nor from somebody who is choosing the next picture.
-                    openRecording(url, zoom: zoom, takesKeyboard: !endedByItself && !captureUIBusy)
-                    await historyService.addRecording(url, zoom: zoom)
+                    await recordingEnded(url, zoom, takesKeyboard: !endedByItself && !captureUIBusy)
                 }
             }
             showModePicker(current: .video)
         }
+    }
+
+    func recordingEnded(_ url: URL, _ zoom: String?, takesKeyboard: Bool) async {
+        await historyService.addRecording(url, zoom: zoom)
+        if preferences.openEditorAfterRecording {
+            openRecording(url, zoom: zoom, takesKeyboard: takesKeyboard)
+        } else { await showCard(of: url, zoom) }
+    }
+
+    /// As after a screenshot: it waits in the corner. `isNew`: not only its file.
+    private func showCard(of url: URL, _ zoom: String?, isNew: Bool = true) async {
+        // As the file will be, also while it is still being made.
+        let store = ZoomStore.shared, entry = zoom.flatMap(store.entry), film = zoom.map { store.film($0, of: url) } ?? url
+        let asset = AVURLAsset(url: film), generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 960, height: 960)
+        if let entry, !entry.wanted.isPlain, let plan = try? VideoPlan(entry, entry.wanted) { generator.videoComposition = try? await ZoomPreview.composition(for: asset, plan) }
+        let length = (try? await asset.load(.duration).seconds) ?? 0, part = entry?.wanted.edits.cut ?? 0...length, seconds = part.upperBound - part.lowerBound
+        guard let item = historyService.items.first(where: { $0.url == url }),
+              let frame = try? await generator.image(at: CMTime(seconds: part.lowerBound + min(1, seconds / 2), preferredTimescale: 600)).image else {
+            // Without a picture there is nothing to show in a corner.
+            if isNew { openRecording(url, zoom: zoom, takesKeyboard: false) }
+            return
+        }
+        // It can get a new name in Finder while the card is there.
+        let now = { [weak self] in self?.historyService.items.first { $0.url == url || zoom != nil && $0.zoom == zoom } ?? item }
+        let card = CaptureCard.show(
+            NSImage(cgImage: frame, size: NSSize(width: frame.width, height: frame.height)), isCopied: false, isSaving: false,
+            folder: url.deletingLastPathComponent().lastPathComponent, video: .init(file: url, seconds: seconds),
+            actions: .init(
+                edit: { [weak self] in self?.openRecording(now().url, zoom: zoom) },
+                copy: { store.copy(now().url, zoom, to: Clipboard.pasteboard) },
+                save: { now().url },
+                prepare: {},
+                file: { store.handOut(now().url, zoom) },
+                delete: { [weak self] in self?.historyService.delete(now()) }
+            )
+        )
+        card.item = item.id
+        if let zoom { card.follow(zoom) }
     }
 
     func toggleRecording() {
@@ -725,7 +764,12 @@ final class AppState: ObservableObject {
     }
 
     func openRecording(_ url: URL, zoom: String? = nil, takesKeyboard: Bool = true) {
-        RecordingWindowController.show(url, zoom: zoom, preferences: preferences, takesKeyboard: takesKeyboard) { [weak self] changed, zoom in
+        // Not in two places at once.
+        if CaptureCard.current?.model.video?.file == url { CaptureCard.close() }
+        RecordingWindowController.show(url, zoom: zoom, preferences: preferences, takesKeyboard: takesKeyboard, onLeave: { [weak self] left, zoom in
+            // Closed, and the changes are not in the file yet: the corner says when.
+            Task { await self?.showCard(of: left, zoom, isNew: false) }
+        }) { [weak self] changed, zoom in
             Task { await self?.historyService.refreshRecording(changed, zoom: zoom) }
         }
     }
