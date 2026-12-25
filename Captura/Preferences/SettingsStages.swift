@@ -273,17 +273,23 @@ struct ScreenshotsStage: View {
 
     // MARK: The real size of the file
 
-    private struct Key: Equatable {
-        let options: ImageEncoder.Options
-        init(_ options: ImageEncoder.Options) { self.options = options }
+    private struct Key: Hashable {
+        let format: Preferences.ImageFormat, compact: Bool, standardResolution: Bool
+        init(_ options: ImageEncoder.Options) { (format, compact, standardResolution) = (options.format, options.compact, options.standardResolution) }
     }
 
+    /// The picture is always the same, so each size is only measured once.
+    private static var measured: [Key: Int] = [:]
+
     private func measure() async {
-        guard let picture = SamplePicture.page.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
-        let points = SamplePicture.page.size, options = preferences.fileOptions
+        let options = preferences.fileOptions, page = SamplePicture.page
+        if let known = Self.measured[Key(options)] { return bytes = known }
+        guard let picture = page.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        let points = page.size
         let result = await Task.detached(priority: .userInitiated) {
             ImageEncoder.data(for: picture, pointSize: points, options: options)?.count
         }.value
+        Self.measured[Key(options)] = result
         if !Task.isCancelled { bytes = result }
     }
 

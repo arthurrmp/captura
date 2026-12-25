@@ -207,7 +207,8 @@ final class MicrophoneModel: ObservableObject {
     /// `soundAt` says when that sound came. The last words still arrive a
     /// moment after the microphone left: they do not mean that it is back.
     func hear(_ level: Double, soundAt: Double) {
-        self.level = level
+        // The icon is drawn again after every word, also when it is the same.
+        if self.level != level { self.level = level }
         guard level > 0, let lostAt, soundAt > lostAt + 0.5 else { return }
         self.lostAt = nil
         if news == Self.gone { news = nil }

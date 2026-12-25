@@ -1,6 +1,5 @@
 import AppKit
 import AVFoundation
-import CoreImage
 
 enum EditorMode {
     case tool(AnnotationTool)
@@ -220,9 +219,8 @@ final class EditorCanvasView: NSView {
     var markElements: [UUID: PaintedElement] = [:]
 
     // Blur
-    private let ciContext = CIContext()
-    /// Rendered blur tiles keyed by annotation id; see drawBlurRegion.
-    private var blurRenderCache: [UUID: (bounds: CGRect, block: CGFloat, image: CGImage)] = [:]
+    /// The blurs, small as they are made, by the id of their cover.
+    private var blurs: [UUID: (bounds: CGRect, block: CGFloat, image: CGImage)] = [:]
 
     // Background
     private var windowPictureCache: CGImage?
@@ -247,7 +245,6 @@ final class EditorCanvasView: NSView {
     /// what changes the film itself (covers and highlights) is painted into it by
     /// whoever plays it.
     private(set) var film: FilmView?
-    private var ink: InkView?
     var isOverFilm: Bool { film != nil }
     /// How much of a mark is there at the moment shown, from 0 to 1.
     var presence: ((Annotation) -> CGFloat)? { didSet { needsDisplay = true } }
@@ -267,29 +264,20 @@ final class EditorCanvasView: NSView {
     /// For drawing on a film of this size, in points.
     convenience init(film size: CGSize, player: AVPlayer) {
         self.init(image: NSImage(size: size))
-        let film = FilmView(player: player), ink = InkView(canvas: self)
-        addSubview(film)
-        addSubview(ink)
+        let film = FilmView(player: player)
+        addSubview(film, positioned: .above, relativeTo: below)
         self.film = film
-        self.ink = ink
-        placeFilm()
+        placeLayers()
     }
 
-    override var needsDisplay: Bool {
-        get { super.needsDisplay }
-        set {
-            super.needsDisplay = newValue
-            if newValue { ink?.needsDisplay = true }
+    /// The film between what is below the marks and the marks.
+    private func placeLayers() {
+        for view in [below, above] {
+            view.frame = bounds
+            view.setBoundsOrigin(bounds.origin)
         }
-    }
-
-    private func placeFilm() {
-        guard let film, let ink else { return }
-        film.frame = imageRect
-        film.show(CGRect(origin: CGPoint(x: -frameOrigin.x, y: -frameOrigin.y), size: capture.size))
-        ink.frame = bounds
-        ink.setBoundsOrigin(bounds.origin)
-        ink.needsDisplay = true
+        film?.frame = imageRect
+        film?.show(CGRect(origin: CGPoint(x: -frameOrigin.x, y: -frameOrigin.y), size: capture.size))
     }
 
     private func share(of mark: Annotation) -> CGFloat { presence?(mark) ?? 1 }
@@ -337,27 +325,25 @@ final class EditorCanvasView: NSView {
         return Self.isSame(frame, CGRect(origin: .zero, size: capture.size)) ? nil : frame
     }
 
-    private func paintOverFilm(in ctx: CGContext) {
-        ctx.saveGState()
-        ctx.clip(to: imageRect)
-        for mark in inDrawingOrder + [unfinished].compactMap({ $0 }) {
-            guard !mark.staysInPicture else {
-                // Its edge, while it is drawn.
-                if mark === unfinished, mark is BlurAnnotation { mark.draw(in: ctx, imageSize: image.size) }
-                continue
-            }
+    /// The marks that are there now, each as much as it is.
+    private var inkOverFilm: [Ink] {
+        (inDrawingOrder + [unfinished].compactMap { $0 }).compactMap { mark in
+            // What stays in the picture is in the film.
             let share = mark === unfinished ? 1 : share(of: mark)
-            guard share > 0 else { continue }
-            ctx.saveGState()
-            if share < 1 {
-                ctx.setAlpha(share)
-                ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            guard !mark.staysInPicture, share > 0 else { return nil }
+            return Ink(area: imageRect) { [self] rect in
+                // A crop changes how much of a mark is left, not the mark.
+                mark.look(in: rect).map { .painted(Self.number($0, share, imageRect.intersection(rect))) } ?? .nothing
+            } draw: { [self] ctx in
+                ctx.clip(to: imageRect)
+                if share < 1 {
+                    ctx.setAlpha(share)
+                    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+                }
+                mark.draw(in: ctx, imageSize: image.size)
+                if share < 1 { ctx.endTransparencyLayer() }
             }
-            mark.draw(in: ctx, imageSize: image.size)
-            if share < 1 { ctx.endTransparencyLayer() }
-            ctx.restoreGState()
-        }
-        ctx.restoreGState()
+        } + edgeInk
     }
 
     /// Shows this part of the film. The marks keep their place on it.
@@ -425,6 +411,7 @@ final class EditorCanvasView: NSView {
     init(image: NSImage) {
         self.image = image
         self.capture = image
+        pixels = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
         let margin = Self.contentMargin
         super.init(frame: NSRect(
             x: 0, y: 0,
@@ -434,6 +421,11 @@ final class EditorCanvasView: NSView {
         // Shift coordinates so (0,0) stays the image's bottom-left corner -
         // all annotation math remains in image space.
         setBoundsOrigin(NSPoint(x: -margin, y: -margin))
+        for (view, layers) in [(below, [ground, paper.layer]), (above, [ink.layer])] {
+            layers.forEach { view.layer?.addSublayer($0) }
+            addSubview(view)
+        }
+        placeLayers()
     }
 
     /// The image's rect in canvas coordinates.
@@ -442,7 +434,7 @@ final class EditorCanvasView: NSView {
     }
 
     /// One point of the screen, at the present zoom.
-    var screenPoint: CGFloat { 1 / max(enclosingScrollView?.magnification ?? 1, 0.01) }
+    var screenPoint: CGFloat { 1 / max(heldZoom ?? enclosingScrollView?.magnification ?? 1, 0.01) }
 
     /// Large pictures are seen from further away, so new marks are larger
     /// there. Not wider than fits a long, narrow page.
@@ -462,13 +454,22 @@ final class EditorCanvasView: NSView {
         return pictureRect.insetBy(dx: -framePadding, dy: -framePadding)
     }
 
-    /// Pixels per point.
-    private lazy var pixelScale = Self.pixelScale(of: image)
+    /// The pixels of `image`. Nil over a film.
+    private var pixels: CGImage?
+    private lazy var pixelSpace = pixels.map(Self.space) ?? ImageEncoder.sRGB
 
-    private static func pixelScale(of image: NSImage) -> CGFloat {
-        guard image.size.width > 0, let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return 1 }
-        return CGFloat(cgImage.width) / image.size.width
+    /// The picture made half as large, `half` times, while no more of it is shown.
+    private var smaller: (image: CGImage, half: Int, edition: Int)?
+
+    /// The colors of a picture, if 8 bits can hold them.
+    private static func space(of image: CGImage) -> CGColorSpace {
+        guard let own = image.colorSpace, own.model == .rgb, CGContext(
+            data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0, space: own, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) != nil else { return ImageEncoder.sRGB }
+        return own
     }
+    /// Pixels per point.
+    private var pixelScale: CGFloat { pixels.map { CGFloat($0.width) / max(image.size.width, 1) } ?? 1 }
 
     /// Whole pixels, or the picture would land between them and get soft.
     private var framePadding: CGFloat {
@@ -497,10 +498,9 @@ final class EditorCanvasView: NSView {
         guard let rect = windowRect else { return nil }
         if let windowPictureCache { return windowPictureCache }
         let scale = pixelScale
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
-              let window = cgImage.cropping(to: CGRect(
-                  x: rect.minX * scale, y: CGFloat(cgImage.height) - rect.maxY * scale, width: rect.width * scale, height: rect.height * scale
-              )) else { return nil }
+        guard let pixels, let window = pixels.cropping(to: CGRect(
+            x: rect.minX * scale, y: CGFloat(pixels.height) - rect.maxY * scale, width: rect.width * scale, height: rect.height * scale
+        )) else { return nil }
         windowPictureCache = CaptureBackground.withoutShadow(window)
         return windowPictureCache
     }
@@ -514,16 +514,16 @@ final class EditorCanvasView: NSView {
     /// True when any pixel is see-through: a removed background, a window with
     /// its shadow or only its round corners. Drawn over a checkerboard, and
     /// growth fill is skipped.
-    private(set) lazy var imageHasTransparency: Bool = Self.hasTransparency(image)
+    private(set) lazy var imageHasTransparency: Bool = pixels.map { PictureStrips($0).hasTransparency } ?? false
 
     static func hasTransparency(_ image: NSImage) -> Bool {
-        image.cgImage(forProposedRect: nil, context: nil, hints: nil).map(ImageEncoder.hasTransparency) ?? false
+        image.cgImage(forProposedRect: nil, context: nil, hints: nil).map { PictureStrips($0).hasTransparency } ?? false
     }
 
     /// Fill for canvas area exposed by overhanging annotations, the
     /// dominant color of the image's border, so the growth looks like the
     /// screenshot simply continues (a white page grows white).
-    private lazy var edgeFillColor: NSColor = Self.dominantEdgeColor(of: image)
+    private lazy var edgeFillColor: NSColor = pixels.map(Self.dominantEdgeColor) ?? .white
 
     /// The rect the export will cover: the picture plus the ink of marks that
     /// hang over its edge.
@@ -609,8 +609,7 @@ final class EditorCanvasView: NSView {
     /// Dominant border color: histogram of a quantized 1-ring of edge pixels
     /// from a downscaled copy; the mode wins, and in it the most common color:
     /// an average beside a white page would not be quite white.
-    static func dominantEdgeColor(of image: NSImage) -> NSColor {
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return .white }
+    static func dominantEdgeColor(of cgImage: CGImage) -> NSColor {
         let side = 64
         var buffer = [UInt8](repeating: 0, count: side * side * 4)
         guard let ctx = CGContext(
@@ -620,7 +619,7 @@ final class EditorCanvasView: NSView {
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return .white }
         ctx.interpolationQuality = .low
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: side, height: side))
+        ctx.draw(ImageEncoder.tiny(cgImage, width: side, height: side, quality: .low), in: CGRect(x: 0, y: 0, width: side, height: side))
 
         var histogram: [UInt32: [UInt32: Int]] = [:]
         func sample(_ x: Int, _ y: Int) {
@@ -792,106 +791,369 @@ final class EditorCanvasView: NSView {
         NSCursor.arrow.set()
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        if !isOverFilm { drawAll() }
+    // MARK: - Showing
+
+    /// What is on the canvas, in layers: the background, the picture with its
+    /// covers, and the marks with everything that a hand takes hold of. The
+    /// picture and the marks are on squares (see `TileSheet`). A film lies
+    /// between the two.
+    private let ground = CALayer(), paper = TileSheet(), ink = TileSheet()
+    private let below = LayerView(), above = LayerView()
+
+    override var wantsUpdateLayer: Bool { true }
+
+    /// `needsDisplay` ends here, and so does every step of scrolling and zooming.
+    override func updateLayer() {
+        guard let window else { return }
+        let density = window.backingScaleFactor, scale = convert(CGSize(width: 1, height: 1), to: nil).width * density
+        let area = visibleRect.insetBy(dx: -1, dy: -1).intersection(bounds)
+        guard scale > 0, !area.isNull else { return }
+        let held = holdScale(scale)
+        heldZoom = held / density
+        defer { heldZoom = nil }
+        ResizeHandle.unit = controlUnit
+        prepare()
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        // On whole pixels of the screen, or letters get soft.
+        let corner = convert(CGPoint.zero, to: nil), isStill = held == scale
+        let place = isStill ? CGPoint(x: ((corner.x * density).rounded() - corner.x * density) / scale, y: ((corner.y * density).rounded() - corner.y * density) / scale) : .zero
+        for layer in [paper.layer, ink.layer] where layer.position != place { layer.position = place }
+
+        let content = expandedContentRect(includeTemp: true)
+        if !isOverFilm {
+            showGround(content, at: place)
+            // Half the size, a quarter and so on: smaller than that would lose
+            // thin lines when the graphics chip shrinks it.
+            let half = max(0, Int(floor(log2(pixelScale / scale))))
+            if smaller?.half != half || smaller?.edition != edition {
+                smaller = half == 0 ? nil : pixels.flatMap { PictureStrips($0, space: pixelSpace).halved(half) }.map { ($0, half, edition) }
+            }
+            paper.show([paperInk(content)], in: area.intersection(content), scale: pixelScale / CGFloat(1 << half), space: pixelSpace, appearance: effectiveAppearance)
+        }
+        ink.show(inks(content), in: area, scale: held, space: Self.wide, appearance: effectiveAppearance)
     }
 
-    fileprivate func drawAll() {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        ResizeHandle.unit = controlUnit
+    /// As much color as a screen has. Not the profile of this screen: macOS would
+    /// read that again for each square.
+    private static let wide = CGColorSpace(name: CGColorSpace.displayP3)!
 
-        // Live preview of the grown canvas: overhanging annotations extend
-        // the image with its own border color, Shottr-style. Transparent
-        // images get a checkerboard instead, and no color fill.
-        if isOverFilm { paintOverFilm(in: ctx) } else {
-            let content = expandedContentRect(includeTemp: true)
-            if imageHasTransparency, background == .none { drawCheckerboard(in: content, ctx: ctx) }
-            paint(content, in: ctx, temp: unfinished)
+    /// While it zooms, the marks are only shown larger or smaller, and painted
+    /// again when that starts to show or when it is over.
+    private func holdScale(_ scale: CGFloat) -> CGFloat {
+        let now = CACurrentMediaTime()
+        if let zoomed, abs(zoomed.scale / scale - 1) < 0.0001 {
+            guard now - zoomed.time < 0.1 else { return scale }
+        } else {
+            let isFirst = zoomed == nil
+            zoomed = (scale, isFirst ? 0 : now)
+            guard !isFirst else { return scale }
         }
+        guard ink.scale > 0, (0.8...1.25).contains(scale / ink.scale) else { return scale }
+        settling?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.needsDisplay = true }
+        settling = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.11, execute: work)
+        return ink.scale
+    }
+    /// The last zoom, and when it came.
+    private var zoomed: (scale: CGFloat, time: CFTimeInterval)?
+    private var settling: DispatchWorkItem?
+    /// What the marks are painted for, while that is not the zoom.
+    private var heldZoom: CGFloat?
 
-        // Arrow/line handles are always visible (dimmed until selected);
-        // shape handles appear on selection. Hidden while cropping.
-        if case .crop = mode {} else {
-            for annotation in reachable where hasHandles(annotation) {
-                // What the line below is about. Arrows and lines have handles that say it.
-                if isOverFilm, !annotation.isSelected, !(annotation is ArrowAnnotation || annotation is LineAnnotation) {
-                    ctx.strokeThinFrame((annotation.staysInPicture ? annotation.bounds : annotation.inkBounds).insetBy(dx: -4 * screenPoint, dy: -4 * screenPoint), radius: 5, alpha: 0.45, unit: screenPoint)
-                }
-                ctx.saveGState()
-                if !annotation.isSelected { ctx.setAlpha(0.55) }
-                annotation.drawHandles(in: ctx)
-                ctx.restoreGState()
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
+        guard window != nil else {
+            ground.contents = nil
+            (groundLook, smaller) = (nil, nil)
+            paper.clear()
+            ink.clear()
+            return
+        }
+        // Scrolling and zooming.
+        if let clip = enclosingScrollView?.contentView {
+            NotificationCenter.default.addObserver(self, selector: #selector(viewMoved), name: NSView.boundsDidChangeNotification, object: clip)
+        }
+        needsDisplay = true
+    }
+
+    @objc private func viewMoved() { needsDisplay = true }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsDisplay = true
+    }
+
+    /// Colors of macOS are others in a dark window.
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        paper.clear()
+        ink.clear()
+        needsDisplay = true
+    }
+
+    private static func number<each Part: Hashable>(_ parts: repeat each Part) -> Int {
+        var hasher = Hasher()
+        repeat hasher.combine(each parts)
+        return hasher.finalize()
+    }
+
+    /// The background has no detail, so a small picture of it is enough.
+    private func showGround(_ content: CGRect, at place: CGPoint) {
+        guard background != .none else {
+            (ground.contents, groundLook) = (nil, nil)
+            return
+        }
+        let frame = content.insetBy(dx: -framePadding, dy: -framePadding), look = Self.number(background.id, content, frame, pictureLook)
+        ground.frame = frame.offsetBy(dx: place.x, dy: place.y)
+        guard look != groundLook else { return }
+        groundLook = look
+        let scale = min(0.5, 800 / max(frame.width, frame.height)), width = max(1, Int((frame.width * scale).rounded(.up))), height = max(1, Int((frame.height * scale).rounded(.up)))
+        guard let ctx = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: ImageEncoder.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return }
+        ctx.scaleBy(x: CGFloat(width) / frame.width, y: CGFloat(height) / frame.height)
+        ctx.translateBy(x: -frame.minX, y: -frame.minY)
+        paintBackground(content, in: ctx)
+        ground.contents = ctx.makeImage()
+    }
+    private var groundLook: Int?
+
+    /// Another number for every other picture.
+    private var pictureLook: Int { Self.number(edition, background == .none, shadowMargin, frameOrigin) }
+    private var edition = 0
+
+    private func paperInk(_ content: CGRect) -> Ink {
+        let marks = inDrawingOrder + [unfinished].compactMap { $0 }, inPaper = marks.filter { $0 is TranslationPatchAnnotation || $0 is BlurAnnotation }
+        let picture = pictureLook, radius: CGFloat = isCard ? 14 : 0, squares = hasSquares ? content.origin : nil
+        return Ink(area: content) { rect in
+            // Only near its edges it matters how large the whole is.
+            .painted(Self.number(picture, content.intersection(rect.insetBy(dx: -radius, dy: -radius)), squares, inPaper.map { $0.look(in: rect) }))
+        } draw: { [self] ctx in
+            clipToCard(content, in: ctx)
+            paintPicture(content, in: ctx, marks: marks, squares: true)
+        }
+    }
+
+    /// Everything above the picture, the lowest first.
+    private func inks(_ content: CGRect) -> [Ink] {
+        (isOverFilm ? inkOverFilm : inkOverPicture(content)) + handleInk + overlayInk
+    }
+
+    private func inkOverPicture(_ content: CGRect) -> [Ink] {
+        let all = inDrawingOrder + [unfinished].compactMap { $0 }, marks = all.filter { !($0 is BlurAnnotation || $0 is TranslationPatchAnnotation) }
+        var inks: [Ink] = []
+        // A highlight mixes with what is under it, so there the picture is
+        // painted here as well.
+        let highlights = marks.filter(\.staysInPicture).map { $0.bounds.intersection(pictureRect) }.filter { !$0.isEmpty }
+        if let first = highlights.first {
+            let paper = paperInk(content), background = Self.number(background.id, backgroundPadding, content)
+            inks.append(Ink(area: highlights.dropFirst().reduce(first) { $0.union($1) }) { rect in
+                let parts = highlights.map { $0.intersection(rect) }
+                return parts.allSatisfy(\.isEmpty) ? .nothing : .painted(Self.number(parts, paper.look(rect), background))
+            } draw: { [self] ctx in
+                // Whole pixels, or their edge would be seen.
+                let pixel = 1 / abs(ctx.ctm.a)
+                ctx.clip(to: highlights.map { CGRect(x: ($0.minX / pixel).rounded(.down) * pixel, y: ($0.minY / pixel).rounded(.down) * pixel, width: (($0.maxX / pixel).rounded(.up) - ($0.minX / pixel).rounded(.down)) * pixel, height: (($0.maxY / pixel).rounded(.up) - ($0.minY / pixel).rounded(.down)) * pixel) })
+                // The way the graphics chip shrinks the picture beside it.
+                ctx.interpolationQuality = abs(ctx.ctm.a) >= pixelScale / 2 ? .low : .high
+                paintBackground(content, in: ctx)
+                paper.draw(ctx)
+            })
+        }
+        for mark in marks {
+            inks.append(Ink(area: content) { rect in
+                mark.look(in: rect).map { .painted(Self.number($0, content.intersection(rect.insetBy(dx: -14, dy: -14)), self.isCard)) } ?? .nothing
+            } draw: { [self] ctx in
+                clipToCard(content, in: ctx)
+                ctx.clip(to: content)
+                paint(mark, in: ctx)
+            })
+        }
+        return inks + edgeInk
+    }
+
+    /// The edge of a cover, while it is drawn.
+    private var edgeInk: [Ink] {
+        guard let cover = unfinished as? BlurAnnotation else { return [] }
+        return [Ink(area: cover.bounds.insetBy(dx: -1, dy: -1)) { rect in
+            cover.bounds.contains(rect.insetBy(dx: -1, dy: -1)) ? .nothing : .painted(Self.number(cover.bounds))
+        } draw: { [self] in cover.draw(in: $0, imageSize: image.size) }]
+    }
+
+    /// Arrow/line handles are always visible (dimmed until selected); shape
+    /// handles appear on selection. Hidden while cropping.
+    private var handleInk: [Ink] {
+        if case .crop = mode { return [] }
+        let unit = screenPoint, dot = ResizeHandle.unit
+        return reachable.filter(hasHandles).compactMap { mark in
+            // What the line below is about. Arrows and lines have handles that say it.
+            let frame = isOverFilm && !mark.isSelected && !(mark is ArrowAnnotation || mark is LineAnnotation)
+                ? (mark.staysInPicture ? mark.bounds : mark.inkBounds).insetBy(dx: -4 * unit, dy: -4 * unit) : nil
+            let spots = mark.handleSpots.map { $0.insetBy(dx: -dot, dy: -dot) } + (frame?.edges(3 * unit) ?? [])
+            guard let first = spots.first else { return nil }
+            return Ink(area: spots.reduce(first) { $0.union($1) }) { rect in
+                let here = spots.filter(rect.intersects)
+                return here.isEmpty ? .nothing : .painted(Self.number(here, mark.isSelected, unit))
+            } draw: { ctx in
+                if let frame { ctx.strokeThinFrame(frame, radius: 5, alpha: 0.45, unit: unit) }
+                if !mark.isSelected { ctx.setAlpha(0.55) }
+                mark.drawHandles(in: ctx)
             }
         }
+    }
 
-        if case .crop = mode, let rect = cropRect {
-            drawCropOverlay(rect, in: ctx)
-        }
-
-        if isTextSelectionActive {
-            drawTextSelectionOverlay(in: ctx)
-        }
-
+    /// Boxes, signs and shades for what somebody is doing now.
+    private var overlayInk: [Ink] {
+        var inks: [Ink] = []
+        if case .crop = mode, let rect = cropRect { inks += cropInk(rect) }
+        if isTextSelectionActive { inks += textSelectionInk }
         if activeHandle == .strokeControl, let annotation = activeAnnotation {
-            drawStrokeWidthLabel(for: annotation)
+            let dot = annotation.strokeControlPoint
+            inks.append(Ink(CGRect(x: dot.x, y: dot.y - 20, width: 120, height: 40), Self.number(dot, annotation.strokeWidth)) { [self] _ in drawStrokeWidthLabel(for: annotation) })
         }
         if let typedText {
             // Where the typing goes.
-            ctx.strokeThinFrame(typedText.bounds.insetBy(dx: -6 * screenPoint, dy: -4 * screenPoint), radius: 5, alpha: 0.6, unit: screenPoint)
+            let unit = screenPoint, frame = typedText.bounds.insetBy(dx: -6 * unit, dy: -4 * unit)
+            inks.append(Ink(frame.insetBy(dx: -3 * unit, dy: -3 * unit), Self.number(frame, unit)) { $0.strokeThinFrame(frame, radius: 5, alpha: 0.6, unit: unit) })
         }
-        if let landing { drawLanding(landing, in: ctx) }
+        if let landing, let frame = landingFrame(landing) {
+            let unit = screenPoint
+            inks.append(Ink(frame.insetBy(dx: -8 * unit, dy: -8 * unit), Self.number(frame, unit)) { [self] in drawLanding(frame, unit: unit, in: $0) })
+        }
+        if isPickingActive { inks += pickInk }
+        return inks
+    }
 
-        if isPickingActive {
-            drawPickOverlay(in: ctx)
+    /// All of it at once, for whoever asks for a drawing of the window.
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        ResizeHandle.unit = controlUnit
+        prepare()
+        let content = expandedContentRect(includeTemp: true)
+        if !isOverFilm { paint(content, in: ctx, temp: unfinished, squares: true) }
+        for ink in (isOverFilm ? inkOverFilm : []) + handleInk + overlayInk {
+            ctx.saveGState()
+            ink.draw(ctx)
+            ctx.restoreGState()
         }
     }
 
-    /// Everything a person gets: background, shadow, picture and marks. The
-    /// canvas and the exported file both come from here, so they are the same.
-    private func paint(_ content: CGRect, in ctx: CGContext, temp: Annotation? = nil) {
-        let isCard = background != .none && !imageHasTransparency
-        ctx.saveGState()
-        if background != .none {
-            // The shadow of the card, or of the shape of a see-through picture.
-            let card = isCard ? content : pictureRect
-            background.fill(content.insetBy(dx: -framePadding, dy: -framePadding), shadow: shadow(of: card), of: card, in: ctx)
-            if isCard {
-                ctx.addPath(CaptureBackground.cardPath(content))
-                ctx.clip()
-            }
+    #if DEBUG
+    /// What is on the squares now, and what should be there.
+    func testShown() -> (shown: CGImage, right: CGImage, area: CGRect)? {
+        window?.displayIfNeeded()
+        CATransaction.flush()
+        // On whole pixels of the squares.
+        let scale = ink.scale, seen = visibleRect.intersection(bounds).applying(CGAffineTransform(scaleX: scale, y: scale)).integral
+        let area = seen.applying(CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
+        func picture(_ draw: (CGContext) -> Void) -> CGImage? {
+            guard let ctx = CGContext(
+                data: nil, width: Int((area.width * scale).rounded()), height: Int((area.height * scale).rounded()), bitsPerComponent: 8, bytesPerRow: 0,
+                space: ink.space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return nil }
+            ctx.scaleBy(x: scale, y: scale)
+            ctx.translateBy(x: -area.minX, y: -area.minY)
+            draw(ctx)
+            return ctx.makeImage()
         }
+        // Mixed in the colors of the screen, as macOS does it.
+        guard let paper = paper.testPicture(area, scale: scale), let marks = ink.testPicture(area, scale: scale), let shown = picture({ ctx in
+            ctx.interpolationQuality = .high
+            if let contents = ground.contents { ctx.draw(contents as! CGImage, in: ground.frame) }
+            ctx.interpolationQuality = .none
+            ctx.draw(paper, in: area)
+            ctx.draw(marks, in: area)
+        }), let right = picture({ ctx in
+            ctx.interpolationQuality = .high
+            let before = NSGraphicsContext.current
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+            effectiveAppearance.performAsCurrentDrawingAppearance { draw(bounds) }
+            NSGraphicsContext.current = before
+        }) else { return nil }
+        return (shown, right, area)
+    }
+    var testTiles: (paper: Int, ink: Int) { (paper.testCount, ink.testCount) }
+    var testInkScale: CGFloat { ink.scale }
+    #endif
+
+    // MARK: - Painting
+
+    /// Everything a person gets: background, shadow, picture and marks. The
+    /// canvas and the exported file both come from these steps, so they are the
+    /// same. `squares` stand for what is see-through.
+    private func paint(_ content: CGRect, in ctx: CGContext, temp: Annotation? = nil, squares: Bool = false) {
+        let marks = inDrawingOrder + [temp].compactMap { $0 }
+        ctx.saveGState()
+        paintBackground(content, in: ctx)
+        clipToCard(content, in: ctx)
+        paintPicture(content, in: ctx, marks: marks, squares: squares)
+        ctx.clip(to: content)
+        for mark in marks where !(mark is BlurAnnotation || mark is TranslationPatchAnnotation) { paint(mark, in: ctx) }
+        if let temp = temp as? BlurAnnotation { temp.draw(in: ctx, imageSize: image.size) }
+        ctx.restoreGState()
+    }
+
+    /// The picture is a card with round corners.
+    private var isCard: Bool { background != .none && !imageHasTransparency }
+    private var hasSquares: Bool { imageHasTransparency && background == .none }
+
+    private func clipToCard(_ content: CGRect, in ctx: CGContext) {
+        guard isCard else { return }
+        ctx.addPath(CaptureBackground.cardPath(content))
+        ctx.clip()
+    }
+
+    private func paintBackground(_ content: CGRect, in ctx: CGContext) {
+        guard background != .none else { return }
+        // The shadow of the card, or of the shape of a see-through picture.
+        let card = isCard ? content : pictureRect
+        background.fill(content.insetBy(dx: -framePadding, dy: -framePadding), shadow: shadow(of: card), of: card, in: ctx)
+    }
+
+    /// The picture with what hides a part of it: translations and covers. They
+    /// are always painted together, so the original is never seen without them.
+    private func paintPicture(_ content: CGRect, in ctx: CGContext, marks: [Annotation], squares: Bool = false) {
+        let here = ctx.boundingBoxOfClipPath
+        guard let pixels, !here.isEmpty else { return }
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        if squares, hasSquares { drawCheckerboard(in: content, ctx: ctx) }
         if !imageHasTransparency, content != imageRect {
             ctx.setFillColor(edgeFillColor.cgColor)
             ctx.fill(content)
         }
-
-        let marks = inDrawingOrder + [temp].compactMap { $0 }
-        let covers = Self.covers(in: marks)
+        let covers = Self.covers(in: marks).filter { $0.look(in: here) != nil }
         // A cover replaces what is under it. In its own layer, or it would
         // take away the background as well.
         let isLayered = imageHasTransparency && !covers.isEmpty
         if isLayered { ctx.beginTransparencyLayer(in: content, auxiliaryInfo: nil) }
         if background != .none, let window = windowPicture {
             ctx.draw(window, in: pictureRect)
+        } else if let smaller, smaller.edition == edition, abs(abs(ctx.ctm.a) * CGFloat(1 << smaller.half) / pixelScale - 1) < 0.0001 {
+            // Its last pixels can stand for a little more than the picture has.
+            let step = CGFloat(1 << smaller.half) / pixelScale
+            ctx.clip(to: imageRect)
+            ctx.draw(smaller.image, in: CGRect(x: 0, y: 0, width: CGFloat(smaller.image.width) * step, height: CGFloat(smaller.image.height) * step))
         } else {
-            image.draw(in: imageRect)
+            ctx.draw(pixels, in: imageRect)
         }
         ctx.clip(to: content)
-        for case let patch as TranslationPatchAnnotation in marks { patch.draw(in: ctx, imageSize: image.size) }
+        for case let patch as TranslationPatchAnnotation in marks where patch.look(in: here) != nil { patch.draw(in: ctx, imageSize: image.size) }
         for cover in covers {
-            inPicture(ctx) { draw(cover, in: ctx, replacing: isLayered, cached: cover !== temp) }
+            inPicture(ctx) { draw(cover, in: ctx, replacing: isLayered) }
         }
-        if isLayered {
-            ctx.endTransparencyLayer()
-            ctx.clip(to: content)
-        }
+        if isLayered { ctx.endTransparencyLayer() }
+    }
 
-        for mark in marks where !(mark is BlurAnnotation || mark is TranslationPatchAnnotation) {
-            guard mark.staysInPicture else { mark.draw(in: ctx, imageSize: image.size); continue }
-            inPicture(ctx) { mark.draw(in: ctx, imageSize: image.size) }
-        }
-        if let temp = temp as? BlurAnnotation { temp.draw(in: ctx, imageSize: image.size) }
-        ctx.restoreGState()
+    private func paint(_ mark: Annotation, in ctx: CGContext) {
+        guard mark.staysInPicture else { return mark.draw(in: ctx, imageSize: image.size) }
+        inPicture(ctx) { mark.draw(in: ctx, imageSize: image.size) }
     }
 
     private func inPicture(_ ctx: CGContext, _ body: () -> Void) {
@@ -903,7 +1165,7 @@ final class EditorCanvasView: NSView {
 
     private func shadow(of card: CGRect) -> CGImage? {
         if let shadowCache, shadowCache.card == card { return shadowCache.image }
-        let shape = imageHasTransparency ? windowPicture ?? image.cgImage(forProposedRect: nil, context: nil, hints: nil) : nil
+        let shape = imageHasTransparency ? windowPicture ?? pixels : nil
         shadowCache = CaptureBackground.shadow(of: shape, size: card.size).map { (card, $0) }
         return shadowCache?.image
     }
@@ -915,12 +1177,12 @@ final class EditorCanvasView: NSView {
         ctx.setFillColor(NSColor(white: 0.16, alpha: 1).cgColor)
         ctx.fill(rect)
         ctx.setFillColor(NSColor(white: 0.22, alpha: 1).cgColor)
-        let square: CGFloat = 8
-        var y = rect.minY
-        var row = 0
-        while y < rect.maxY {
-            var x = rect.minX + (row % 2 == 0 ? 0 : square)
-            while x < rect.maxX {
+        let square: CGFloat = 8, here = ctx.boundingBoxOfClipPath
+        var row = max(0, Int((here.minY - rect.minY) / square))
+        var y = rect.minY + CGFloat(row) * square
+        while y < min(rect.maxY, here.maxY) {
+            var x = rect.minX + max(0, ((here.minX - rect.minX) / square / 2).rounded(.down)) * square * 2 + (row % 2 == 0 ? 0 : square)
+            while x < min(rect.maxX, here.maxX) {
                 ctx.fill(CGRect(x: x, y: y, width: square, height: square))
                 x += square * 2
             }
@@ -930,60 +1192,75 @@ final class EditorCanvasView: NSView {
         ctx.restoreGState()
     }
 
-    private func drawPickOverlay(in ctx: CGContext) {
-        guard let targets = pickTargets else { return }
-
-        ctx.setFillColor(NSColor.black.withAlphaComponent(0.4).cgColor)
-        ctx.fill(bounds)
-
-        for (index, target) in targets.enumerated() {
-            let isHovered = hoveredPickIndex == index
-            let isPicked = pickedIndices.contains(index)
-            let accent = NSColor.white
-
-            if let mask = target.mask {
-                // Silhouette highlight: tint exactly the subject's pixels.
-                ctx.saveGState()
-                ctx.clip(to: imageRect, mask: mask)
-                if isPicked || isHovered {
-                    ctx.setFillColor(accent.withAlphaComponent(isPicked ? 0.5 : 0.35).cgColor)
-                } else {
-                    ctx.setFillColor(NSColor.white.withAlphaComponent(0.12).cgColor)
-                }
-                ctx.fill(imageRect)
-                ctx.restoreGState()
-            } else {
-                let rect = target.rect.insetBy(dx: -4, dy: -4)
-                let path = CGPath(roundedRect: rect, cornerWidth: 6, cornerHeight: 6, transform: nil)
-                ctx.addPath(path)
-                ctx.setFillColor(
-                    (isPicked || isHovered ? accent.withAlphaComponent(0.3) : NSColor.white.withAlphaComponent(0.15)).cgColor
-                )
-                ctx.fillPath()
-                ctx.addPath(path)
-                ctx.setStrokeColor((isHovered || isPicked ? accent : NSColor.white.withAlphaComponent(0.6)).cgColor)
-                ctx.setLineWidth(isHovered ? 2.5 : 1.5)
-                ctx.strokePath()
-            }
-
-            // Label badge above the target.
-            let text = target.label
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-                .foregroundColor: isHovered || isPicked ? Design.hex(0x17181B) : NSColor.white,
-            ]
-            let size = (text as NSString).size(withAttributes: attrs)
-            let badge = NSRect(
-                x: target.rect.midX - size.width / 2 - 7,
-                y: min(target.rect.maxY + 6, bounds.maxY - size.height - 10),
-                width: size.width + 14,
-                height: size.height + 6
-            )
-            let bg = NSBezierPath(roundedRect: badge, xRadius: badge.height / 2, yRadius: badge.height / 2)
-            ((isHovered || isPicked) ? NSColor.white : Design.hex(0x17181B, 0.86)).setFill()
-            bg.fill()
-            (text as NSString).draw(at: NSPoint(x: badge.origin.x + 7, y: badge.origin.y + 3), withAttributes: attrs)
+    private var pickInk: [Ink] {
+        guard let targets = pickTargets else { return [] }
+        return [shade(0.4)] + targets.enumerated().map { index, target in
+            // A silhouette can be anywhere in the picture.
+            let area = (target.mask == nil ? target.rect : imageRect).union(target.rect.insetBy(dx: -120, dy: -40))
+            let isHovered = hoveredPickIndex == index, isPicked = pickedIndices.contains(index), top = bounds.maxY
+            return Ink(area, Self.number(index, target.rect, isHovered, isPicked)) { [self] in drawPick(target, isHovered, isPicked, below: top, in: $0) }
         }
+    }
+
+    /// Dark over all of the canvas, except in `hole`.
+    private func shade(_ alpha: CGFloat, around hole: CGRect = .null) -> Ink {
+        let color = CGColor(gray: 0, alpha: alpha), area = isOverFilm && !hole.isNull ? imageRect : bounds
+        return Ink(area: area) { rect in
+            if hole.contains(rect) { return .nothing }
+            return area.contains(rect) && !hole.intersects(rect) ? .plain(color) : .painted(Self.number(hole.intersection(rect), alpha))
+        } draw: { ctx in
+            ctx.setFillColor(color)
+            ctx.addRect(area)
+            if !hole.isNull { ctx.addRect(hole) }
+            ctx.fillPath(using: .evenOdd)
+        }
+    }
+
+    private func drawPick(_ target: PickTarget, _ isHovered: Bool, _ isPicked: Bool, below top: CGFloat, in ctx: CGContext) {
+        let accent = NSColor.white
+
+        if let mask = target.mask {
+            // Silhouette highlight: tint exactly the subject's pixels.
+            ctx.saveGState()
+            ctx.clip(to: imageRect, mask: mask)
+            if isPicked || isHovered {
+                ctx.setFillColor(accent.withAlphaComponent(isPicked ? 0.5 : 0.35).cgColor)
+            } else {
+                ctx.setFillColor(NSColor.white.withAlphaComponent(0.12).cgColor)
+            }
+            ctx.fill(imageRect)
+            ctx.restoreGState()
+        } else {
+            let rect = target.rect.insetBy(dx: -4, dy: -4)
+            let path = CGPath(roundedRect: rect, cornerWidth: 6, cornerHeight: 6, transform: nil)
+            ctx.addPath(path)
+            ctx.setFillColor(
+                (isPicked || isHovered ? accent.withAlphaComponent(0.3) : NSColor.white.withAlphaComponent(0.15)).cgColor
+            )
+            ctx.fillPath()
+            ctx.addPath(path)
+            ctx.setStrokeColor((isHovered || isPicked ? accent : NSColor.white.withAlphaComponent(0.6)).cgColor)
+            ctx.setLineWidth(isHovered ? 2.5 : 1.5)
+            ctx.strokePath()
+        }
+
+        // Label badge above the target.
+        let text = target.label
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+            .foregroundColor: isHovered || isPicked ? Design.hex(0x17181B) : NSColor.white,
+        ]
+        let size = (text as NSString).size(withAttributes: attrs)
+        let badge = NSRect(
+            x: target.rect.midX - size.width / 2 - 7,
+            y: min(target.rect.maxY + 6, top - size.height - 10),
+            width: size.width + 14,
+            height: size.height + 6
+        )
+        let bg = NSBezierPath(roundedRect: badge, xRadius: badge.height / 2, yRadius: badge.height / 2)
+        ((isHovered || isPicked) ? NSColor.white : Design.hex(0x17181B, 0.86)).setFill()
+        bg.fill()
+        (text as NSString).draw(at: NSPoint(x: badge.origin.x + 7, y: badge.origin.y + 3), withAttributes: attrs)
     }
 
     private func drawStrokeWidthLabel(for annotation: Annotation) {
@@ -1001,19 +1278,56 @@ final class EditorCanvasView: NSView {
         (text as NSString).draw(at: NSPoint(x: labelRect.origin.x + 6, y: labelRect.origin.y + 3), withAttributes: attrs)
     }
 
-    private func drawCropOverlay(_ rect: CGRect, in ctx: CGContext) {
+    private func cropInk(_ rect: CGRect) -> [Ink] {
         // Never trust the rect: CGRect.null or NaN dimensions reach AppKit
         // as non-finite bezier points, which throw and take the app down.
         guard !rect.isNull, rect.origin.x.isFinite, rect.origin.y.isFinite,
-              rect.width.isFinite, rect.height.isFinite else { return }
+              rect.width.isFinite, rect.height.isFinite else { return [] }
+        let unit = controlUnit, look = Self.number(rect, unit)
+        // The lines of the box, and the two in each direction inside of it.
+        let thirds = [1, 2].flatMap { i -> [CGRect] in [
+            CGRect(x: rect.minX + rect.width * i / 3 - unit, y: rect.minY, width: 2 * unit, height: rect.height),
+            CGRect(x: rect.minX, y: rect.minY + rect.height * i / 3 - unit, width: rect.width, height: 2 * unit),
+        ] }
+        let lines = rect.edges(6 * unit) + thirds
+        // Everything outside the crop region is dark.
+        var inks = [shade(0.5, around: rect), Ink(area: rect.insetBy(dx: -6 * unit, dy: -6 * unit)) { tile in
+            lines.contains { $0.intersects(tile) } ? .painted(look) : .nothing
+        } draw: { [self] in drawCropFrame(rect, in: $0) }]
 
-        // Dim everything outside the crop region.
-        ctx.saveGState()
-        ctx.setFillColor(NSColor.black.withAlphaComponent(0.5).cgColor)
-        ctx.addRect(isOverFilm ? imageRect : bounds)
-        ctx.addRect(rect)
-        ctx.fillPath(using: .evenOdd)
+        // Size label above the box (the action bar owns the space below).
+        let shown = cropSize?(rect.offsetBy(dx: frameOrigin.x, dy: frameOrigin.y)) ?? rect.size
+        let text = "\(Int(shown.width)) × \(Int(shown.height))"
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11 * unit, weight: .medium),
+            .foregroundColor: NSColor.white,
+        ]
+        let size = (text as NSString).size(withAttributes: attrs)
+        var labelY = rect.maxY + 14 * unit
+        if labelY + size.height > controlRoom.maxY - 4 * unit { labelY = rect.maxY - size.height - 14 * unit }
+        let labelRect = NSRect(
+            x: max(bounds.minX + 4, min(rect.midX - size.width / 2 - 8 * unit, bounds.maxX - size.width - 20)),
+            y: labelY,
+            width: size.width + 16 * unit,
+            height: size.height + 6 * unit
+        )
+        inks.append(Ink(labelRect.insetBy(dx: -unit, dy: -unit), Self.number(labelRect, text)) { _ in
+            let bg = NSBezierPath(roundedRect: labelRect, xRadius: labelRect.height / 2, yRadius: labelRect.height / 2)
+            NSColor.black.withAlphaComponent(0.75).setFill()
+            bg.fill()
+            (text as NSString).draw(
+                at: NSPoint(x: labelRect.origin.x + 8 * unit, y: labelRect.origin.y + 3 * unit),
+                withAttributes: attrs
+            )
+        })
+        if let buttons = cropButtonRects() {
+            let all = buttons.cancel.union(buttons.apply), hovered = hoveredCropButton
+            inks.append(Ink(all.insetBy(dx: -2 * unit, dy: -2 * unit), Self.number(all, hovered, canShowWhole), hasSymbols: true) { [self] _ in drawCropButtons() })
+        }
+        return inks
+    }
 
+    private func drawCropFrame(_ rect: CGRect, in ctx: CGContext) {
         // Border + rule-of-thirds grid.
         let unit = controlUnit
         ctx.setStrokeColor(NSColor.white.cgColor)
@@ -1073,33 +1387,6 @@ final class EditorCanvasView: NSView {
             }
             ctx.strokePath()
         }
-        ctx.restoreGState()
-
-        // Size label above the box (the action bar owns the space below).
-        let shown = cropSize?(rect.offsetBy(dx: frameOrigin.x, dy: frameOrigin.y)) ?? rect.size
-        let text = "\(Int(shown.width)) × \(Int(shown.height))"
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 11 * unit, weight: .medium),
-            .foregroundColor: NSColor.white,
-        ]
-        let size = (text as NSString).size(withAttributes: attrs)
-        var labelY = rect.maxY + 14 * unit
-        if labelY + size.height > controlRoom.maxY - 4 * unit { labelY = rect.maxY - size.height - 14 * unit }
-        let labelRect = NSRect(
-            x: max(bounds.minX + 4, min(rect.midX - size.width / 2 - 8 * unit, bounds.maxX - size.width - 20)),
-            y: labelY,
-            width: size.width + 16 * unit,
-            height: size.height + 6 * unit
-        )
-        let bg = NSBezierPath(roundedRect: labelRect, xRadius: labelRect.height / 2, yRadius: labelRect.height / 2)
-        NSColor.black.withAlphaComponent(0.75).setFill()
-        bg.fill()
-        (text as NSString).draw(
-            at: NSPoint(x: labelRect.origin.x + 8 * unit, y: labelRect.origin.y + 3 * unit),
-            withAttributes: attrs
-        )
-
-        drawCropButtons()
     }
 
     /// Where the covers are. When this changes, what was read before from the
@@ -1110,11 +1397,12 @@ final class EditorCanvasView: NSView {
     /// that reads the picture reads this one, or it gives away what is hidden.
     func coveredImage(translated: Bool = false) -> NSImage {
         let covers = Self.covers(in: annotations), patches = translated ? annotations.filter { $0 is TranslationPatchAnnotation } : []
-        guard !covers.isEmpty || !patches.isEmpty, let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+        guard !covers.isEmpty || !patches.isEmpty, let cgImage = pixels,
               let ctx = CGContext(
                   data: nil, width: cgImage.width, height: cgImage.height, bitsPerComponent: 8, bytesPerRow: 0,
                   space: ImageEncoder.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
               ) else { return image }
+        prepare()
         ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
         ctx.scaleBy(x: CGFloat(cgImage.width) / image.size.width, y: CGFloat(cgImage.height) / image.size.height)
         let before = NSGraphicsContext.current
@@ -1125,59 +1413,69 @@ final class EditorCanvasView: NSView {
         return ctx.makeImage().map { NSImage(cgImage: $0, size: image.size) } ?? image
     }
 
-    private func draw(_ blur: BlurAnnotation, in ctx: CGContext, replacing: Bool, cached useCache: Bool = true) {
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
-
+    /// The whole pixels that a cover hides, from the top as in a CGImage.
+    private func hiddenPixels(_ cover: BlurAnnotation, in cgImage: CGImage) -> CGRect? {
         let scaleX = CGFloat(cgImage.width) / image.size.width
         let scaleY = CGFloat(cgImage.height) / image.size.height
+        let rect = CGRect(
+            x: cover.bounds.origin.x * scaleX,
+            y: CGFloat(cgImage.height) - (cover.bounds.origin.y + cover.bounds.height) * scaleY,
+            width: cover.bounds.width * scaleX,
+            height: cover.bounds.height * scaleY
+        ).integral.intersection(CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
+        return rect.width > 0 && rect.height > 0 ? rect : nil
+    }
 
-        let imgRect = CGRect(
-            x: blur.bounds.origin.x * scaleX,
-            y: CGFloat(cgImage.height) - (blur.bounds.origin.y + blur.bounds.height) * scaleY,
-            width: blur.bounds.width * scaleX,
-            height: blur.bounds.height * scaleY
+    /// Everything that is slow to make is kept until it changes. It has to be
+    /// there before anything is painted: the squares of the canvas are painted
+    /// at the same time, and all of them read it.
+    private func prepare() {
+        guard let pixels else { return }
+        _ = (imageHasTransparency, edgeFillColor)
+        if background != .none { _ = (windowPicture, shadow(of: isCard ? expandedContentRect(includeTemp: true) : pictureRect)) }
+        for case let patch as TranslationPatchAnnotation in annotations { patch.fit() }
+        let covers = Self.covers(in: annotations + [unfinished].compactMap { $0 }).filter { !$0.isSolid }
+        for cover in covers where blur(of: cover) == nil {
+            blurs[cover.id] = hiddenPixels(cover, in: pixels).flatMap { part in
+                Self.obscured(pixels, part, block: cover.blockSize * pixelScale, isOpaque: !imageHasTransparency)
+            }.map { (cover.bounds, cover.blockSize, $0) }
+        }
+        if blurs.count > covers.count { blurs = blurs.filter { id, _ in covers.contains { $0.id == id } } }
+    }
+
+    private func blur(of cover: BlurAnnotation) -> CGImage? {
+        blurs[cover.id].flatMap { $0.bounds == cover.bounds && $0.block == cover.blockSize ? $0.image : nil }
+    }
+
+    private func draw(_ cover: BlurAnnotation, in ctx: CGContext, replacing: Bool) {
+        guard let pixels, let hidden = hiddenPixels(cover, in: pixels) else { return }
+        // The pixels and not the bounds: for a region straddling the image
+        // edge, drawing into those would stretch the in-image part.
+        let scaleX = CGFloat(pixels.width) / image.size.width, scaleY = CGFloat(pixels.height) / image.size.height
+        var drawRect = CGRect(
+            x: hidden.minX / scaleX,
+            y: (CGFloat(pixels.height) - hidden.maxY) / scaleY,
+            width: hidden.width / scaleX,
+            height: hidden.height / scaleY
         )
-
-        let clampedRect = imgRect.integral.intersection(CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
-        guard clampedRect.width > 0, clampedRect.height > 0 else { return }
-
-        // Draw into the view-space equivalent of the CLAMPED rect: for a
-        // region straddling the image edge, drawing into blur.bounds would
-        // stretch the in-image crop across the whole region.
-        let drawRect = CGRect(
-            x: clampedRect.minX / scaleX,
-            y: (CGFloat(cgImage.height) - clampedRect.maxY) / scaleY,
-            width: clampedRect.width / scaleX,
-            height: clampedRect.height / scaleY
-        )
+        // Where a pixel stands for several of the picture, it counts when one
+        // of those is hidden.
+        if abs(ctx.ctm.a) < scaleX * 0.9 { drawRect = ctx.convertToUserSpace(ctx.convertToDeviceSpace(drawRect).integral) }
         ctx.saveGState()
         defer { ctx.restoreGState() }
         // See-through places have a see-through blur, and the original must
         // not show through that.
         if replacing { ctx.setBlendMode(.copy) }
 
-        if blur.isSolid {
+        // A blur that cannot be made must hide all the same.
+        guard !cover.isSolid, let blur = blur(of: cover) else {
             // No soft edge: that would mix in what is under it.
             ctx.setShouldAntialias(false)
-            ctx.setFillColor(blur.color.withAlphaComponent(1).cgColor)
+            ctx.setFillColor((cover.isSolid ? cover.color.withAlphaComponent(1) : .gray).cgColor)
             ctx.fill(drawRect)
             return
         }
-
-        // The Gaussian blur is far too slow to re-run on every needsDisplay
-        // (each drag frame re-blurs every region); cache per annotation and
-        // invalidate on geometry/strength/base-image change.
-        let output: CGImage
-        if let cached = blurRenderCache[blur.id],
-           cached.bounds == blur.bounds, cached.block == blur.blockSize {
-            output = cached.image
-        } else {
-            guard let cropped = cgImage.cropping(to: clampedRect) else { return }
-            guard let rendered = Self.obscured(cropped, block: blur.blockSize * scaleX, isOpaque: !imageHasTransparency, context: ciContext) else { return }
-            if useCache { blurRenderCache[blur.id] = (bounds: blur.bounds, block: blur.blockSize, image: rendered) }
-            output = rendered
-        }
-        ctx.draw(output, in: drawRect)
+        ctx.draw(blur, in: drawRect)
     }
 
     /// Hides what is in `image` well enough that it cannot be read. It is
@@ -1186,28 +1484,28 @@ final class EditorCanvasView: NSView {
     /// large text readable and is easier to undo. Edges are extended outward,
     /// because a blur that fades to transparent there let the original show
     /// through.
-    static func obscured(_ image: CGImage, block: CGFloat, isOpaque: Bool, context: CIContext) -> CGImage? {
+    ///
+    /// It has no detail, so it comes back as small as it was made. It looks the
+    /// same when it is drawn as large as `image`.
+    static func obscured(_ image: CGImage, _ part: CGRect? = nil, block: CGFloat, isOpaque: Bool) -> CGImage? {
         // Large blocks are made on a small copy, where they are 8 pixels: it
         // looks the same, and a blur over the whole screen is as fast as one
         // over a word.
-        let shrink = min(1, 8 / max(4, block)), block = max(4, block) * shrink
-        let small = shrink == 1 ? image : ImageEncoder.scaled(
-            image, width: Int((CGFloat(image.width) * shrink).rounded(.up)), height: Int((CGFloat(image.height) * shrink).rounded(.up)), alpha: !isOpaque
-        )
-        let source = CIImage(cgImage: small)
-        let full = CGRect(x: 0, y: 0, width: image.width, height: image.height), extent = source.extent
-        // CIPixellate samples rather than averages, so smooth before it too.
-        let result = source.clampedToExtent()
-            .applyingGaussianBlur(sigma: Double(block * 0.5))
-            .applyingFilter("CIPixellate", parameters: [
-                kCIInputScaleKey: block,
-                kCIInputCenterKey: CIVector(x: extent.midX, y: extent.midY),
-            ])
-            .applyingGaussianBlur(sigma: Double(block * 0.6))
-            .transformed(by: CGAffineTransform(scaleX: full.width / extent.width, y: full.height / extent.height))
-            .cropped(to: full)
-        // Rounding leaves some of it at 254 of 255: a trace of the original.
-        return context.createCGImage(isOpaque ? result.settingAlphaOne(in: full) : result, from: full, format: .RGBA8, colorSpace: ImageEncoder.sRGB)
+        let part = part ?? CGRect(x: 0, y: 0, width: image.width, height: image.height), shrink = min(1, 8 / max(4, block))
+        let width = Int((part.width * shrink).rounded(.up)), height = Int((part.height * shrink).rounded(.up))
+        guard let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: ImageEncoder.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.interpolationQuality = .high
+        context.scaleBy(x: CGFloat(width) / part.width, y: CGFloat(height) / part.height)
+        // Most of the way in halves, which is much faster.
+        let times = Int(log2(1 / shrink)) - 1
+        if times > 0, let half = PictureStrips(image, part: part).halved(times) {
+            context.draw(half, in: CGRect(x: 0, y: 0, width: half.width << times, height: half.height << times))
+        } else if let own = image.cropping(to: part) {
+            context.draw(own, in: CGRect(origin: .zero, size: part.size))
+        }
+        return context.makeImage().flatMap { CoverBlur.blocks($0, side: max(4, block) * shrink, isOpaque: isOpaque) }
     }
 
     // MARK: - Mouse Events
@@ -1585,7 +1883,7 @@ final class EditorCanvasView: NSView {
         // Symmetric with enterPicking (which exits text selection): the two
         // overlay modes fight over mouseDown if both are active.
         exitPicking()
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        guard let cgImage = pixels else { return }
         let scaleX = image.size.width / CGFloat(cgImage.width)
         let scaleY = image.size.height / CGFloat(cgImage.height)
         textBlocks = pixelBlocks.map { block in
@@ -1637,31 +1935,32 @@ final class EditorCanvasView: NSView {
         needsDisplay = true
     }
 
-    private func drawTextSelectionOverlay(in ctx: CGContext) {
-        guard let blocks = textBlocks else { return }
-
-        ctx.setFillColor(NSColor.black.withAlphaComponent(0.35).cgColor)
-        ctx.fill(bounds)
-
-        for (index, block) in blocks.enumerated() {
-            let rect = block.rect.insetBy(dx: -2, dy: -2)
-            let path = CGPath(roundedRect: rect, cornerWidth: 3, cornerHeight: 3, transform: nil)
-            ctx.addPath(path)
-            if selectedTextIndices.contains(index) {
-                ctx.setFillColor(NSColor.controlAccentColor.withAlphaComponent(0.45).cgColor)
-            } else {
-                ctx.setFillColor(NSColor.white.withAlphaComponent(0.18).cgColor)
+    private var textSelectionInk: [Ink] {
+        guard let blocks = textBlocks else { return [] }
+        let chosen = selectedTextIndices, areas = blocks.map { $0.rect.insetBy(dx: -2, dy: -2) }
+        var inks = [shade(0.35), Ink(area: bounds) { rect in
+            let here = areas.indices.filter { areas[$0].intersects(rect) }
+            return here.isEmpty ? .nothing : .painted(Self.number(here, here.map(chosen.contains)))
+        } draw: { ctx in
+            let here = ctx.boundingBoxOfClipPath
+            for (index, rect) in areas.enumerated() where rect.intersects(here) {
+                ctx.addPath(CGPath(roundedRect: rect, cornerWidth: min(3, rect.width / 2, rect.height / 2), cornerHeight: min(3, rect.width / 2, rect.height / 2), transform: nil))
+                ctx.setFillColor((chosen.contains(index) ? NSColor.controlAccentColor.withAlphaComponent(0.45) : NSColor.white.withAlphaComponent(0.18)).cgColor)
+                ctx.fillPath()
             }
-            ctx.fillPath()
-        }
-
+        }]
         if let rect = textSelectionRect {
-            ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
-            ctx.setLineWidth(1)
-            ctx.setLineDash(phase: 0, lengths: [4, 3])
-            ctx.stroke(rect)
-            ctx.setLineDash(phase: 0, lengths: [])
+            let lines = rect.edges(1)
+            inks.append(Ink(area: rect.insetBy(dx: -1, dy: -1)) { tile in
+                lines.contains { $0.intersects(tile) } ? .painted(Self.number(rect)) : .nothing
+            } draw: { ctx in
+                ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
+                ctx.setLineWidth(1)
+                ctx.setLineDash(phase: 0, lengths: [4, 3])
+                ctx.stroke(rect)
+            })
         }
+        return inks
     }
 
     // MARK: - Crop
@@ -1896,8 +2195,7 @@ final class EditorCanvasView: NSView {
     func applyCrop() -> Bool {
         if isOverFilm { return cropRect.map(cropFilm) ?? false }
         guard let rect = cropRect?.intersection(imageRect).integral,
-              rect.width >= 4, rect.height >= 4,
-              let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+              rect.width >= 4, rect.height >= 4, let cgImage = pixels
         else { return false }
 
         let scaleX = CGFloat(cgImage.width) / image.size.width
@@ -1936,7 +2234,7 @@ final class EditorCanvasView: NSView {
     /// had cut off; older versions did not save them.
     func restoreCrop(_ saved: CGRect, cut: [Int]? = nil) {
         let rect = saved.intersection(imageRect)
-        guard !rect.isNull, let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        guard !rect.isNull, let cgImage = pixels else { return }
         let scaleX = CGFloat(cgImage.width) / image.size.width
         let scaleY = CGFloat(cgImage.height) / image.size.height
         let pixels = CGRect(
@@ -1973,15 +2271,17 @@ final class EditorCanvasView: NSView {
 
     private func replaceImage(with newImage: NSImage) {
         image = newImage
-        // Blur tiles were rendered from the old pixels.
-        blurRenderCache.removeAll()
+        edition += 1
+        // The blurs were made from the old pixels.
+        blurs = [:]
         landing = nil
         windowPictureCache = nil
         shadowCache = nil
         if !isOverFilm {
-            pixelScale = Self.pixelScale(of: newImage)
-            edgeFillColor = Self.dominantEdgeColor(of: newImage)
-            imageHasTransparency = Self.hasTransparency(newImage)
+            pixels = newImage.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            pixelSpace = pixels.map(Self.space) ?? ImageEncoder.sRGB
+            edgeFillColor = pixels.map(Self.dominantEdgeColor) ?? .white
+            imageHasTransparency = pixels.map { PictureStrips($0).hasTransparency } ?? false
         }
         let margin = Self.contentMargin
         setFrameSize(NSSize(
@@ -1989,7 +2289,7 @@ final class EditorCanvasView: NSView {
             height: newImage.size.height + margin * 2
         ))
         setBoundsOrigin(NSPoint(x: -margin, y: -margin))
-        placeFilm()
+        placeLayers()
         needsDisplay = true
         // Cropped or cut out: it goes back to the middle.
         onFitRequested?()
@@ -2124,7 +2424,7 @@ final class EditorCanvasView: NSView {
     /// The frame that shows where a picture will land. There is often no room
     /// beside the picture, so it is only as deep as fits, and lies over the
     /// edge if it has to.
-    private func drawLanding(_ landing: (size: CGSize, side: Side), in ctx: CGContext) {
+    private func landingFrame(_ landing: (size: CGSize, side: Side)) -> CGRect? {
         let unit = screenPoint, insets = enclosingScrollView?.safeAreaInsets ?? NSEdgeInsets()
         var room = visibleRect.insetBy(dx: 14 * unit, dy: 14 * unit)
         room.origin.y += insets.bottom * unit
@@ -2146,18 +2446,18 @@ final class EditorCanvasView: NSView {
             frame = CGRect(x: frame.minX, y: max(room.minY, end - frame.height), width: frame.width, height: min(frame.height, end - room.minY))
         }
         frame = frame.intersection(room)
-        guard !frame.isNull, frame.width > 0, frame.height > 0 else { return }
+        return frame.isNull || frame.width <= 0 || frame.height <= 0 ? nil : frame
+    }
 
+    private func drawLanding(_ frame: CGRect, unit: CGFloat, in ctx: CGContext) {
         // The same size at every zoom.
         let shown = CGRect(x: frame.minX / unit, y: frame.minY / unit, width: frame.width / unit, height: frame.height / unit)
-        ctx.saveGState()
         ctx.scaleBy(x: unit, y: unit)
         ctx.addPath(CGPath(roundedRect: shown, cornerWidth: min(10, shown.width / 2, shown.height / 2), cornerHeight: min(10, shown.width / 2, shown.height / 2), transform: nil))
         ctx.setFillColor(Design.hex(0x17181B, 0.5).cgColor)
         ctx.fillPath()
         OverlayLabel.frame(around: shown)
         if shown.width >= 100, shown.height >= 40 { OverlayLabel.draw([.text("Add here")], center: CGPoint(x: shown.midX, y: shown.midY)) }
-        ctx.restoreGState()
     }
 
     // MARK: - Tool Mode
@@ -2842,7 +3142,7 @@ final class EditorCanvasView: NSView {
         let content = expandedContentRect()
         let frame = background == .none ? content : content.insetBy(dx: -framePadding, dy: -framePadding)
 
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return image }
+        guard let cgImage = pixels else { return image }
         let scaleX = CGFloat(cgImage.width) / max(image.size.width, 1)
         let scaleY = CGFloat(cgImage.height) / max(image.size.height, 1)
 
@@ -2862,6 +3162,7 @@ final class EditorCanvasView: NSView {
         let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = nsCtx
+        prepare()
         paint(content, in: ctx)
         NSGraphicsContext.restoreGraphicsState()
 
@@ -2899,19 +3200,16 @@ final class FilmView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
-/// Everything the canvas draws, over the film. A view draws below what is in it.
-private final class InkView: NSView {
-    private weak var canvas: EditorCanvasView?
-
-    init(canvas: EditorCanvasView) {
-        self.canvas = canvas
-        super.init(frame: canvas.bounds)
+/// Holds layers of the canvas, in its points. The mouse goes through it.
+final class LayerView: NSView {
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    override func draw(_ dirtyRect: NSRect) { canvas?.drawAll() }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 

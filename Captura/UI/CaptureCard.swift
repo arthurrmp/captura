@@ -70,7 +70,12 @@ final class CaptureCard {
         close()
         let card = CaptureCard(image, isCopied: isCopied, isSaving: isSaving, folder: folder, actions: actions)
         current = card
-        card.appear()
+        card.takePlace()
+        Task {
+            await card.model.makePicture(from: image)
+            // Closed again already, or a newer one is there.
+            if current === card { card.appear() }
+        }
         return card
     }
 
@@ -107,10 +112,12 @@ final class CaptureCard {
             QuickMenu([("Keep on top", { self?.keepOnTop() }), ("Move to the Trash", { self?.delete() })]) { self?.isBusy = $0 }
         }
         panel.contentView = host
+        // It never has the keyboard: nobody needs an order of its buttons.
+        panel.initialFirstResponder = host
         panel.onScroll = { [weak self] in self?.pushed($0) }
     }
 
-    private func appear() {
+    private func takePlace() {
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
@@ -118,12 +125,15 @@ final class CaptureCard {
         home = place
         panel.setFrameOrigin(NSPoint(x: place.x + slide, y: place.y))
         panel.alphaValue = 0
+    }
+
+    private func appear() {
         panel.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.28
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1
-            panel.animator().setFrame(NSRect(origin: place, size: panel.frame.size), display: true)
+            panel.animator().setFrame(NSRect(origin: home, size: panel.frame.size), display: true)
         }
         // Looks where the pointer is instead of waiting to be told: the card
         // may appear right under it, and must never stay behind by mistake.
@@ -309,8 +319,8 @@ final class CaptureCardModel: ObservableObject {
     /// Saved without being asked, as chosen in the settings.
     let savesItself: Bool
     let folder: String
-    /// Small copy, sharp on a Retina screen.
-    let picture: NSImage
+    /// Small copy, sharp on a Retina screen. Empty until it is made.
+    @Published private(set) var picture: NSImage
     let size: CGSize
     /// Glass around the picture, so nothing cuts its corners and it has an edge
     /// on every page. 8 points: the corner inside is then `Radius.item`.
@@ -329,9 +339,16 @@ final class CaptureCardModel: ObservableObject {
         isLong = real.height > real.width * 2.5
         let fit = size.width / real.width
         let factor = min(1, isLong ? fit : min(fit, size.height / real.height))
-        let shown = CGSize(width: real.width * factor, height: real.height * factor)
+        picture = NSImage(size: CGSize(width: real.width * factor, height: real.height * factor))
+    }
+
+    /// In the background: it reads the whole screenshot, and the person is
+    /// working in another app already.
+    func makePicture(from image: NSImage) async {
+        let shown = picture.size
         if let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil), CGFloat(source.width) > shown.width * 2 {
-            picture = NSImage(cgImage: ImageEncoder.scaled(source, width: Int(shown.width * 2), height: Int(shown.height * 2)), size: shown)
+            let small = await Task.detached(priority: .userInitiated) { ImageEncoder.scaled(source, width: Int(shown.width * 2), height: Int(shown.height * 2)) }.value
+            picture = NSImage(cgImage: small, size: shown)
         } else {
             picture = NSImage(size: shown, flipped: false) { image.draw(in: $0); return true }
         }
@@ -379,9 +396,8 @@ private struct CaptureCardView: View {
                     .opacity(model.isHovered ? 0 : 1)
                     .allowsHitTesting(false)
             }
-            controls
-                .opacity(model.isHovered ? 1 : 0)
-                .allowsHitTesting(model.isHovered)
+            // Most cards leave without the pointer ever coming.
+            if model.isHovered { controls.transition(.opacity) }
         }
         .frame(width: model.size.width, height: model.size.height)
         .clipShape(.item)

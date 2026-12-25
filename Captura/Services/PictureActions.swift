@@ -7,18 +7,25 @@ import AppKit
 extension AppState {
     var folderName: String { preferences.saveDirectory.lastPathComponent }
 
-    func copy(_ item: HistoryItem, to pasteboard: NSPasteboard = .general) {
+    /// `made` is the picture as it was captured, when that file is there
+    /// already. It is only used while nobody has edited the picture.
+    func copy(_ item: HistoryItem, made: EncodedPicture? = nil, to pasteboard: NSPasteboard = .general) {
         if item.isRecording {
             return ZoomStore.shared.copy(item.url, item.zoom, to: pasteboard)
         }
-        guard let image = finished(item) else { return }
-        Clipboard.copy(image, of: historyService.documentURL(for: item), options: preferences.clipboardOptions, to: pasteboard)
+        let document = historyService.documentURL(for: item), options = preferences.clipboardOptions
+        if let made = historyService.usable(made, for: item, options) {
+            Clipboard.copy(made, of: document, to: pasteboard)
+        } else {
+            guard let image = finished(item) else { return }
+            Clipboard.copy(image, of: document, options: options, to: pasteboard)
+        }
         HUD.show(icon: "doc.on.doc.fill", "Picture copied")
     }
 
     /// The file in the person's folder. Nil after a message that says why not.
-    func saveToFolder(_ item: HistoryItem) async -> URL? {
-        await historyService.save(item, to: preferences.saveDirectory) { [weak self] image, name in
+    func saveToFolder(_ item: HistoryItem, made: EncodedPicture? = nil) async -> URL? {
+        await historyService.save(item, to: preferences.saveDirectory, made: made) { [weak self] image, name in
             await self?.save(image, name: name, isScreenshot: item.isScreenshot)
         }
     }

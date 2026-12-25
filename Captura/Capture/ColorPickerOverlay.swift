@@ -6,23 +6,35 @@ final class ColorPickerOverlay {
     private struct DisplaySnapshot {
         /// Screen frame in global AppKit coordinates (bottom-left origin).
         let frame: NSRect
+        /// As macOS gives it, in the colors of the display. A copy in sRGB
+        /// would be tens of megabytes, for one pixel at a time.
         let image: CGImage
     }
 
     private var windows: [NSWindow] = []
     private var loupeWindow: NSWindow?
-    private var timer: Timer?
+    private var displayLink: CADisplayLink?
+    /// Where the pointer was when the loupe was filled.
+    private var seen: NSPoint?
     private var snapshots: [DisplaySnapshot] = []
     private var onFailure: ((Error?) -> Void)?
     private var hidesDesktopFiles = false
     private var error: Error?
 
+    #if DEBUG
+    /// Instead of the real pointer, which somebody is using.
+    static var testPointer: NSPoint?
+    private var pointer: NSPoint { Self.testPointer ?? NSEvent.mouseLocation }
+    #else
+    private var pointer: NSPoint { NSEvent.mouseLocation }
+    #endif
+
     /// True while a picker session is on screen (or capturing its snapshots).
     static var isActive: Bool { instance != nil }
 
     static func start(hidesDesktopFiles: Bool = false, onFailure: ((Error?) -> Void)? = nil) {
-        // A second session would orphan the first one's windows and leak its
-        // 60fps loupe timer, the running session already owns the screen.
+        // A second session would orphan the first one's windows and leave its
+        // loupe running, the running session already owns the screen.
         guard instance == nil else { return }
         let picker = ColorPickerOverlay()
         picker.onFailure = onFailure
@@ -56,7 +68,7 @@ final class ColorPickerOverlay {
             try await CaptureService.stills(
                 hidesDesktopFiles: hidesDesktopFiles, documents: CaptureService.documentWindows()
             ) { [weak self] id, still in
-                await self?.add(still.map(ImageEncoder.normalized), of: id)
+                await self?.add(still, of: id)
             }
         } catch {
             self.error = error
@@ -133,21 +145,23 @@ final class ColorPickerOverlay {
         loupeWindow = window
     }
 
+    /// As often as the screen shows something new.
     private func startTracking() {
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            self?.updateLoupe()
-        }
+        displayLink = loupeWindow?.contentView?.displayLink(target: self, selector: #selector(updateLoupe))
+        displayLink?.add(to: .main, forMode: .common)
     }
 
-    private func updateLoupe() {
+    @objc private func updateLoupe() {
         guard let loupeView = loupeWindow?.contentView as? LoupeView else { return }
 
         // Non-activating overlay: Captura stays inactive, so cursor rects
         // aren't honored; re-assert the crosshair from the tracking loop.
         NSCursor.crosshair.set()
 
-        let mouseLocation = NSEvent.mouseLocation
-        guard let snapshot = snapshot(under: mouseLocation) else { return }
+        // The still never changes: a pointer that rests shows the same.
+        let mouseLocation = pointer
+        guard mouseLocation != seen, let snapshot = snapshot(under: mouseLocation) else { return }
+        seen = mouseLocation
         let cgImage = snapshot.image
 
         positionLoupe(near: mouseLocation, on: snapshot.frame)
@@ -191,7 +205,7 @@ final class ColorPickerOverlay {
     }
 
     private func colorAtCursor() -> NSColor? {
-        let mouseLocation = NSEvent.mouseLocation
+        let mouseLocation = pointer
         guard let snapshot = snapshot(under: mouseLocation) else { return nil }
         let cgImage = snapshot.image
         let scale = CGFloat(cgImage.width) / snapshot.frame.width
@@ -223,8 +237,8 @@ final class ColorPickerOverlay {
 
     private func close() {
         NSCursor.pop()
-        timer?.invalidate()
-        timer = nil
+        displayLink?.invalidate()
+        displayLink = nil
         loupeWindow?.orderOut(nil)
         loupeWindow = nil
         for window in windows {
@@ -259,6 +273,9 @@ private final class ColorPickerEventView: NSView {
 }
 
 /// A round magnifier ringed in the color under the pointer, with its code.
+///
+/// Follows the pointer, so only what changes is painted again: the pixels are
+/// pulled large by the graphics chip, and the code only when it is another.
 final class LoupeView: NSView {
     static let side: CGFloat = 148, height: CGFloat = 190
     var capturedImage: NSImage?
@@ -267,24 +284,59 @@ final class LoupeView: NSView {
     /// the pixel, because a corner lies between pixels.
     var isForAreas = false
 
+    private let edge = CALayer(), ring = CALayer(), back = CALayer(), glass = CALayer(), marks = CALayer(), code = CALayer()
+    private var screen: SelectionLayers.Screen?
+    private var shownCode: String?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        for piece in [edge, ring, back, glass, marks, code] { layer?.addSublayer(piece) }
+        back.backgroundColor = .black
+        glass.masksToBounds = true
+        glass.magnificationFilter = .nearest
+    }
+
+    required init?(coder: NSCoder) { nil }
+
     /// It lies on top of the overlay, which gets the mouse.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    override func draw(_ dirtyRect: NSRect) {
-        let circle = NSRect(x: 2, y: isForAreas ? 2 : 42, width: bounds.width - 4, height: bounds.width - 4)
-        Design.hex(0x17181B).setFill()
-        NSBezierPath(ovalIn: circle).fill()
-        (isForAreas ? .white : currentColor).setFill()
-        NSBezierPath(ovalIn: circle.insetBy(dx: 1.5, dy: 1.5)).fill()
+    override var wantsUpdateLayer: Bool { true }
 
-        let glass = circle.insetBy(dx: isForAreas ? 5 : 9, dy: isForAreas ? 5 : 9)
-        NSGraphicsContext.saveGraphicsState()
-        NSBezierPath(ovalIn: glass).addClip()
-        NSColor.black.setFill()
-        glass.fill()
-        NSGraphicsContext.current?.imageInterpolation = .none
-        capturedImage?.draw(in: glass)
-        NSGraphicsContext.restoreGraphicsState()
+    override func updateLayer() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let screen = SelectionLayers.Screen(of: self)
+        if self.screen != screen {
+            self.screen = screen
+            shownCode = nil
+            arrange(screen)
+        }
+        ring.backgroundColor = isForAreas ? .white : currentColor.cgColor
+        glass.contents = capturedImage?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        guard !isForAreas, shownCode != currentColor.hexString else { return }
+        let text = currentColor.hexString, size = code.bounds.size
+        shownCode = text
+        code.contents = screen.picture(size) { OverlayLabel.draw([.text(text)], center: NSPoint(x: size.width / 2, y: 18)) }
+    }
+
+    /// What stays the same while the pointer moves.
+    private func arrange(_ screen: SelectionLayers.Screen) {
+        let circle = NSRect(x: 2, y: isForAreas ? 2 : 42, width: bounds.width - 4, height: bounds.width - 4)
+        let inner = circle.insetBy(dx: isForAreas ? 5 : 9, dy: isForAreas ? 5 : 9)
+        for (piece, frame) in [(edge, circle), (ring, circle.insetBy(dx: 1.5, dy: 1.5)), (back, inner), (glass, inner)] {
+            piece.frame = frame
+            piece.cornerRadius = frame.width / 2
+        }
+        edge.backgroundColor = Design.hex(0x17181B).cgColor
+        code.frame = NSRect(x: 0, y: 0, width: bounds.width, height: 36)
+        marks.frame = bounds
+        marks.contents = screen.picture(bounds.size) { drawMarks(in: inner) }
+    }
+
+    private func drawMarks(in glass: NSRect) {
         NSColor.black.withAlphaComponent(0.35).setStroke()
         let rim = NSBezierPath(ovalIn: glass)
         rim.lineWidth = 1
@@ -301,8 +353,6 @@ final class LoupeView: NSView {
         NSColor.white.setStroke()
         pixel.lineWidth = 1.5
         pixel.stroke()
-
-        OverlayLabel.draw([.text(currentColor.hexString)], center: NSPoint(x: bounds.midX, y: 18))
     }
 
     private func drawCross(in glass: NSRect) {

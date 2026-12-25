@@ -16,7 +16,7 @@ extension EditorCanvasView {
             return element
         }
         markElements = Dictionary(uniqueKeysWithValues: zip(reachable.map(\.id), marks))
-        return marks + subviews.filter { !$0.isHidden }
+        return marks + subviews.filter { !$0.isHidden && !($0 is LayerView) }
     }
 
     override func accessibilitySelectedChildren() -> [Any]? {

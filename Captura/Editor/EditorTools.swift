@@ -136,9 +136,9 @@ final class EditorTools {
         defer { isShowingSelection = false }
         showSelectedCover()
         guard let selected = canvas.selectedAnnotations.first else { return showStyle() }
-        if !(selected is BlurAnnotation) { state.color = Color(nsColor: selected.color) }
-        if selected.supportsStrokeControl { state.strokeWidth = Double(selected.strokeWidth) }
-        if let arrow = selected as? ArrowAnnotation { state.arrowHeadLength = Double(arrow.headLength) }
+        if !(selected is BlurAnnotation) { show(Color(nsColor: selected.color), \.color) }
+        if selected.supportsStrokeControl { show(Double(selected.strokeWidth), \.strokeWidth) }
+        if let arrow = selected as? ArrowAnnotation { show(Double(arrow.headLength), \.arrowHeadLength) }
     }
 
     // MARK: - What each tool remembers
@@ -188,10 +188,15 @@ final class EditorTools {
         defer { isShowingSelection = wasShowing }
         let style = style(of: styledTool), scale = canvas.markScale
         if styledTool != .blur {
-            state.color = Color(nsColor: style.color.map(AnnotationStore.color) ?? (styledTool == .highlight ? .systemYellow : .systemRed))
+            show(Color(nsColor: style.color.map(AnnotationStore.color) ?? (styledTool == .highlight ? .systemYellow : .systemRed)), \.color)
         }
-        state.strokeWidth = min(12, max(1, style.strokeWidth ?? 3)) * Double(scale)
-        state.arrowHeadLength = 18 * Double(scale)
+        show(min(12, max(1, style.strokeWidth ?? 3)) * Double(scale), \.strokeWidth)
+        show(18 * Double(scale), \.arrowHeadLength)
+    }
+
+    /// Only what is new: every value that is set draws the bar again.
+    private func show<Value: Equatable>(_ value: Value, _ place: ReferenceWritableKeyPath<EditorState, Value>) {
+        if state[keyPath: place] != value { state[keyPath: place] = value }
     }
 
     // MARK: - Keys

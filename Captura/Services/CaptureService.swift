@@ -219,11 +219,11 @@ final class CaptureService {
 
     /// A display or an area of it, cut from the still when there is one.
     private func screen(_ id: CGDirectDisplayID, area: CGRect? = nil, still: CGImage?, roundedCorners: Bool = false) async throws -> Capture? {
-        let image: CGImage, points: CGSize
+        let raw: CGImage, points: CGSize
         if let still, let screen = NSScreen.screens.first(where: { $0.displayID == id }) {
             points = area?.size ?? screen.frame.size
-            guard let cut = await Self.cut(still, area: area, of: screen.frame.size) else { return nil }
-            image = cut
+            guard let piece = Self.piece(of: still, area: area, points: screen.frame.size) else { return nil }
+            raw = piece
         } else {
             let content = try await Self.shareableContent()
             // No fallback to another display: the area is display-local, so
@@ -231,11 +231,9 @@ final class CaptureService {
             guard let display = content.displays.first(where: { $0.displayID == id }) else { return nil }
             let filter = Self.filter(display, in: content, video: false, hidesDesktopFiles: hidesDesktopFiles())
             points = area?.size ?? CGSize(width: display.width, height: display.height)
-            image = try await Self.still(filter, area: area, pixels: Self.pixels(points, filter))
+            raw = try await Self.rawStill(filter, area: area, pixels: Self.pixels(points, filter))
         }
-        let scale = CGFloat(image.width) / points.width
-        let final = roundedCorners ? await Task.detached(priority: .userInitiated) { Self.applyRoundedCorners(to: image, pointRadius: 10, pixelScale: scale) ?? image }.value : image
-        return Capture(image: NSImage(cgImage: final, size: points))
+        return Capture(image: NSImage(cgImage: await Self.finished(raw, radius: roundedCorners ? 10 * CGFloat(raw.width) / points.width : 0), size: points))
     }
 
     private func window(_ id: CGWindowID, shadow: Bool) async throws -> Capture? {
@@ -253,11 +251,11 @@ final class CaptureService {
         // No size: an open popover that sticks out is in the picture too, and
         // in a given size the window would shrink until both fit.
         guard let raw = try await SCScreenshotManager.captureScreenshot(contentFilter: filter, configuration: config).sdrImage else { throw CocoaError(.featureUnsupported) }
-        let image = ImageEncoder.normalized(raw), size = NSSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
-        let margin = Self.shadowMargin
-        if shadow, let padded = await Task.detached(priority: .userInitiated, operation: { Self.applyShadowBackdrop(to: image, pointPadding: margin, pixelScale: scale) }).value {
+        let size = NSSize(width: CGFloat(raw.width) / scale, height: CGFloat(raw.height) / scale), margin = Self.shadowMargin
+        if shadow, let padded = await Task.detached(priority: .userInitiated, operation: { Self.applyShadowBackdrop(to: raw, pointPadding: margin, pixelScale: scale) }).value {
             return Capture(image: NSImage(cgImage: padded, size: NSSize(width: size.width + 2 * margin, height: size.height + 2 * margin)), shadowMargin: margin)
         }
+        let image = await Task.detached(priority: .userInitiated) { ImageEncoder.normalized(raw) }.value
         return Capture(image: NSImage(cgImage: image, size: size))
     }
 
@@ -326,8 +324,35 @@ final class CaptureService {
     /// Not `captureImage`: that one leaves out the shadows between windows, so
     /// a white window on a white page loses its edge.
     nonisolated static func still(_ filter: SCContentFilter, area: CGRect? = nil, pixels: CGSize) async throws -> CGImage {
-        // It comes in the color profile of the display.
-        ImageEncoder.normalized(try await rawStill(filter, area: area, pixels: pixels))
+        await finished(try await rawStill(filter, area: area, pixels: pixels))
+    }
+
+    /// `raw` comes in the colors of the display and belongs to macOS. This is
+    /// a copy of our own in sRGB, made in one go. A screen has no see-through
+    /// places, only `radius` cuts some: nothing has to look for them.
+    nonisolated static func finished(_ raw: CGImage, radius: CGFloat = 0) async -> CGImage {
+        (radius > 0 ? applyRoundedCorners(to: raw, pixelRadius: radius) : opaqueCopy(raw)) ?? ImageEncoder.normalized(raw)
+    }
+
+    /// In bands side by side: the colors of a whole screen take 40 ms to
+    /// change one after the other.
+    nonisolated static func opaqueCopy(_ raw: CGImage) -> CGImage? {
+        let width = raw.width, height = raw.height, info = CGImageAlphaInfo.noneSkipLast.rawValue
+        guard let whole = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: ImageEncoder.sRGB, bitmapInfo: info
+        ), let data = whole.data else { return nil }
+        let rows = max(256, (height + 7) / 8), tops = Array(stride(from: 0, to: height, by: rows))
+        let bands = tops.compactMap { top in
+            CGContext(
+                data: data + top * whole.bytesPerRow, width: width, height: min(rows, height - top), bitsPerComponent: 8,
+                bytesPerRow: whole.bytesPerRow, space: ImageEncoder.sRGB, bitmapInfo: info
+            )
+        }
+        guard bands.count == tops.count else { return nil }
+        DispatchQueue.concurrentPerform(iterations: bands.count) { index in
+            bands[index].draw(raw, in: CGRect(x: 0, y: tops[index] + bands[index].height - height, width: width, height: height))
+        }
+        return whole.makeImage()
     }
 
     /// In the colors of the display, to put back on that display.
@@ -377,16 +402,15 @@ final class CaptureService {
         return try await still(filter(display, in: content, video: false, hidesDesktopFiles: hidesDesktopFiles), area: area, pixels: pixels)
     }
 
-    /// A piece of a still, as a picture of its own: a crop would keep the
-    /// whole screen in memory. `area` is in points from the top left.
-    nonisolated static func cut(_ still: CGImage, area: CGRect?, of points: CGSize) async -> CGImage? {
-        guard let area else { return ImageEncoder.scaled(still, width: still.width, height: still.height) }
+    /// Holds on to the whole still: `finished` makes a picture of its own.
+    /// `area` is in points from the top left.
+    nonisolated static func piece(of still: CGImage, area: CGRect?, points: CGSize) -> CGImage? {
+        guard let area else { return still }
         let scale = CGFloat(still.width) / points.width
-        let pixels = CGRect(
+        return still.cropping(to: CGRect(
             x: (area.minX * scale).rounded(), y: (area.minY * scale).rounded(),
             width: (area.width * scale).rounded(), height: (area.height * scale).rounded()
-        )
-        return still.cropping(to: pixels).map { ImageEncoder.scaled($0, width: $0.width, height: $0.height) }
+        ))
     }
 
     /// Captura's own windows (selection overlays, HUDs, the menu bar panel)
@@ -396,10 +420,9 @@ final class CaptureService {
         return content.applications.filter { $0.bundleIdentifier == bundleID }
     }
 
-    nonisolated private static func applyRoundedCorners(to image: CGImage, pointRadius: CGFloat, pixelScale: CGFloat) -> CGImage? {
+    nonisolated private static func applyRoundedCorners(to image: CGImage, pixelRadius: CGFloat) -> CGImage? {
         let width = image.width
         let height = image.height
-        let pixelRadius = pointRadius * pixelScale
 
         let colorSpace = ImageEncoder.sRGB
         guard let context = CGContext(

@@ -8,11 +8,8 @@ struct HistoryItem: Identifiable, Equatable {
     let id: String
     let url: URL
     let date: Date
-    /// Nil until the menu shows it: a month of pictures must not slow the start.
-    var thumbnail: NSImage?
-    /// Bumped when the thumbnail is re-rendered after edits, so views that diff
-    /// on equality refresh even though id/url are unchanged.
-    var revision = 0
+    let small: SmallPicture
+    var thumbnail: NSImage? { small.image }
     /// Length in seconds; set for screen recordings, nil for captures.
     var duration: TimeInterval?
     var isRecording: Bool { duration != nil }
@@ -20,6 +17,11 @@ struct HistoryItem: Identifiable, Equatable {
     var zoom: String?
     /// False for a picture that was opened from Finder or the clipboard.
     var isScreenshot = true
+
+    init(id: String, url: URL, date: Date, thumbnail: NSImage? = nil, duration: TimeInterval? = nil, zoom: String? = nil, isScreenshot: Bool = true) {
+        (self.id, self.url, self.date, self.duration, self.zoom, self.isScreenshot) = (id, url, date, duration, zoom, isScreenshot)
+        small = SmallPicture(thumbnail)
+    }
 
     /// For VoiceOver: "Screenshot, today 14:05", "Recording, 0:12, yesterday 9:30".
     @MainActor func spokenName(now: Date = Date()) -> String {
@@ -32,7 +34,7 @@ struct HistoryItem: Identifiable, Equatable {
     }
 
     static func == (lhs: HistoryItem, rhs: HistoryItem) -> Bool {
-        lhs.id == rhs.id && lhs.revision == rhs.revision
+        lhs.id == rhs.id && lhs.small === rhs.small
     }
 }
 
@@ -133,9 +135,9 @@ final class HistoryService: ObservableObject {
         return task
     }
 
-    /// Saves a capture into history. The published list updates IMMEDIATELY
-    /// (thumbnail comes from the in-memory image); the expensive PNG encode,
-    /// and disk write run in the background.
+    /// Saves a capture into history. The published list updates IMMEDIATELY;
+    /// the small picture, the expensive PNG encode and the disk write run in
+    /// the background. After that nothing here holds the picture any more.
     @discardableResult
     func record(_ capture: Capture) -> HistoryItem? {
         let image = capture.image, margin = capture.shadowMargin, isScreenshot = capture.isScreenshot
@@ -151,8 +153,8 @@ final class HistoryService: ObservableObject {
         }
         let url = directory.appendingPathComponent(name)
 
-        guard let thumbnail = Self.makeThumbnail(from: cgImage) else { return nil }
-        let item = HistoryItem(id: name, url: url, date: Date(), thumbnail: thumbnail, isScreenshot: isScreenshot)
+        let item = HistoryItem(id: name, url: url, date: Date(), isScreenshot: isScreenshot)
+        let small = item.small.make(from: cgImage)
         items.insert(item, at: 0)
         remember(thumbnailOf: name)
         if let unkept { unsaved[unkept] = nil }
@@ -165,10 +167,14 @@ final class HistoryService: ObservableObject {
         // At once and quickly: until it is written, the picture can be lost.
         let writing = Task.detached(priority: .userInitiated) {
             // Full quality here: edits always start from the original.
-            let isNew = ImageEncoder.losslessPNG(for: cgImage, pointSize: pointSize).map { Self.writeNew($0, to: url) } ?? false
-            if isNew { Self.rememberShadowMargin(margin, of: url) }
-            if isNew, !isScreenshot { setxattr(url.path, Self.openedKey, "1", 1, 0, 0) }
-            return isNew
+            guard let data = ImageEncoder.losslessPNG(for: cgImage, pointSize: pointSize) else { return false }
+            let (isNew, file) = Self.writeNew(data, to: url)
+            guard isNew else { return false }
+            Self.rememberShadowMargin(margin, of: url)
+            if !isScreenshot { setxattr(url.path, Self.openedKey, "1", 1, 0, 0) }
+            // The picture is safe now. The rest is only for the menu.
+            if let file, let small = await small.value { file.keep(small) }
+            return true
         }
         inOrder(name) { [weak self] in
             // Or the editor wrote a joined picture there meanwhile.
@@ -183,10 +189,13 @@ final class HistoryService: ObservableObject {
     }
 
     /// Never over a picture that the editor made meanwhile (`replacePicture`).
-    nonisolated private static func writeNew(_ data: Data, to url: URL) -> Bool {
+    /// `file` is this very one, whatever takes its place later.
+    nonisolated private static func writeNew(_ data: Data, to url: URL) -> (isNew: Bool, file: OriginalFile?) {
         let draft = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent)")
         defer { try? FileManager.default.removeItem(at: draft) }
-        return (try? data.write(to: draft)) != nil && (try? FileManager.default.moveItem(at: draft, to: url)) != nil
+        guard (try? data.write(to: draft)) != nil else { return (false, nil) }
+        let file = OriginalFile(draft)
+        return ((try? FileManager.default.moveItem(at: draft, to: url)) != nil, file)
     }
 
     /// In the editor another picture was joined to this one: `data` is the
@@ -197,6 +206,7 @@ final class HistoryService: ObservableObject {
         let date = (try? FileManager.default.attributesOfItem(atPath: item.url.path))?[.modificationDate] as? Date ?? item.date
         // A new file: what is known about the old one has to come along.
         let known = [Self.savedKey, Self.openedKey].compactMap { key in Self.attribute(key, of: item.url).map { (key, $0) } }
+        OriginalFile.dropSmall(of: item.url)
         guard (try? data.write(to: item.url, options: .atomic)) != nil else { return false }
         for (key, value) in known { _ = value.withUnsafeBytes { setxattr(item.url.path, key, $0.baseAddress, value.count, 0, 0) } }
         try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: item.url.path)
@@ -216,23 +226,6 @@ final class HistoryService: ObservableObject {
         item.url.deletingPathExtension().appendingPathExtension("captura")
     }
 
-    /// Fast downscale straight from the capture, no encode/decode round trip.
-    nonisolated private static func makeThumbnail(from cgImage: CGImage, maxSide: CGFloat = 320) -> NSImage? {
-        let scale = min(1, maxSide / CGFloat(max(cgImage.width, cgImage.height)))
-        let width = max(1, Int(CGFloat(cgImage.width) * scale))
-        let height = max(1, Int(CGFloat(cgImage.height) * scale))
-        guard let ctx = CGContext(
-            data: nil, width: width, height: height,
-            bitsPerComponent: 8, bytesPerRow: 0,
-            space: ImageEncoder.sRGB,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
-        ctx.interpolationQuality = .medium
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-        guard let out = ctx.makeImage() else { return nil }
-        return NSImage(cgImage: out, size: NSSize(width: width, height: height))
-    }
-
     func image(for item: HistoryItem) -> NSImage? {
         unsaved[item.id]?.image ?? NSImage(contentsOf: item.url)
     }
@@ -244,15 +237,24 @@ final class HistoryService: ObservableObject {
     ///
     /// Never falls back to the original file: that one has no blur on it, and
     /// people drag captures out after hiding something. Nil means no drag.
-    func exportURL(for item: HistoryItem) -> URL? {
+    ///
+    /// `made` is the picture as it was captured, when somebody needed that file
+    /// already.
+    func exportURL(for item: HistoryItem, made: EncodedPicture? = nil) -> URL? {
         guard !item.isRecording else {
             return ZoomStore.shared.handOut(item.url, item.zoom)
         }
         let url = exportFile(for: item)
         if held[item.id] == nil, isFresh(url, for: item) { return url }
         try? FileManager.default.removeItem(at: url)
+        if let made = usable(made, for: item, exportOptions)?.wait() { return writeExport(made, of: item) ? url : nil }
         guard let picture = finished(item) else { return nil }
         return writeExport(picture, of: item) ? url : nil
+    }
+
+    /// `made` is only good for a picture that nobody has edited since.
+    func usable(_ made: EncodedPicture?, for item: HistoryItem, _ options: ImageEncoder.Options) -> EncodedPicture? {
+        made?.options == options && held[item.id] == nil && version(of: item) == nil ? made : nil
     }
 
     /// The picture as the person knows it, with every edit. Nil when that
@@ -362,22 +364,21 @@ final class HistoryService: ObservableObject {
     /// Makes the file to drag out early, so a drag starts without a wait. Only
     /// for a picture nobody edited: a slow one must never replace the version
     /// with the blur on it.
-    func prepareExport(_ item: HistoryItem) {
+    func prepareExport(_ item: HistoryItem, made: EncodedPicture? = nil) {
         let url = exportFile(for: item), document = documentURL(for: item), options = exportOptions
         func isNeeded() -> Bool {
             held[item.id] == nil && !FileManager.default.fileExists(atPath: url.path) && !FileManager.default.fileExists(atPath: document.path)
                 && options == exportOptions && items.contains { $0.id == item.id }
         }
-        guard !item.isRecording, isNeeded(), let image = image(for: item),
-              let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
-        let points = image.size
+        guard !item.isRecording, isNeeded() else { return }
+        var file = usable(made, for: item, options)
+        if file == nil, let image = image(for: item), let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            file = EncodedPicture(source, pointSize: image.size, options: options)
+        }
+        guard let file else { return }
         Task {
-            let data = await Task.detached(priority: .userInitiated) {
-                ImageEncoder.data(for: source, pointSize: points, options: options)
-            }.value
-            guard let data, isNeeded() else { return }
-            try? FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
-            try? ScreenshotMark.write(data, to: url, isScreenshot: item.isScreenshot)
+            guard let data = await file.file, isNeeded() else { return }
+            _ = writeExport(data, of: item)
         }
     }
 
@@ -389,6 +390,10 @@ final class HistoryService: ObservableObject {
     private func writeExport(_ image: NSImage, of item: HistoryItem) -> Bool {
         guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
               let data = ImageEncoder.data(for: source, pointSize: image.size, options: exportOptions) else { return false }
+        return writeExport(data, of: item)
+    }
+
+    private func writeExport(_ data: Data, of item: HistoryItem) -> Bool {
         try? FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
         return (try? ScreenshotMark.write(data, to: exportFile(for: item), isScreenshot: item.isScreenshot)) != nil
     }
@@ -500,15 +505,16 @@ final class HistoryService: ObservableObject {
 
     nonisolated private static func recordingItem(_ url: URL, date: Date, zoom: String?) async -> HistoryItem? {
         guard let duration = try? await AVURLAsset(url: url).load(.duration), let frame = await frame(of: url, duration: duration.seconds) else { return nil }
-        return HistoryItem(id: url.path, url: url, date: date, thumbnail: frame, duration: duration.seconds, zoom: zoom)
+        let small = NSImage(cgImage: frame, size: NSSize(width: frame.width, height: frame.height))
+        return HistoryItem(id: url.path, url: url, date: date, thumbnail: small, duration: duration.seconds, zoom: zoom)
     }
 
-    nonisolated private static func frame(of url: URL, duration: TimeInterval) async -> NSImage? {
+    nonisolated private static func frame(of url: URL, duration: TimeInterval) async -> CGImage? {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 320, height: 320)
         guard let frame = try? await generator.image(at: CMTime(seconds: min(1, duration / 2), preferredTimescale: 600)).image else { return nil }
-        return NSImage(cgImage: frame, size: NSSize(width: frame.width, height: frame.height))
+        return SmallPicture.tile(of: frame)
     }
 
     /// Refreshes a capture's Recents thumbnail from an edited render (annotations
@@ -516,14 +522,12 @@ final class HistoryService: ObservableObject {
     /// file on disk stays the untouched original; only the in-memory thumbnail
     /// changes.
     func updateThumbnail(forCaptureAt url: URL, from image: NSImage) {
-        guard let index = items.firstIndex(where: { $0.url == url }),
-              let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
-              let thumbnail = Self.makeThumbnail(from: cgImage)
-        else { return }
-        items[index].thumbnail = thumbnail
-        items[index].revision += 1
+        guard let item = items.first(where: { $0.url == url }), let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        item.small.make(from: cgImage)
+        // Nor may a small copy show what was covered.
+        OriginalFile.dropSmall(of: url)
         // Dragging it out must give the edited version from now on.
-        let item = items[index], export = exportFile(for: item), options = exportOptions
+        let export = exportFile(for: item), options = exportOptions
         // What stands in for it is never older than the last cover.
         if held[item.id] != nil { held[item.id] = image }
         try? FileManager.default.removeItem(at: export)
@@ -553,46 +557,100 @@ final class HistoryService: ObservableObject {
                     hold(item, image)
                 }
             }
-            for file in savedFiles(of: item) where !(await replace(file, with: image, marks: marks, of: item)) && file.isUntouched {
+            for file in savedFiles(of: item) where !(await replace(file, with: image, made: options == exportOptions ? data : nil, marks: marks, of: item)) && file.isUntouched {
                 // Somebody may have covered a password.
                 HUD.show(icon: "exclamationmark.triangle", "The file in \(file.url.deletingLastPathComponent().lastPathComponent) still shows the old picture", duration: 5, untilSeen: true)
             }
         }
     }
 
+    // MARK: - Small pictures
+
     /// Loads the small picture of an item the menu shows.
     func loadThumbnail(of item: HistoryItem) async {
-        guard let current = items.first(where: { $0.id == item.id }), current.thumbnail == nil else { return }
-        let url = item.url
-        var small: NSImage?
+        guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+        let item = items[index], next = items[(index + 1)...].prefix(4)
+        if await !loadKept(item) {
+            // Not for what only flies past.
+            if index >= Self.first { try? await Task.sleep(for: .milliseconds(150)) }
+            if Task.isCancelled {
+            } else if item.isRecording {
+                // Quick, and a disk in the network that does not answer must not
+                // hold up the others.
+                await makeSmall(of: item)
+            } else {
+                await SmallPicture.inTurn { await self.makeSmall(of: item) }
+            }
+        }
+        // A tile should not come in empty when its picture is ready.
+        for item in next where !Task.isCancelled { _ = await loadKept(item) }
+    }
+
+    private func isEdited(_ item: HistoryItem) -> Bool { held[item.id] != nil || Self.changed(documentURL(for: item)) != nil }
+
+    /// The small copy that the file carries. True when there is nothing left
+    /// to do.
+    private func loadKept(_ item: HistoryItem) async -> Bool {
+        guard item.thumbnail == nil, !item.small.isComing else { return true }
+        guard !item.isRecording, !isEdited(item) else { return false }
+        let url = item.url, version = item.small.version
+        guard let small = await Task.detached(priority: .userInitiated, operation: { OriginalFile(url)?.small }).value, !isEdited(item) else { return false }
+        show(small, of: item, version)
+        return true
+    }
+
+    private func makeSmall(of item: HistoryItem) async {
+        guard item.thumbnail == nil, !item.small.isComing else { return }
+        let url = item.url, version = item.small.version, isEdited = isEdited(item)
+        var small: CGImage?, original: OriginalFile?
         if let duration = item.duration {
             small = await Self.frame(of: url, duration: duration)
-        } else if held[item.id] != nil || Self.changed(documentURL(for: item)) != nil {
+        } else if isEdited {
             // With the edits: a covered password stays covered here too. Only
             // drawing them needs the main thread, and the menu waits for that.
             let made = exportFile(for: item)
             if isFresh(made, for: item) {
-                small = await Task.detached(priority: .userInitiated) { Self.thumbnail(for: made) }.value
+                small = await Task.detached(priority: .userInitiated) { (try? Data(contentsOf: made)).flatMap(SmallPicture.tile(of:)) }.value
             } else if let picture = finished(item)?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-                small = await Task.detached(priority: .userInitiated) { Self.makeThumbnail(from: picture) }.value
+                small = await Task.detached(priority: .userInitiated) { SmallPicture.tile(of: picture) }.value
             }
         } else {
-            small = await Task.detached(priority: .userInitiated) { Self.thumbnail(for: url) }.value
+            (small, original) = await Task.detached(priority: .userInitiated) {
+                let file = OriginalFile(url)
+                return (file?.makeSmall(), file)
+            }.value
         }
-        guard let small, let index = items.firstIndex(where: { $0.id == item.id }), items[index].thumbnail == nil else { return }
-        items[index].thumbnail = small
-        items[index].revision += 1
+        // Covered meanwhile: this one still shows what is under it.
+        guard isEdited == self.isEdited(item) else { return await makeSmall(of: item) }
+        guard let small, items.contains(where: { $0.id == item.id }) else { return }
+        show(small, of: item, version)
+        // In order, so that nothing gets a small copy on its way to the Trash.
+        if let original { inOrder(item.id) { await Task.detached(priority: .utility) { original.keep(small) }.value } }
+    }
+
+    private func show(_ small: CGImage, of item: HistoryItem, _ version: Int) {
+        item.small.show(small, version)
         remember(thumbnailOf: item.id)
     }
 
-    /// Two hundred at a time is more than anyone looks at.
+    /// More at a time than anyone looks at, and about 12 MB.
     private func remember(thumbnailOf id: String) {
+        pictured.removeAll { $0 == id }
         pictured.append(id)
-        guard pictured.count > 200 else { return }
-        let old = pictured.removeFirst()
-        guard !pictured.contains(old), let index = items.firstIndex(where: { $0.id == old }) else { return }
-        items[index].thumbnail = nil
-        items[index].revision += 1
+        guard pictured.count > 120, let old = pictured.firstIndex(where: { id in items.first { $0.id == id }?.small.isShown != true }) else { return }
+        let id = pictured.remove(at: old)
+        items.first { $0.id == id }?.small.forget()
+    }
+
+    /// What the menu shows when it opens, and a little more.
+    private static let first = 8
+
+    /// The menu closed. The first pictures stay for the next look, and where
+    /// somebody had stopped; the others are quick to get again.
+    func menuClosed() {
+        for (index, item) in items.enumerated() where index >= Self.first && !item.small.isShown { item.small.forget() }
+        let left = Set(items.filter { $0.thumbnail != nil }.map(\.id))
+        pictured.removeAll { !left.contains($0) }
     }
 
     // MARK: - The person's folder
@@ -643,11 +701,20 @@ final class HistoryService: ObservableObject {
 
     /// Puts the finished picture in `folder` with `write`, or gives the file
     /// that is there already.
-    func save(_ item: HistoryItem, to folder: URL, write: @escaping (NSImage, String) async -> URL?) async -> URL? {
+    ///
+    /// `made` is the picture as it was captured, when somebody needed that file
+    /// already.
+    func save(_ item: HistoryItem, to folder: URL, made: EncodedPicture? = nil, write: @escaping (NSImage, String) async -> URL?) async -> URL? {
         await inOrder(item.id) { [self] in
             let marks = version(of: item)
             let there = savedFiles(of: item).last { $0.url.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path }
             if let there, there.marks == marks, held[item.id] == nil { return there.url }
+            let name = item.url.deletingPathExtension().lastPathComponent, format = exportOptions.format
+            if there == nil, let data = await usable(made, for: item, exportOptions)?.file, version(of: item) == marks, held[item.id] == nil,
+               let url = await Self.write(data, name, format, in: folder, isScreenshot: item.isScreenshot) {
+                remember(SavedFile(url, marks: marks), of: item)
+                return url
+            }
             guard let image = finished(item) else {
                 HUD.show(icon: "exclamationmark.triangle", "The picture could not be made ready")
                 return nil
@@ -657,23 +724,34 @@ final class HistoryService: ObservableObject {
                 HUD.show(icon: "exclamationmark.triangle", "Could not save to \(folder.lastPathComponent)", duration: 3)
                 return nil
             }
-            guard let url = await write(image, item.url.deletingPathExtension().lastPathComponent) else { return nil }
+            guard let url = await write(image, name) else { return nil }
             remember(SavedFile(url, marks: marks), of: item)
             return url
         }.value
     }
 
-    /// Same name, same format, new picture.
+    /// A new file with a name that is free. Nil when that failed.
+    nonisolated static func write(_ data: Data, _ name: String, _ format: Preferences.ImageFormat, in folder: URL, isScreenshot: Bool) async -> URL? {
+        await Task.detached(priority: .utility) {
+            let url = CaptureName.unused(name, format.rawValue, in: folder)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            return (try? ScreenshotMark.write(data, to: url, isScreenshot: isScreenshot, replaces: false)) == nil ? nil : url
+        }.value
+    }
+
+    /// Same name, same format, new picture. `made` is that picture as an
+    /// export, when it is there already.
     @discardableResult
-    private func replace(_ file: SavedFile, with image: NSImage, marks: Date?, of item: HistoryItem) async -> Bool {
+    private func replace(_ file: SavedFile, with image: NSImage, made: Data? = nil, marks: Date?, of item: HistoryItem) async -> Bool {
         guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
               let format = Preferences.ImageFormat(rawValue: file.url.pathExtension) else { return false }
         var options = exportOptions
         options.format = format
+        let made = options == exportOptions ? made : nil
         let points = image.size
         let isReplaced = await Task.detached(priority: .utility) { [options] in
             let manager = FileManager.default
-            guard let data = ImageEncoder.data(for: source, pointSize: points, options: options),
+            guard let data = made ?? ImageEncoder.data(for: source, pointSize: points, options: options),
                   let room = try? manager.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: file.url, create: true) else { return false }
             defer { try? manager.removeItem(at: room) }
             let new = room.appendingPathComponent(file.url.lastPathComponent)
@@ -747,6 +825,7 @@ final class HistoryService: ObservableObject {
             for file in files where !(await moveToTrash(file.url)) { left = file.url }
             // Right after each other: a new picture can take over the name.
             guard await flatten(item) else { return bringBack(item, " to the Trash. Is the disk full?") }
+            OriginalFile.dropSmall(of: item.url)
             guard await moveToTrash(item.url) else { return bringBack(item) }
             erase(item)
             held[item.id] = nil
@@ -767,6 +846,7 @@ final class HistoryService: ObservableObject {
         // On a full disk this makes the room that the finished picture needs.
         try? FileManager.default.removeItem(at: exportFile(for: item))
         let points = picture.size
+        OriginalFile.dropSmall(of: url)
         let isWritten = await Task.detached(priority: .utility) {
             (try? ImageEncoder.losslessPNG(for: source, pointSize: points)?.write(to: url, options: .atomic)) != nil
         }.value
@@ -904,18 +984,6 @@ final class HistoryService: ObservableObject {
             await checkRecordings()
             if !TestRun.isActive { await clean() }
         }
-    }
-
-    /// Fast downscaled decode via ImageIO, never loads the full bitmap.
-    nonisolated private static func thumbnail(for url: URL) -> NSImage? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                  kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceThumbnailMaxPixelSize: 320,
-                  kCGImageSourceCreateThumbnailWithTransform: true,
-              ] as CFDictionary)
-        else { return nil }
-        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }
 
     nonisolated private static let joinedKey = "dev.arthurmachado.Captura.joined"

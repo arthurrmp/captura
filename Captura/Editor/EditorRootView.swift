@@ -75,10 +75,35 @@ final class EditorState: ObservableObject {
     @Published var strokeWidth: Double = 3
     @Published var arrowHeadLength: Double = 18
     @Published var background: CaptureBackground = .none
-    @Published var backgroundPadding: Double = 48
+    /// By itself, because its slider sends dozens of values and only the list of
+    /// backgrounds shows it.
+    let border = Border()
+    var backgroundPadding: Double {
+        get { border.padding }
+        set { border.padding = newValue }
+    }
+
+    @MainActor
+    final class Border: ObservableObject {
+        @Published var padding: Double = 48
+    }
+
     @Published var canUndo = false
     @Published var canRedo = false
-    @Published var backdropImage: NSImage?
+    /// A small copy of the picture, for the preview in the list of backgrounds.
+    /// Made when somebody opens that list: most people never do.
+    var backdropImage: NSImage? {
+        get {
+            if madeBackdrop == nil { madeBackdrop = makeBackdrop?() }
+            return madeBackdrop
+        }
+        set {
+            objectWillChange.send()
+            madeBackdrop = newValue
+        }
+    }
+    var makeBackdrop: (() -> NSImage?)?
+    private var madeBackdrop: NSImage?
     /// The same picture, only a few pixels large: the glow behind the canvas.
     @Published var glow: NSImage?
     /// Payload of a QR code detected in the capture, if any.
@@ -172,8 +197,6 @@ struct EditorActions {
 struct EditorRootView: View {
     @ObservedObject var state: EditorState
     let canvasView: EditorCanvasView
-    let actions: EditorActions
-    @State private var shareAnchor: NSView?
 
     var body: some View {
         ZStack {
@@ -208,7 +231,6 @@ struct EditorRootView: View {
         }
         .tint(Design.ink)
         .frame(minWidth: 640, minHeight: 440) // below this the tools do not fit
-        .toolbar { EditorToolbar(state: state, actions: actions, shareAnchor: $shareAnchor) }
         .translationTask(state.translationConfig) { session in
             let texts = state.translationTexts
             guard !texts.isEmpty else { return }
@@ -446,6 +468,12 @@ private extension Color {
 
 struct BackgroundPopover: View {
     @ObservedObject var state: EditorState
+    @ObservedObject private var border: EditorState.Border
+
+    init(state: EditorState) {
+        self.state = state
+        border = state.border
+    }
 
     private var previewImage: NSImage? {
         guard let base = state.backdropImage else { return nil }
@@ -456,7 +484,7 @@ struct BackgroundPopover: View {
         small.lockFocus()
         base.draw(in: NSRect(origin: .zero, size: small.size))
         small.unlockFocus()
-        return state.background.render(around: small, padding: CGFloat(state.backgroundPadding) * ratio)
+        return state.background.render(around: small, padding: CGFloat(border.padding) * ratio)
     }
 
     var body: some View {
@@ -494,11 +522,11 @@ struct BackgroundPopover: View {
                 Text("Border")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
-                Slider(value: $state.backgroundPadding, in: 16...128)
+                Slider(value: $border.padding, in: 16...128)
                     .tint(Design.quiet)
                     .background(Capsule().fill(Design.fillHover).frame(height: 4))
                     .disabled(state.background == .none)
-                Text("\(Int(state.backgroundPadding))")
+                Text("\(Int(border.padding))")
                     .font(.system(size: 12, weight: .medium).monospacedDigit())
                     .foregroundStyle(.secondary)
                     .frame(width: 28, alignment: .trailing)
@@ -537,7 +565,7 @@ struct BackgroundPopover: View {
 
 // MARK: - Translate language pair
 
-private struct TranslateLanguagePopover: View {
+struct TranslateLanguagePopover: View {
     @ObservedObject var state: EditorState
     let onTranslate: (Locale.Language?, Locale.Language?) -> Void
 
@@ -626,53 +654,6 @@ private struct TranslateLanguagePopover: View {
 }
 
 // MARK: - Toolbar
-
-/// The window's own toolbar: macOS draws the glass, the groups and the
-/// spacing, on the same line as the window buttons.
-private struct EditorToolbar: ToolbarContent {
-    @ObservedObject var state: EditorState
-    let actions: EditorActions
-    @Binding var shareAnchor: NSView?
-
-    var body: some ToolbarContent {
-        ToolbarItemGroup(placement: .navigation) {
-            button("Undo", "arrow.uturn.backward", "\u{2318}Z", actions.undo).disabled(!state.canUndo)
-            button("Redo", "arrow.uturn.forward", "\u{21E7}\u{2318}Z", actions.redo).disabled(!state.canRedo)
-        }
-        ToolbarSpacer(.flexible, placement: .primaryAction)
-        ToolbarItemGroup(placement: .primaryAction) {
-            button("Copy text", "text.viewfinder", "\u{2318}R", actions.ocr)
-            Toggle(isOn: Binding(get: { state.isSubjectLifted }, set: { _ in actions.liftSubject() })) {
-                Label("Remove background", systemImage: "person.and.background.dotted")
-            }
-            .hint(state.isSubjectLifted ? "Restore background" : "Remove background", "U")
-            button("Hide private details", "eye.slash", "F", actions.hideDetails)
-            button("Translate", "translate", "\u{2318}T", actions.translate)
-                .popover(isPresented: $state.translationPickerShown, arrowEdge: .bottom) {
-                    TranslateLanguagePopover(state: state, onTranslate: actions.performTranslate)
-                }
-            if state.qrPayload != nil {
-                button("Open QR code", "qrcode", "Q", actions.openQR)
-            }
-        }
-        ToolbarSpacer(.fixed, placement: .primaryAction)
-        ToolbarItemGroup(placement: .primaryAction) {
-            button("Save", "square.and.arrow.down", "\u{2318}S", actions.save)
-            Button { actions.share(shareAnchor) } label: { Label("Share", systemImage: "square.and.arrow.up") }
-                .hint("Share")
-                .background(AnchorProvider(view: $shareAnchor))
-        }
-        ToolbarSpacer(.fixed, placement: .primaryAction)
-        // What nearly everyone does next gets its name.
-        ToolbarItem(placement: .primaryAction) {
-            CopyButton(hint: "Copy the picture", action: actions.copy)
-        }
-    }
-
-    private func button(_ title: String, _ icon: String, _ keys: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Label(title, systemImage: icon) }.hint(title, keys)
-    }
-}
 
 /// The one filled button of a toolbar.
 struct CopyButton: View {
@@ -797,7 +778,9 @@ struct CanvasHost: NSViewRepresentable {
     /// What the tools at the bottom cover.
     var bars: CGFloat = 72
 
-    func makeNSView(context: Context) -> NSScrollView {
+    func makeNSView(context: Context) -> NSScrollView { Self.scrollView(for: canvasView, bars: bars) }
+
+    static func scrollView(for canvasView: EditorCanvasView, bars: CGFloat) -> NSScrollView {
         let clipView = CenteringClipView()
         clipView.drawsBackground = false
 

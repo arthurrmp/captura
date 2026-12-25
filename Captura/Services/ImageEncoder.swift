@@ -42,6 +42,18 @@ enum ImageEncoder {
         redraw(image, width: max(1, width), height: max(1, height), alpha: alpha ?? hasTransparency(image)) ?? image
     }
 
+    /// A few pixels of a large picture. In the format of the picture itself: for
+    /// another one macOS would copy all of it first.
+    static func tiny(_ image: CGImage, width: Int, height: Int, quality: CGInterpolationQuality) -> CGImage {
+        guard let context = CGContext(
+            data: nil, width: max(1, width), height: max(1, height), bitsPerComponent: image.bitsPerComponent, bytesPerRow: 0,
+            space: image.colorSpace ?? sRGB, bitmapInfo: image.bitmapInfo.rawValue
+        ) else { return scaled(image, width: width, height: height, alpha: true) }
+        context.interpolationQuality = quality
+        context.draw(image, in: CGRect(x: 0, y: 0, width: context.width, height: context.height))
+        return context.makeImage() ?? image
+    }
+
     /// True when any pixel is see-through. Exact: a sampled check would miss
     /// the few transparent pixels of a rounded corner and turn them black.
     static func hasTransparency(_ image: CGImage) -> Bool {
@@ -51,17 +63,13 @@ enum ImageEncoder {
         }
         // Read back as RGBA: drawing a 16-bit image into an alpha-only
         // context returns wrong values.
-        let width = image.width, height = image.height
-        guard let context = CGContext(
-            data: nil, width: width, height: height,
-            bitsPerComponent: 8, bytesPerRow: width * 4, space: sRGB,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return true }
-        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        guard let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return true }
-        // 254 is rounding, not transparency.
-        for i in stride(from: 3, to: width * height * 4, by: 4) where bytes[i] < 254 { return true }
-        return false
+        var isSeeThrough = false
+        let isRead = PixelRows.read(image) { _, pixels in
+            // 254 is rounding, not transparency.
+            isSeeThrough = pixels.contains { $0 >> 24 < 254 }
+            return !isSeeThrough
+        }
+        return isSeeThrough || !isRead
     }
 
     private static func redraw(_ image: CGImage, width: Int, height: Int, alpha: Bool) -> CGImage? {
@@ -84,11 +92,8 @@ enum ImageEncoder {
         if options.standardResolution, CGFloat(image.width) > pointSize.width + 1, pointSize.width >= 1 {
             image = scaled(image, width: Int(pointSize.width.rounded()), height: Int(pointSize.height.rounded()))
         }
-        let dpi = pointSize.width > 0 ? 72 * CGFloat(image.width) / pointSize.width : 72
-        var properties: [CFString: Any] = [
-            kCGImagePropertyDPIWidth: dpi,
-            kCGImagePropertyDPIHeight: dpi,
-        ]
+        let dpi = dpi(of: image, pointSize)
+        var properties = density(dpi)
 
         switch options.format {
         case .png:
@@ -111,9 +116,22 @@ enum ImageEncoder {
     }
 
     /// Full quality PNG for the history folder, where edits start from.
+    ///
+    /// Always the same row filter: trying all of them on every row takes most
+    /// of the time, and the file is hardly smaller for it. Until it is written
+    /// the picture can be lost.
     static func losslessPNG(for source: CGImage, pointSize: CGSize) -> Data? {
-        data(for: source, pointSize: pointSize, options: Options(format: .png, compact: false))
+        let image = normalized(source)
+        var properties = density(dpi(of: image, pointSize))
+        properties[kCGImagePropertyPNGDictionary] = [kCGImagePropertyPNGCompressionFilter: IMAGEIO_PNG_FILTER_SUB]
+        return write(image, as: .png, properties: properties)
     }
+
+    private static func dpi(of image: CGImage, _ pointSize: CGSize) -> CGFloat {
+        pointSize.width > 0 ? 72 * CGFloat(image.width) / pointSize.width : 72
+    }
+
+    private static func density(_ dpi: CGFloat) -> [CFString: Any] { [kCGImagePropertyDPIWidth: dpi, kCGImagePropertyDPIHeight: dpi] }
 
     private static func write(_ image: CGImage, as type: UTType, properties: [CFString: Any]) -> Data? {
         let data = NSMutableData()
@@ -138,6 +156,84 @@ enum ImageEncoder {
     }
 }
 
+/// A picture as a file, made once in the background for everybody who wants
+/// that file: the clipboard, the person's folder and a drag. The pixels are
+/// let go as soon as it is ready.
+final class EncodedPicture: @unchecked Sendable {
+    let options: ImageEncoder.Options
+    private let ready = DispatchGroup()
+    private var data: Data?
+
+    init(_ picture: CGImage, pointSize: CGSize, options: ImageEncoder.Options) {
+        self.options = options
+        DispatchQueue.global(qos: .userInitiated).async(group: ready) { [self] in
+            data = ImageEncoder.data(for: picture, pointSize: pointSize, options: options)
+        }
+    }
+
+    func wait() -> Data? {
+        ready.wait()
+        return data
+    }
+
+    /// For who must not stand still meanwhile.
+    var file: Data? {
+        get async {
+            await withCheckedContinuation { done in ready.notify(queue: .global(qos: .userInitiated)) { done.resume() } }
+            return data
+        }
+    }
+}
+
+// MARK: - Reading in pieces
+
+/// A picture, a few rows at a time. The whole screen is more than 30 MB, and
+/// nothing here has to see it in one piece.
+private enum PixelRows {
+    /// Whole blocks of `PaletteReducer`.
+    static let atOnce = 64
+
+    /// Hands `work` one piece after the other, from the top: RGBA with 8 bits,
+    /// premultiplied, sRGB, red in the lowest byte. `work` says whether it
+    /// wants more. False when the picture could not be read.
+    static func read(_ image: CGImage, _ work: (_ rows: Range<Int>, _ pixels: UnsafeBufferPointer<UInt32>) -> Bool) -> Bool {
+        let width = image.width, height = image.height, atOnce = min(atOnce, height)
+        // Most pictures have no alpha: then this is a plain copy, and setting
+        // the fourth byte here is much quicker than having it converted.
+        let isOpaque = [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
+        guard let context = CGContext(
+            data: nil, width: width, height: atOnce,
+            bitsPerComponent: 8, bytesPerRow: width * 4, space: ImageEncoder.sRGB,
+            bitmapInfo: (isOpaque ? CGImageAlphaInfo.noneSkipLast : .premultipliedLast).rawValue
+        ), let data = context.data else { return false }
+        let pixels = data.bindMemory(to: UInt32.self, capacity: width * atOnce)
+        // Every piece takes the place of the one before.
+        context.setBlendMode(.copy)
+        for top in stride(from: 0, to: height, by: atOnce) {
+            context.draw(image, in: CGRect(x: 0, y: atOnce - height + top, width: width, height: height))
+            let rows = top..<min(top + atOnce, height)
+            if isOpaque { for i in 0..<rows.count * width { pixels[i] |= 0xFF00_0000 } }
+            guard work(rows, UnsafeBufferPointer(start: pixels, count: rows.count * width)) else { break }
+        }
+        return true
+    }
+}
+
+/// Large and only for a moment, filled with zeros. It comes straight from
+/// macOS and goes straight back: `malloc` would keep it for the next time.
+private final class Scratch<Element> {
+    let items: UnsafeMutableBufferPointer<Element>
+    private let bytes: Int
+
+    init?(_ count: Int) {
+        bytes = count * MemoryLayout<Element>.stride
+        guard let start = mmap(nil, bytes, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0), start != MAP_FAILED else { return nil }
+        items = UnsafeMutableBufferPointer(start: start.bindMemory(to: Element.self, capacity: count), count: count)
+    }
+
+    deinit { munmap(items.baseAddress, bytes) }
+}
+
 // MARK: - Palette reduction
 
 /// Writes a 256 color PNG, or declines when the difference would show.
@@ -148,6 +244,9 @@ enum ImageEncoder {
 /// unless it looks the same. Transparency (window shadows, rounded corners)
 /// is part of the palette. ImageIO cannot write that kind of PNG, hence the
 /// small writer at the end.
+///
+/// The picture is read three times in small pieces, which is quicker than
+/// having it in memory once more.
 enum PaletteReducer {
     /// Mean squared error per channel allowed over the whole image (about 40 dB).
     static let maxMeanError = 7.0
@@ -156,6 +255,7 @@ enum PaletteReducer {
     static let maxBlockError = 45.0
     /// Blocks above this get dithered, so soft gradients don't turn into bands.
     private static let ditherAbove: Int32 = 1 * 16 * 16 * 3
+    private static let side = 16
 
     struct Entry {
         var color: SIMD4<Float>   // premultiplied RGBA
@@ -163,73 +263,74 @@ enum PaletteReducer {
         var key: Int
     }
 
-    struct Measurement { var mean: Double; var worst: Double }
-
     static func png(from image: CGImage, dpi: CGFloat) -> Data? {
-        guard let (data, error) = encode(image, dpi: dpi),
-              error.mean <= maxMeanError, error.worst <= maxBlockError else { return nil }
-        return data
-    }
-
-    /// The reduced image plus how far it is from the original.
-    static func encode(_ image: CGImage, dpi: CGFloat) -> (Data, Measurement)? {
-        let width = image.width, height = image.height
-        guard width > 0, height > 0 else { return nil }
-        var pixels = [UInt8](repeating: 0, count: width * 4 * height)
-        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
-            guard let context = CGContext(
-                data: buffer.baseAddress, width: width, height: height,
-                bitsPerComponent: 8, bytesPerRow: width * 4, space: ImageEncoder.sRGB,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else { return false }
-            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        guard drawn else { return nil }
-
-        let entries = histogram(pixels)
+        guard image.width > 0, image.height > 0, let entries = histogram(image) else { return nil }
         let palette = palette(for: entries, colors: 256)
-        guard !palette.isEmpty else { return nil }
-        var lookup = [Int16](repeating: -1, count: binCount)
-        for entry in entries { lookup[entry.key] = Int16(nearest(entry.color, in: palette)) }
-
-        let (indexes, error) = map(pixels, width: width, height: height, palette: palette, lookup: &lookup)
-        guard let data = PalettePNG.write(indexes: indexes, width: width, height: height, palette: palette, dpi: dpi) else { return nil }
-        return (data, error)
+        guard !palette.isEmpty, let map = ColorMap(palette, entries), let errors = errors(image, map) else { return nil }
+        return write(image, map, errors, dpi: dpi)
     }
 
     // MARK: Colors
 
-    private static let binCount = (1 << 18) + (1 << 18)
+    fileprivate static let binCount = (1 << 18) + (1 << 18)
 
     /// Opaque colors are grouped at 6 bits per channel; see-through ones at
     /// 6 bits of alpha and 4 per channel.
     @inline(__always)
-    private static func bin(_ r: Int32, _ g: Int32, _ b: Int32, _ a: Int32) -> Int {
+    fileprivate static func bin(_ r: UInt32, _ g: UInt32, _ b: UInt32, _ a: UInt32) -> Int {
         a == 255
             ? Int((r >> 2) << 12 | (g >> 2) << 6 | (b >> 2))
             : (1 << 18) | Int((a >> 2) << 12 | (r >> 4) << 8 | (g >> 4) << 4 | (b >> 4))
     }
 
-    private static func histogram(_ pixels: [UInt8]) -> [Entry] {
-        var sums = [SIMD4<UInt32>](repeating: .zero, count: binCount)
-        var counts = [UInt32](repeating: 0, count: binCount)
-        pixels.withUnsafeBufferPointer { p in
-            sums.withUnsafeMutableBufferPointer { s in
-                counts.withUnsafeMutableBufferPointer { n in
-                    var i = 0
-                    while i < p.count {
-                        let key = bin(Int32(p[i]), Int32(p[i + 1]), Int32(p[i + 2]), Int32(p[i + 3]))
-                        s[key] &+= SIMD4(UInt32(p[i]), UInt32(p[i + 1]), UInt32(p[i + 2]), UInt32(p[i + 3]))
-                        n[key] &+= 1
-                        i += 4
+    @inline(__always)
+    fileprivate static func bin(_ pixel: UInt32) -> Int { bin(pixel & 255, pixel >> 8 & 255, pixel >> 16 & 255, pixel >> 24) }
+
+    @inline(__always)
+    fileprivate static func channels(_ pixel: UInt32) -> SIMD4<UInt32> { SIMD4(pixel & 255, pixel >> 8 & 255, pixel >> 16 & 255, pixel >> 24) }
+
+    /// Whether the next `side` pixels all have this color. Most of a screen
+    /// is like that.
+    @inline(__always)
+    private static func isFlat(_ pixels: UnsafePointer<UInt32>, _ color: UInt32) -> Bool {
+        var difference: UInt32 = 0
+        for i in 0..<side { difference |= pixels[i] ^ color }
+        return difference == 0
+    }
+
+    private static func histogram(_ image: CGImage) -> [Entry]? {
+        guard let sums = Scratch<SIMD4<UInt32>>(binCount), let counts = Scratch<UInt32>(binCount) else { return nil }
+        let isRead = PixelRows.read(image) { _, pixels in
+            let p = pixels.baseAddress!, end = pixels.count
+            var last = p[0], run: UInt32 = 0, i = 0
+            func add() {
+                let key = bin(last)
+                sums.items[key] &+= channels(last) &* run
+                counts.items[key] &+= run
+            }
+            while i < end {
+                if i + side <= end, isFlat(p + i, last) {
+                    run &+= UInt32(side)
+                    i += side
+                    continue
+                }
+                for _ in 0..<min(side, end - i) {
+                    if p[i] != last {
+                        add()
+                        (last, run) = (p[i], 0)
                     }
+                    run &+= 1
+                    i += 1
                 }
             }
+            add()
+            return true
         }
-        return counts.indices.compactMap { key in
-            guard counts[key] > 0 else { return nil }
-            let n = Float(counts[key]), sum = sums[key]
+        guard isRead else { return nil }
+        return (0..<binCount).compactMap { key in
+            let count = counts.items[key]
+            guard count > 0 else { return nil }
+            let n = Float(count), sum = sums.items[key]
             return Entry(color: SIMD4(Float(sum.x), Float(sum.y), Float(sum.z), Float(sum.w)) / n, count: n, key: key)
         }
     }
@@ -287,8 +388,9 @@ enum PaletteReducer {
         for _ in 0..<(entries.count > 40_000 ? 1 : 3) {
             var sums = [SIMD4<Float>](repeating: .zero, count: palette.count)
             var weights = [Float](repeating: 0, count: palette.count)
+            let nearest = NearestColor(palette)
             for entry in entries {
-                let i = nearest(entry.color, in: palette)
+                let i = nearest.index(of: entry.color)
                 sums[i] += entry.color * entry.count
                 weights[i] += entry.count
             }
@@ -313,85 +415,184 @@ enum PaletteReducer {
 
     // MARK: Mapping
 
-    private static func map(
-        _ pixels: [UInt8], width: Int, height: Int, palette: [SIMD4<Float>], lookup: inout [Int16]
-    ) -> (indexes: [UInt8], error: Measurement) {
-        let colors = palette.map { SIMD4<Int32>(Int32($0.x), Int32($0.y), Int32($0.z), Int32($0.w)) }
-        var indexes = [UInt8](repeating: 0, count: width * height)
-        let side = 16
+    /// How far every block is from the picture. Nil when it would show.
+    private static func errors(_ image: CGImage, _ map: ColorMap) -> [Int32]? {
+        let width = image.width, height = image.height
         let columns = (width + side - 1) / side, rows = (height + side - 1) / side
         var errors = [Int32](repeating: 0, count: columns * rows)
-
-        // First pass: plain nearest color, measured per block.
-        pixels.withUnsafeBufferPointer { p in
-            indexes.withUnsafeMutableBufferPointer { out in
-                for y in 0..<height {
-                    let blockRow = (y / side) * columns
-                    for x in 0..<width {
-                        let i = (y * width + x) * 4
-                        let pixel = SIMD4<Int32>(Int32(p[i]), Int32(p[i + 1]), Int32(p[i + 2]), Int32(p[i + 3]))
-                        let index = Int(lookup[bin(pixel.x, pixel.y, pixel.z, pixel.w)])
-                        out[y * width + x] = UInt8(index)
-                        let d = colors[index] &- pixel
-                        errors[blockRow + x / side] &+= (d &* d).wrappedSum()
+        let isRead = PixelRows.read(image) { piece, pixels in
+            var last = pixels[0], distance = map.distance(last)
+            for y in piece {
+                let row = pixels.baseAddress! + (y - piece.lowerBound) * width, blockRow = (y / side) * columns
+                for column in 0..<columns {
+                    let start = column * side, end = min(start + side, width)
+                    if end - start == side, isFlat(row + start, last) {
+                        errors[blockRow + column] &+= distance &* Int32(side)
+                        continue
                     }
+                    var sum: Int32 = 0
+                    for x in start..<end {
+                        if row[x] != last { (last, distance) = (row[x], map.distance(row[x])) }
+                        sum &+= distance
+                    }
+                    errors[blockRow + column] &+= sum
                 }
             }
+            return true
         }
-
-        let total = errors.reduce(0.0) { $0 + Double($1) }
+        guard isRead else { return nil }
+        let mean = errors.reduce(0.0) { $0 + Double($1) } / Double(width * height * 3)
         let worst = Double(errors.sorted()[Int(Double(errors.count - 1) * 0.99)]) / Double(side * side * 3)
-        let error = Measurement(mean: total / Double(width * height * 3), worst: worst)
-        guard error.mean <= maxMeanError, error.worst <= maxBlockError else { return (indexes, error) }
+        return mean <= maxMeanError && worst <= maxBlockError ? errors : nil
+    }
 
-        // Second pass: diffuse the error inside blocks that need it. Clean
-        // blocks stay untouched, which keeps text crisp and the file small.
-        var current = [SIMD4<Int32>](repeating: .zero, count: width + 2)
-        var next = current
-        pixels.withUnsafeBufferPointer { p in
-            indexes.withUnsafeMutableBufferPointer { out in
-                for y in 0..<height {
-                    let blockRow = (y / side) * columns
-                    for x in 0..<width {
-                        guard errors[blockRow + x / side] > ditherAbove else { continue }
-                        let i = (y * width + x) * 4
-                        let pixel = SIMD4<Int32>(Int32(p[i]), Int32(p[i + 1]), Int32(p[i + 2]), Int32(p[i + 3]))
-                        guard pixel.w == 255 else { continue }
-                        let carried = current[x + 1] / 16
-                        var wanted = (pixel &+ carried).clamped(lowerBound: .zero, upperBound: SIMD4(repeating: 255))
-                        wanted.w = 255
-                        let key = bin(wanted.x, wanted.y, wanted.z, 255)
-                        if lookup[key] < 0 {
-                            lookup[key] = Int16(nearest(SIMD4(Float(wanted.x), Float(wanted.y), Float(wanted.z), 255), in: palette))
+    private static func write(_ image: CGImage, _ map: ColorMap, _ errors: [Int32], dpi: CGFloat) -> Data? {
+        let width = image.width, columns = (width + side - 1) / side
+        guard let file = PalettePNG(width: width, height: image.height, palette: map.palette, dpi: dpi) else { return nil }
+        // Every row starts with its filter: none, the right choice for palettes.
+        var rows = [UInt8](repeating: 0, count: (width + 1) * PixelRows.atOnce)
+        // What the dithering carries over to this row and to the next one.
+        var current = [SIMD4<Int32>](repeating: .zero, count: width + 2), next = current
+        var isPacked = true
+        let isRead = PixelRows.read(image) { piece, pixels in
+            rows.withUnsafeMutableBufferPointer { out in
+                var last = pixels[0], entry = file.position[map.index(last)]
+                for y in piece {
+                    let source = pixels.baseAddress! + (y - piece.lowerBound) * width
+                    let row = out.baseAddress! + (y - piece.lowerBound) * (width + 1) + 1
+                    let blocks = (y / side) * columns..<(y / side + 1) * columns
+                    for column in 0..<columns {
+                        let start = column * side, end = min(start + side, width)
+                        if end - start == side, isFlat(source + start, last) {
+                            (row + start).update(repeating: entry, count: side)
+                            continue
                         }
-                        let index = Int(lookup[key])
-                        out[y * width + x] = UInt8(index)
-                        // Three quarters of the error: full strength is grainy.
-                        let left = (wanted &- colors[index]) &* 3 / 4
-                        current[x + 2] = current[x + 2] &+ left &* 7
-                        next[x] = next[x] &+ left &* 3
-                        next[x + 1] = next[x + 1] &+ left &* 5
-                        next[x + 2] = next[x + 2] &+ left
+                        for x in start..<end {
+                            if source[x] != last { (last, entry) = (source[x], file.position[map.index(source[x])]) }
+                            row[x] = entry
+                        }
+                    }
+                    // Diffuses the error inside blocks that need it. Clean blocks
+                    // stay untouched, which keeps text crisp and the file small.
+                    for column in 0..<columns where errors[blocks.lowerBound + column] > ditherAbove {
+                        for x in column * side..<min((column + 1) * side, width) where source[x] >> 24 == 255 {
+                            let pixel = SIMD4<Int32>(truncatingIfNeeded: channels(source[x]))
+                            let carried = current[x + 1] / 16
+                            var wanted = (pixel &+ carried).clamped(lowerBound: .zero, upperBound: SIMD4(repeating: 255))
+                            wanted.w = 255
+                            let index = map.indexMakingOne(for: wanted)
+                            row[x] = file.position[index]
+                            // Three quarters of the error: full strength is grainy.
+                            let left = (wanted &- map.colors[index]) &* 3 / 4
+                            current[x + 2] = current[x + 2] &+ left &* 7
+                            next[x] = next[x] &+ left &* 3
+                            next[x + 1] = next[x + 1] &+ left &* 5
+                            next[x + 2] = next[x + 2] &+ left
+                        }
                     }
                     swap(&current, &next)
                     for x in next.indices { next[x] = .zero }
                 }
+                isPacked = file.add(UnsafeBufferPointer(rebasing: out[0..<piece.count * (width + 1)]), isLast: piece.upperBound == image.height)
+            }
+            return isPacked
+        }
+        return isRead && isPacked ? file.finished() : nil
+    }
+}
+
+/// Finds the closest color, eight at a time. The same answer as
+/// `PaletteReducer.nearest`: of two that are equally close, the first.
+private struct NearestColor {
+    private typealias Eight = SIMD8<Float>
+    private var channels: [(Eight, Eight, Eight, Eight)]
+
+    init(_ palette: [SIMD4<Float>]) {
+        // Nothing is ever close to what fills up the last eight.
+        let far = Eight(repeating: .infinity)
+        channels = Array(repeating: (far, far, far, far), count: (palette.count + 7) / 8)
+        for (i, color) in palette.enumerated() {
+            channels[i / 8].0[i % 8] = color.x
+            channels[i / 8].1[i % 8] = color.y
+            channels[i / 8].2[i % 8] = color.z
+            channels[i / 8].3[i % 8] = color.w
+        }
+    }
+
+    func index(of color: SIMD4<Float>) -> Int {
+        var distances = Eight(repeating: .greatestFiniteMagnitude), indexes = SIMD8<Int32>(repeating: 0)
+        var here = SIMD8<Int32>(0, 1, 2, 3, 4, 5, 6, 7)
+        channels.withUnsafeBufferPointer { channels in
+            for i in 0..<channels.count {
+                let r = channels[i].0 - color.x, g = channels[i].1 - color.y, b = channels[i].2 - color.z, a = channels[i].3 - color.w
+                let distance = r * r + g * g + b * b + a * a
+                let isCloser = distance .< distances
+                distances.replace(with: distance, where: isCloser)
+                indexes.replace(with: here, where: isCloser)
+                here &+= 8
             }
         }
-        return (indexes, error)
+        var best = 0
+        for i in 1..<8 where distances[i] < distances[best] || (distances[i] == distances[best] && indexes[i] < indexes[best]) { best = i }
+        return Int(indexes[best])
+    }
+}
+
+/// Which color of the palette stands for which color of the picture.
+private final class ColorMap {
+    let palette: [SIMD4<Float>]
+    let colors: [SIMD4<Int32>]
+    private let nearest: NearestColor
+    /// One more than the index; 0 is a color nobody asked for yet.
+    private let known: Scratch<UInt16>
+
+    init?(_ palette: [SIMD4<Float>], _ entries: [PaletteReducer.Entry]) {
+        guard let known = Scratch<UInt16>(PaletteReducer.binCount) else { return nil }
+        (self.palette, self.known, nearest) = (palette, known, NearestColor(palette))
+        colors = palette.map { SIMD4<Int32>(Int32($0.x), Int32($0.y), Int32($0.z), Int32($0.w)) }
+        for entry in entries { known.items[entry.key] = UInt16(nearest.index(of: entry.color) + 1) }
+    }
+
+    /// For a color of the picture.
+    @inline(__always)
+    func index(_ pixel: UInt32) -> Int { Int(known.items[PaletteReducer.bin(pixel)]) - 1 }
+
+    /// For a color that dithering made up.
+    @inline(__always)
+    func indexMakingOne(for color: SIMD4<Int32>) -> Int {
+        let key = PaletteReducer.bin(UInt32(color.x), UInt32(color.y), UInt32(color.z), 255)
+        if known.items[key] == 0 {
+            known.items[key] = UInt16(nearest.index(of: SIMD4(Float(color.x), Float(color.y), Float(color.z), 255)) + 1)
+        }
+        return Int(known.items[key]) - 1
+    }
+
+    @inline(__always)
+    func distance(_ pixel: UInt32) -> Int32 {
+        let d = colors[index(pixel)] &- SIMD4<Int32>(truncatingIfNeeded: PaletteReducer.channels(pixel))
+        return (d &* d).wrappedSum()
     }
 }
 
 // MARK: - Palette PNG writer
 
-/// Just enough PNG for one job: 8-bit palette images with transparency.
-enum PalettePNG {
+/// Just enough PNG for one job: 8-bit palette images with transparency. Takes
+/// the rows as they come and packs them right away.
+private final class PalettePNG {
+    /// Where each color of the palette is in the file.
+    let position: [UInt8]
+    private var file = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+    private var packed = Data()
+    private let stream = UnsafeMutablePointer<z_stream>.allocate(capacity: 1)
+    private var room = [UInt8](repeating: 0, count: 1 << 16)
+
     /// `palette` is premultiplied RGBA, 0...255.
-    static func write(indexes: [UInt8], width: Int, height: Int, palette: [SIMD4<Float>], dpi: CGFloat) -> Data? {
+    init?(width: Int, height: Int, palette: [SIMD4<Float>], dpi: CGFloat) {
         // See-through entries first, so the transparency table stays short.
         let order = palette.indices.sorted { palette[$0].w < palette[$1].w }
         var position = [UInt8](repeating: 0, count: 256)
         for (new, old) in order.enumerated() { position[old] = UInt8(new) }
+        self.position = position
 
         var colors = Data(), alphas = Data()
         for index in order {
@@ -402,37 +603,50 @@ enum PalettePNG {
             }
             if c.w < 255 { alphas.append(UInt8(max(0, c.w))) }
         }
+        stream.initialize(to: z_stream())
+        guard deflateInit_(stream, 7, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { return nil }
 
-        // Filter type 0 on every row: the right choice for palette images.
-        var rows = [UInt8](repeating: 0, count: (width + 1) * height)
-        rows.withUnsafeMutableBufferPointer { out in
-            indexes.withUnsafeBufferPointer { source in
-                for y in 0..<height {
-                    let row = y * (width + 1) + 1
-                    for x in 0..<width { out[row + x] = position[Int(source[y * width + x])] }
-                }
-            }
+        append("IHDR", Self.bigEndian(UInt32(width)) + Self.bigEndian(UInt32(height)) + Data([8, 3, 0, 0, 0]))
+        append("sRGB", Data([0]))
+        let perMeter = Self.bigEndian(UInt32((dpi / 0.0254).rounded()))
+        append("pHYs", perMeter + perMeter + Data([1]))
+        append("PLTE", colors)
+        if !alphas.isEmpty { append("tRNS", alphas) }
+    }
+
+    deinit {
+        deflateEnd(stream)
+        stream.deallocate()
+    }
+
+    /// Whole rows, each with its filter in front.
+    func add(_ rows: UnsafeBufferPointer<UInt8>, isLast: Bool) -> Bool {
+        stream.pointee.next_in = UnsafeMutablePointer(mutating: rows.baseAddress)
+        stream.pointee.avail_in = uInt(rows.count)
+        return room.withUnsafeMutableBufferPointer { room in
+            repeat {
+                stream.pointee.next_out = room.baseAddress
+                stream.pointee.avail_out = uInt(room.count)
+                guard deflate(stream, isLast ? Z_FINISH : Z_NO_FLUSH) != Z_STREAM_ERROR else { return false }
+                packed.append(room.baseAddress!, count: room.count - Int(stream.pointee.avail_out))
+            } while stream.pointee.avail_out == 0
+            return true
         }
-        var compressedSize = compressBound(uLong(rows.count))
-        var compressed = [UInt8](repeating: 0, count: Int(compressedSize))
-        guard compress2(&compressed, &compressedSize, rows, uLong(rows.count), 7) == Z_OK else { return nil }
+    }
 
-        var file = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
-        file.append(chunk("IHDR", bigEndian(UInt32(width)) + bigEndian(UInt32(height)) + Data([8, 3, 0, 0, 0])))
-        file.append(chunk("sRGB", Data([0])))
-        let perMeter = bigEndian(UInt32((dpi / 0.0254).rounded()))
-        file.append(chunk("pHYs", perMeter + perMeter + Data([1])))
-        file.append(chunk("PLTE", colors))
-        if !alphas.isEmpty { file.append(chunk("tRNS", alphas)) }
-        file.append(chunk("IDAT", Data(compressed.prefix(Int(compressedSize)))))
-        file.append(chunk("IEND", Data()))
+    func finished() -> Data {
+        append("IDAT", packed)
+        append("IEND", Data())
         return file
     }
 
-    private static func chunk(_ name: String, _ body: Data) -> Data {
-        let content = Data(name.utf8) + body
-        let sum = content.withUnsafeBytes { crc32(0, $0.bindMemory(to: UInt8.self).baseAddress, uInt(content.count)) }
-        return bigEndian(UInt32(body.count)) + content + bigEndian(UInt32(sum))
+    private func append(_ name: String, _ body: Data) {
+        file.append(Self.bigEndian(UInt32(body.count)))
+        let start = file.count
+        file.append(Data(name.utf8))
+        file.append(body)
+        let sum = file.withUnsafeBytes { crc32(0, $0.bindMemory(to: UInt8.self).baseAddress! + start, uInt(file.count - start)) }
+        file.append(Self.bigEndian(UInt32(sum)))
     }
 
     private static func bigEndian(_ value: UInt32) -> Data {

@@ -23,7 +23,7 @@ run() {
   grep -qE '^FAIL' "$log" && code=1
   echo "$code $(echo "$*" | sed "s#$LOGS/##g; s/ -saveDirectory.*//")" >> "$LOGS/results"
 }
-run --test-regressions &
+for part in $("$APP" --test-regressions parts 2>/dev/null | tail -1); do run --test-regressions "$part" & done
 run --test-stitch &
 run --test-typography &
 run --test-persist &

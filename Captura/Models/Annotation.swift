@@ -71,9 +71,15 @@ protocol Annotation: AnyObject {
     var inkBounds: CGRect { get }
 
     func draw(in ctx: CGContext, imageSize: CGSize)
+    /// A number for how it looks inside `rect`: another one whenever `draw`
+    /// would paint something else there. Nil where it paints nothing. The canvas
+    /// only repaints where this changes.
+    func look(in rect: CGRect) -> Int?
     func hitTest(_ point: CGPoint) -> Bool
     func handleAtPoint(_ point: CGPoint) -> ResizeHandle?
     func drawHandles(in ctx: CGContext)
+    /// Where `drawHandles` paints.
+    var handleSpots: [CGRect] { get }
     func move(by delta: CGSize)
     func applyResize(handle: ResizeHandle, delta: CGSize)
     /// Snapshot of the geometry; invoking the returned closure restores it.
@@ -85,6 +91,13 @@ protocol Annotation: AnyObject {
 extension Annotation {
     var supportsStrokeControl: Bool { false }
     var inkBounds: CGRect { bounds.insetBy(dx: -strokeWidth / 2, dy: -strokeWidth / 2) }
+
+    /// For `look`.
+    static func number<each Part: Hashable>(_ parts: repeat each Part) -> Int {
+        var hasher = Hasher()
+        repeat hasher.combine(each parts)
+        return hasher.finalize()
+    }
 
     /// The same mark once more, with its time.
     func copied() -> Annotation {
@@ -166,6 +179,11 @@ extension Annotation {
             (.rightCenter, CGRect(x: b.maxX - half, y: b.midY - half, width: handleSize, height: handleSize)),
         ]
     }
+
+    var handleSpots: [CGRect] { isSelected ? handleRects(handleSize: 8 * ResizeHandle.unit).map(\.1) + strokeControlSpot : [] }
+
+    /// The dot for the width, when it is there.
+    var strokeControlSpot: [CGRect] { isSelected && supportsStrokeControl ? [ResizeHandle.spot(strokeControlPoint)] : [] }
 
     func drawHandles(in ctx: CGContext) {
         guard isSelected else { return }
@@ -346,6 +364,8 @@ final class ArrowAnnotation: Annotation {
         return nil
     }
 
+    var handleSpots: [CGRect] { [startPoint, endHandlePoint, midHandlePoint].map(ResizeHandle.spot) + strokeControlSpot }
+
     func drawHandles(in ctx: CGContext) {
         drawStrokeControlDot(in: ctx)
         ctx.setLineWidth(1.5 * ResizeHandle.unit)
@@ -410,6 +430,17 @@ final class ArrowAnnotation: Annotation {
             $0.union(CGRect(origin: $1, size: .zero))
         }
     }
+
+    func look(in rect: CGRect) -> Int? {
+        let samples = shaftSamples(), corners = headCorners
+        // The steps along a curve cut its bends a little.
+        let near = rect.insetBy(dx: -strokeWidth / 2 - shaftSlack, dy: -strokeWidth / 2 - shaftSlack)
+        guard zip(samples, samples.dropFirst()).contains(where: { near.isCrossed(from: $0, to: $1) })
+            || CGRect(around: [corners.0, corners.1, endPoint]).intersects(rect) else { return nil }
+        return Self.number(startPoint, endPoint, midPoint, headLength, strokeWidth, color)
+    }
+
+    private var shaftSlack: CGFloat { midPoint == nil ? 0 : 1 + max(bounds.width, bounds.height) / 500 }
 
     func draw(in ctx: CGContext, imageSize: CGSize) {
         ctx.withAnnotationShadow {
@@ -547,6 +578,8 @@ final class LineAnnotation: Annotation {
         return nil
     }
 
+    var handleSpots: [CGRect] { [startPoint, endPoint].map(ResizeHandle.spot) + strokeControlSpot }
+
     func drawHandles(in ctx: CGContext) {
         drawStrokeControlDot(in: ctx)
         ctx.setFillColor(NSColor.white.cgColor)
@@ -572,6 +605,10 @@ final class LineAnnotation: Annotation {
             strokeWidth = stroke
             updateBounds()
         }
+    }
+
+    func look(in rect: CGRect) -> Int? {
+        rect.insetBy(dx: -strokeWidth / 2, dy: -strokeWidth / 2).isCrossed(from: startPoint, to: endPoint) ? Self.number(startPoint, endPoint, strokeWidth, color) : nil
     }
 
     func draw(in ctx: CGContext, imageSize: CGSize) {
@@ -614,6 +651,13 @@ final class RectangleAnnotation: Annotation {
         RectangleAnnotation(bounds: bounds, color: color, strokeWidth: strokeWidth, filled: filled)
     }
 
+    func look(in rect: CGRect) -> Int? {
+        let near = rect.insetBy(dx: -strokeWidth / 2, dy: -strokeWidth / 2)
+        guard bounds.intersects(near), filled || !bounds.contains(near) else { return nil }
+        // Sides that are further away do not matter here.
+        return Self.number(bounds.intersection(near), strokeWidth, color, filled)
+    }
+
     func draw(in ctx: CGContext, imageSize: CGSize) {
         if filled {
             ctx.setFillColor(color.withAlphaComponent(0.3).cgColor)
@@ -654,6 +698,16 @@ final class EllipseAnnotation: Annotation {
         EllipseAnnotation(bounds: bounds, color: color, strokeWidth: strokeWidth)
     }
 
+    func look(in rect: CGRect) -> Int? {
+        let near = rect.insetBy(dx: -strokeWidth / 2, dy: -strokeWidth / 2)
+        guard bounds.intersects(near) else { return nil }
+        // Inside of the line there is nothing.
+        let isInside = [near.minX, near.maxX].allSatisfy { x in [near.minY, near.maxY].allSatisfy { y in
+            hypot((x - bounds.midX) / max(bounds.width / 2, 0.001), (y - bounds.midY) / max(bounds.height / 2, 0.001)) < 1
+        } }
+        return isInside ? nil : Self.number(bounds, strokeWidth, color)
+    }
+
     func draw(in ctx: CGContext, imageSize: CGSize) {
         ctx.withAnnotationShadow {
             ctx.setStrokeColor(color.cgColor)
@@ -687,6 +741,11 @@ final class TextAnnotation: Annotation {
         self.strokeWidth = 0
         let size = Self.size(of: text, fontSize: fontSize)
         self.bounds = CGRect(origin: origin, size: CGSize(width: max(size.width, 20), height: max(size.height, 20)))
+    }
+
+    func look(in rect: CGRect) -> Int? {
+        // Some letters reach over the edge of their line.
+        bounds.insetBy(dx: -fontSize / 2, dy: -fontSize / 2).intersects(rect) ? Self.number(bounds, text, fontSize, color) : nil
     }
 
     func draw(in ctx: CGContext, imageSize: CGSize) {
@@ -825,6 +884,13 @@ final class BlurAnnotation: Annotation {
         BlurAnnotation(bounds: bounds, blurRadius: blurRadius, color: color)
     }
 
+    /// Of the cover itself.
+    func look(in rect: CGRect) -> Int? {
+        guard bounds.insetBy(dx: -1, dy: -1).intersects(rect) else { return nil }
+        // The blocks go with the whole area.
+        return isSolid ? Self.number(bounds.intersection(rect), color) : Self.number(bounds, blurRadius)
+    }
+
     func draw(in ctx: CGContext, imageSize: CGSize) {
         // The canvas draws the cover itself; this only marks its edge while drawing it.
         ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.4).cgColor)
@@ -858,6 +924,10 @@ final class HighlightAnnotation: Annotation {
 
     func duplicated() -> Annotation {
         HighlightAnnotation(bounds: bounds, color: color, strokeWidth: strokeWidth)
+    }
+
+    func look(in rect: CGRect) -> Int? {
+        bounds.intersects(rect) ? Self.number(bounds.intersection(rect), color) : nil
     }
 
     func draw(in ctx: CGContext, imageSize: CGSize) {
@@ -961,6 +1031,14 @@ final class TranslationPatchAnnotation: Annotation {
         TranslationTypography.resolveFont(size: size, weight: weight, design: design, italic: isItalic)
     }
 
+    /// Finding the size takes a while, so it is kept until something changes.
+    /// The canvas asks for it before it paints on several threads.
+    func fit() {
+        if fitted?.look != own { fitted = (own, fittedLayout()) }
+    }
+    private var fitted: (look: Int, layout: (attributes: [NSAttributedString.Key: Any], target: NSRect))?
+    private var own: Int { Self.number(id, paragraphRect, text, color, pointSize, linePitch) }
+
     /// Text layout in three preference tiers: the original size on the
     /// original line grid; a slightly smaller size still on the grid; and
     /// only for extreme overflow, tighter ungridded lines.
@@ -1036,6 +1114,13 @@ final class TranslationPatchAnnotation: Annotation {
         return layout(size: search(low: 6, high: pointSize, gridLocked: false), gridLocked: false)
     }
 
+    func look(in rect: CGRect) -> Int? {
+        // Its text can go on a little below the original.
+        let area = eraseStrips.reduce(paragraphRect) { $0.union($1.rect.insetBy(dx: -$1.rect.height, dy: -$1.rect.height)).union($1.patchRect) }
+        guard area.insetBy(dx: -max(8, linePitch), dy: -max(8, linePitch)).intersects(rect) else { return nil }
+        return own
+    }
+
     func draw(in ctx: CGContext, imageSize: CGSize) {
         for strip in eraseStrips {
             // Mask-keyed reconstruction: only the glyph ink is repainted,
@@ -1081,7 +1166,7 @@ final class TranslationPatchAnnotation: Annotation {
         }
         guard !text.isEmpty else { return }
 
-        let layout = fittedLayout()
+        let layout = fitted.flatMap { $0.look == own ? $0.layout : nil } ?? fittedLayout()
         let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
         let previous = NSGraphicsContext.current
         NSGraphicsContext.current = nsCtx
@@ -1189,6 +1274,8 @@ final class NumberAnnotation: Annotation {
         setTail(CGPoint(x: tail.x + delta.width, y: tail.y + delta.height))
     }
 
+    var handleSpots: [CGRect] { tailPoint.map { [ResizeHandle.spot($0)] } ?? [] }
+
     func drawHandles(in ctx: CGContext) {
         guard let tail = tailPoint else { return }
         ctx.setFillColor(NSColor.white.cgColor)
@@ -1207,6 +1294,10 @@ final class NumberAnnotation: Annotation {
             badgeBounds = badge
             tailPoint = tail
         }
+    }
+
+    func look(in rect: CGRect) -> Int? {
+        bounds.intersects(rect) ? Self.number(badgeBounds, tailPoint, number, color) : nil
     }
 
     func draw(in ctx: CGContext, imageSize: CGSize) {
@@ -1264,6 +1355,37 @@ final class NumberAnnotation: Annotation {
 }
 
 // MARK: - Utilities
+
+extension CGRect {
+    init(around points: [CGPoint]) {
+        self = points.dropFirst().reduce(CGRect(origin: points.first ?? .zero, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
+    }
+
+    /// Its four sides, `width` wide in both directions.
+    func edges(_ width: CGFloat) -> [CGRect] {
+        [
+            CGRect(x: minX - width, y: minY - width, width: self.width + 2 * width, height: 2 * width),
+            CGRect(x: minX - width, y: maxY - width, width: self.width + 2 * width, height: 2 * width),
+            CGRect(x: minX - width, y: minY - width, width: 2 * width, height: height + 2 * width),
+            CGRect(x: maxX - width, y: minY - width, width: 2 * width, height: height + 2 * width),
+        ]
+    }
+
+    /// True when some of the line between two points is in here.
+    func isCrossed(from start: CGPoint, to end: CGPoint) -> Bool {
+        var first: CGFloat = 0, last: CGFloat = 1
+        for (from, way, low, high) in [(start.x, end.x - start.x, minX, maxX), (start.y, end.y - start.y, minY, maxY)] {
+            if way == 0 {
+                if from < low || from > high { return false }
+                continue
+            }
+            let a = (low - from) / way, b = (high - from) / way
+            first = max(first, min(a, b))
+            last = min(last, max(a, b))
+        }
+        return first <= last
+    }
+}
 
 extension CGContext {
     /// A dark line with a light one beside it: one of them can be seen on any

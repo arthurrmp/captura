@@ -355,7 +355,13 @@ final class ZoomStore: ObservableObject {
             )
         }
         tidy(id)
-        if jobs.isEmpty, open.isEmpty { ZoomPainter.shared?.rest() }
+        restSoon()
+    }
+
+    /// When nobody plays or saves a video any more. The last picture of a player
+    /// can still be on its way when its window has closed.
+    func restSoon() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [self] in if jobs.isEmpty, open.isEmpty { ZoomPainter.shared?.rest() } }
     }
 
     /// The film as `look` shows it, at `made`. False when that is the film

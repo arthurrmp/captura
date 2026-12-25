@@ -13,6 +13,8 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
     /// As shown when the window opens, or gets another shape.
     private var videoSize: CGSize
     private let playerView = AVPlayerView()
+    /// What the window shows, until it is in there.
+    private var hosting: NSView?
     private let model = RecordingWindowModel()
     private var keyMonitor: Any?
     private var gifTask: Task<Void, Never>?
@@ -50,10 +52,26 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
             let controller = RecordingWindowController(url: url, zoom: zoom, videoSize: size, preferences: preferences)
             controller.onChange = onChange
             controllers.append(controller)
+            await controller.prepare()
+            // Captura quit meanwhile.
+            guard controllers.contains(where: { $0 === controller }) else { return }
             AppPresence.opened(controller, takesKeyboard: takesKeyboard)
             if takesKeyboard { controller.showWindow(nil) } else { controller.window?.orderFrontRegardless() }
-            controller.fitToVideo()
         }
+    }
+
+    /// The toolbar, the controls of the player and the window itself take a while
+    /// each. With a rest in between, nothing else stands still for long.
+    private func prepare() async {
+        func rest() async { try? await Task.sleep(for: .milliseconds(1)) }
+        await rest()
+        window?.contentView = hosting
+        hosting = nil
+        await rest()
+        fitToVideo()
+        await rest()
+        window?.layoutIfNeeded()
+        await rest()
     }
 
     /// Quitting closes no windows. What somebody is drawing is kept.
@@ -110,7 +128,7 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
         hosting.sceneBridgingOptions = [.toolbars]
         hosting.sizingOptions = .minSize
         hosting.frame = window.contentView!.bounds
-        window.contentView = hosting
+        self.hosting = hosting
         jobs = ZoomStore.shared.$jobs.sink { [weak self] jobs in self?.follow(jobs) }
         load()
 
@@ -131,7 +149,7 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
         let missing = videoSize.height - window.contentLayoutRect.height
         frame.origin.y -= missing / 2
         frame.size.height += missing
-        window.setFrame(frame, display: true)
+        window.setFrame(frame, display: window.isVisible)
     }
 
     private func load() {
@@ -179,18 +197,23 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
         wish.zooms = true
         let plan = entry.flatMap { try? VideoPlan($0, wish, marks: .inPicture) }
         camera = plan?.camera ?? ZoomCamera()
-        model.hasZoom = entry?.knowsClicks == true
+        tell(\.hasZoom, entry?.knowsClicks == true)
         let isTooSmall = plan.map { plan in entry?.isTooSmall(plan.part, plan.size) == true } ?? false
-        model.whyNoZoom = !camera.steps.isEmpty ? nil : isTooSmall
-            ? look.edits.crop == nil ? "This video is too small to zoom in" : "This part is too small to zoom in" : "Nothing to zoom in on here"
-        model.isZoomed = look.zooms && !camera.steps.isEmpty
+        tell(\.whyNoZoom, !camera.steps.isEmpty ? nil : isTooSmall
+            ? look.edits.crop == nil ? "This video is too small to zoom in" : "This part is too small to zoom in" : "Nothing to zoom in on here")
+        tell(\.isZoomed, look.zooms && !camera.steps.isEmpty)
+    }
+
+    /// The whole toolbar is made again after every word, also when it is the same.
+    private func tell<Value: Equatable>(_ place: ReferenceWritableKeyPath<RecordingWindowModel, Value>, _ value: Value) {
+        if model[keyPath: place] != value { model[keyPath: place] = value }
     }
 
     /// The line under the name: what the file is, or that it is being made.
     private func describe() {
         let url = url, store = ZoomStore.shared
         let job = zoom.flatMap { store.jobs[$0] }, isReady = store.isReady(zoom)
-        model.isSaving = job != nil || !isReady
+        tell(\.isSaving, job != nil || !isReady)
         // The small sign in the title bar can be dragged out too.
         window?.representedURL = job == nil && isReady ? url : nil
         guard job == nil, isReady else {
@@ -199,10 +222,10 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         Task {
-            let words = await Self.describe(url) + ", saved in \(url.deletingLastPathComponent().lastPathComponent)"
+            let asset = AVURLAsset(url: url), words = await Self.describe(asset) + ", saved in \(url.deletingLastPathComponent().lastPathComponent)"
             guard self.url == url, zoom.flatMap({ store.jobs[$0] }) == nil else { return }
             window?.subtitle = words
-            model.isTooLongForGIF = ((try? await AVURLAsset(url: url).load(.duration))?.seconds ?? 0) > GIFExporter.longestSeconds
+            tell(\.isTooLongForGIF, ((try? await asset.load(.duration))?.seconds ?? 0) > GIFExporter.longestSeconds)
         }
     }
 
@@ -360,14 +383,13 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
         } else if let before { window.setFrame(before, display: true) }
     }
 
-    static func describe(_ url: URL) async -> String {
-        let asset = AVURLAsset(url: url)
+    private static func describe(_ asset: AVURLAsset) async -> String {
         var parts: [String] = []
         if let length = try? await asset.load(.duration) { parts.append(RecordingModel.clock(length.seconds.rounded())) }
         if let track = try? await asset.loadTracks(withMediaType: .video).first, let size = try? await track.load(.naturalSize) {
             parts.append("\(Int(size.width)) \u{00D7} \(Int(size.height))")
         }
-        parts.append(fileSize(url))
+        parts.append(fileSize(asset.url))
         return parts.joined(separator: ", ")
     }
 
@@ -619,10 +641,11 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
             ZoomStore.shared.open.remove(zoom)
             ZoomStore.shared.tidy(zoom)
         }
-        if ZoomStore.shared.jobs.isEmpty, ZoomStore.shared.open.isEmpty { ZoomPainter.shared?.rest() }
+        ZoomStore.shared.restSoon()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
         AppPresence.closed(self)
+        SpareMemory.giveBackSoon()
         // Not inside AppKit's own close: this may be the last reference.
         DispatchQueue.main.async { Self.controllers.removeAll { $0 === self } }
     }
@@ -660,7 +683,9 @@ private struct RecordingRoot: View {
     let reveal: () -> Void
     let delete: () -> Void
 
-    @State private var shareAnchor: NSView?
+    /// Not the view itself: the whole toolbar would be made again for it.
+    @State private var shareAnchor = Anchor()
+    private final class Anchor { weak var view: NSView? }
     private var isLocked: Bool { model.isTrimming || model.isBusy }
     /// Everything in the toolbar has to fit, Copy most of all.
     static let smallest = CGSize(width: 960, height: 420)
@@ -753,10 +778,10 @@ private struct RecordingRoot: View {
             Button(action: save) { Label("Save a copy\u{2026}", systemImage: "square.and.arrow.down") }
                 .disabled(isLocked || model.isSaving)
                 .hint(model.isSaving ? Self.later : "Save a copy somewhere else", model.isSaving ? nil : "\u{2318}S")
-            Button { share(shareAnchor) } label: { Label("Share", systemImage: "square.and.arrow.up") }
+            Button { share(shareAnchor.view) } label: { Label("Share", systemImage: "square.and.arrow.up") }
                 .disabled(isLocked || model.isSaving)
                 .hint(model.isSaving ? Self.later : "Share")
-                .background(AnchorProvider(view: $shareAnchor))
+                .background(AnchorProvider(view: Binding(get: { [shareAnchor] in shareAnchor.view }, set: { [shareAnchor] in shareAnchor.view = $0 })))
         }
         ToolbarSpacer(.fixed, placement: .primaryAction)
         ToolbarItem(placement: .primaryAction) {
@@ -770,5 +795,7 @@ private struct RecordingRoot: View {
         let view: AVPlayerView
         func makeNSView(context: Context) -> AVPlayerView { view }
         func updateNSView(_ view: AVPlayerView, context: Context) {}
+        /// It takes all there is. Asking the view itself lays out all its controls.
+        func sizeThatFits(_ proposal: ProposedViewSize, nsView: AVPlayerView, context: Context) -> CGSize? { proposal.replacingUnspecifiedDimensions() }
     }
 }

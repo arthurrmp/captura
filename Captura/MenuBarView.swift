@@ -9,6 +9,7 @@ struct MenuBarView: View {
     @State private var hasCopiedPicture = false
 
     static let width: CGFloat = 332
+
     fileprivate static let margin: CGFloat = 14
 
     var body: some View {
@@ -166,17 +167,19 @@ private struct RecentCapturesSection: View {
                                 history.exportURL(for: item)
                             } menu: {
                                 menu(item)
+                            } load: {
+                                await history.loadThumbnail(of: item)
                             }
-                            .task(id: item.thumbnail == nil) { await history.loadThumbnail(of: item) }
                         }
                     }
                     .padding(.horizontal, MenuBarView.margin)
-                    .frame(height: 66)
+                    .frame(height: SmallPicture.size.height)
                 }
                 // Pictures run to the edge of the panel, so it is clear
                 // there are more.
                 .padding(.horizontal, -MenuBarView.margin)
             }
+            .background(ClosingWatch { history.menuClosed() })
         }
     }
 
@@ -211,24 +214,53 @@ private struct RecentCapturesSection: View {
     }
 }
 
+/// The panel stays in memory between two looks, so nothing in it notices that
+/// it closed.
+private struct ClosingWatch: NSViewRepresentable {
+    let onClose: () -> Void
+
+    func makeNSView(context: Context) -> Watch { Watch() }
+    func updateNSView(_ view: Watch, context: Context) { view.onClose = onClose }
+
+    final class Watch: NSView {
+        var onClose: () -> Void = {}
+        private var visible: NSKeyValueObservation?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            visible = window?.observe(\.isVisible) { [weak self] window, _ in
+                MainActor.assumeIsolated { if !window.isVisible { self?.onClose() } }
+            }
+        }
+    }
+}
+
 private struct RecentThumbnail<Menu: View>: View {
     let item: HistoryItem
+    @ObservedObject private var small: SmallPicture
     let onOpen: () -> Void
     let export: () -> URL?
     @ViewBuilder let menu: () -> Menu
+    let load: () async -> Void
 
     @State private var isHovered = false
+
+    init(
+        item: HistoryItem, onOpen: @escaping () -> Void, export: @escaping () -> URL?, @ViewBuilder menu: @escaping () -> Menu, load: @escaping () async -> Void
+    ) {
+        (self.item, small, self.onOpen, self.export, self.menu, self.load) = (item, item.small, onOpen, export, menu, load)
+    }
 
     var body: some View {
         Button(action: onOpen) {
             Group {
-                if let thumbnail = item.thumbnail {
-                    Image(nsImage: thumbnail).resizable().scaledToFill()
+                if let image = small.image {
+                    Image(nsImage: image).resizable().scaledToFill()
                 } else {
                     Design.fill
                 }
             }
-                .frame(width: 104, height: 66)
+                .frame(width: SmallPicture.size.width, height: SmallPicture.size.height)
                 .clipShape(.item)
                 .overlay(alignment: .bottomLeading) {
                     if let duration = item.duration {
@@ -254,6 +286,9 @@ private struct RecentThumbnail<Menu: View>: View {
         .contextMenu(menuItems: menu)
         .hint(item.isRecording ? "Click to play, drag out to share" : "Click to edit, drag out to share")
         .accessibilityLabel(item.spokenName())
+        .onAppear { small.isShown = true }
+        .onDisappear { small.isShown = false }
+        .task(id: small.image == nil) { await load() }
     }
 }
 

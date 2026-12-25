@@ -23,8 +23,8 @@ private struct HintArea: NSViewRepresentable {
 
 /// Notices the pointer behind a control. It never takes a click.
 final class HintView: NSView {
-    fileprivate(set) var text = ""
-    fileprivate(set) var keys: String?
+    var text = ""
+    var keys: String?
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 

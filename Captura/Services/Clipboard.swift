@@ -21,9 +21,13 @@ enum Clipboard {
         ? NSPasteboard(name: .init("captura-test-\(ProcessInfo.processInfo.processIdentifier)")) : .general
 
     static func copy(_ image: NSImage, of picture: URL? = nil, options: ImageEncoder.Options, to board: NSPasteboard? = nil) {
-        let pasteboard = board ?? pasteboard
         guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
-        let promise = Promise(source, pointSize: image.size, options: options)
+        copy(EncodedPicture(source, pointSize: image.size, options: options), of: picture, to: board)
+    }
+
+    static func copy(_ file: EncodedPicture, of picture: URL?, to board: NSPasteboard? = nil) {
+        let pasteboard = board ?? pasteboard
+        let promise = Promise(file)
         let item = NSPasteboardItem()
         item.setDataProvider(promise, forTypes: [.png])
         pasteboard.clearContents()
@@ -45,31 +49,29 @@ enum Clipboard {
 
     /// A promise dies with the app; before quitting it becomes real data.
     static func settle() {
-        guard let last, last.pasteboard.changeCount == last.changeCount, let data = last.promise.wait() else { return }
-        last.pasteboard.clearContents()
-        last.pasteboard.setData(data, forType: .png)
+        guard let last, last.pasteboard.changeCount == last.changeCount else { return }
+        // Pasted once, it is real data already.
+        if let file = last.promise.file {
+            guard let data = file.wait() else { return }
+            last.pasteboard.clearContents()
+            last.pasteboard.setData(data, forType: .png)
+        }
         ownCount = last.pasteboard.changeCount
         UserDefaults.captura.set(ownCount, forKey: "ownClipboard")
     }
 
-    private final class Promise: NSObject, NSPasteboardItemDataProvider, @unchecked Sendable {
-        private let ready = DispatchGroup()
-        private var data: Data?
+    /// Keeps the packed file, not the picture: what was copied stays the same,
+    /// whatever happens to the picture in Recents. Only until macOS has it, or
+    /// something else is copied.
+    private final class Promise: NSObject, NSPasteboardItemDataProvider {
+        private(set) var file: EncodedPicture?
 
-        init(_ image: CGImage, pointSize: CGSize, options: ImageEncoder.Options) {
-            super.init()
-            DispatchQueue.global(qos: .userInitiated).async(group: ready) { [self] in
-                data = ImageEncoder.data(for: image, pointSize: pointSize, options: options)
-            }
-        }
-
-        func wait() -> Data? {
-            ready.wait()
-            return data
-        }
+        init(_ file: EncodedPicture) { self.file = file }
 
         func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
-            if let data = wait() { item.setData(data, forType: type) }
+            if let data = file?.wait() { item.setData(data, forType: type) }
         }
+
+        func pasteboardFinishedWithDataProvider(_ pasteboard: NSPasteboard) { file = nil }
     }
 }

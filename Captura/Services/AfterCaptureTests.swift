@@ -3,6 +3,7 @@ import AppKit
 import CoreImage
 import ImageIO
 import UniformTypeIdentifiers
+import zlib
 
 /// Copied text, opened pictures and the mark on files. Real pictures of text
 /// go through the real reader; slow and broken readers are made up.
@@ -16,6 +17,9 @@ extension RegressionTests {
         await openedPictures()
         await marks(preferences)
         actions()
+        sameFiles()
+        await smallCopies()
+        await letGo()
     }
 
     // MARK: - Text
@@ -77,6 +81,18 @@ extension RegressionTests {
             let found = try? await service.lines(in: SamplePicture.page)
             check("a broken reader is noticed with \(name)", found?.count == words && !state.isBroken, "\(found?.count ?? -1)")
         }
+        // Nobody waits any more, for example because a code was found first.
+        let kept = Broken()
+        let reader = TextReader(accurate: { _ in throw CancellationError() }, isHealthy: { false }, repair: { _ in kept.isBroken = false; return true })
+        for isLate in [false, true] {
+            let reading = Task {
+                while !Task.isCancelled { await Task.yield() }
+                return try await reader.carefully(nil, { if !isLate { throw CancellationError() } }, lines: { _ in [] }).isWhole
+            }
+            reading.cancel()
+            _ = await reading.result
+        }
+        check("a reading that is stopped does not throw the reader away", kept.isBroken)
         let columns = (0..<3).flatMap { [cell("The harbour was quiet that", 0, CGFloat($0) * 0.6)] } + (0..<3).flatMap { [cell("By noon the whole town", 1.5, CGFloat($0) * 0.6)] }
         let translated = EditorWindowController.groupIntoParagraphs(columns, imageSize: CGSize(width: 1000, height: 300), pixelSize: CGSize(width: 1000, height: 300))
         check("columns are translated one after the other", translated.map(\.lines.count) == [3, 3] && translated[0].text.hasPrefix("The harbour"), "\(translated.map(\.text))")
@@ -322,6 +338,182 @@ extension RegressionTests {
         let names = ((all?["actions"] as? [String: Any])?.keys).map { $0.sorted() } ?? []
         check("four actions for Shortcuts", names == ["CopyTextIntent", "StartRecordingIntent", "StopRecordingIntent", "TakeScreenshotIntent"], "\(names)")
         check("no phrases for Siri", ((all?["autoShortcuts"] as? [Any]) ?? []).isEmpty)
+    }
+
+    // MARK: - Light on memory
+
+    /// Made of numbers only, so that no version of macOS draws it differently:
+    /// flat fields, thin lines, a soft ramp that needs dithering, and noise.
+    private static func numbers(_ width: Int, _ height: Int, isSeeThrough: Bool) -> CGImage {
+        var bytes = [UInt8](repeating: 255, count: width * height * 4), noise: UInt32 = 7
+        for y in 0..<height {
+            for x in 0..<width {
+                var color = [(x / 90 * 40) % 256, (y / 70 * 30) % 256, (x / 90 + y / 70) * 11 % 256]
+                if x % 45 == 0 || y % 31 == 0 { color = [30, 30, 34] }
+                if x > width / 2, y > height / 2 { color = [90 + x / 9 % 80, 120 + y / 7 % 60, 160 + (x + y) / 16 % 50] }
+                if x < 40, y < 24 {
+                    noise = noise &* 1_103_515_245 &+ 12_345
+                    color = [Int(noise >> 16 & 255), Int(noise >> 20 & 255), 90]
+                }
+                let alpha = isSeeThrough ? min(255, x * 2 + y / 2) : 255, i = (y * width + x) * 4
+                for channel in 0..<3 { bytes[i + channel] = UInt8(color[channel] * alpha / 255) }
+                bytes[i + 3] = UInt8(alpha)
+            }
+        }
+        return CGImage(
+            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: ImageEncoder.sRGB,
+            bitmapInfo: CGBitmapInfo(rawValue: (isSeeThrough ? CGImageAlphaInfo.premultipliedLast : .noneSkipLast).rawValue),
+            provider: CGDataProvider(data: Data(bytes) as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        )!
+    }
+
+    /// The colors and the unpacked rows of a palette file, as one number. The
+    /// packed bytes may change with a new macOS.
+    private static func fingerprint(of file: Data?) -> UInt {
+        guard let file else { return 0 }
+        var at = 8, packed = Data(), sum = crc32(0, nil, 0)
+        func add(_ data: Data) { sum = data.withUnsafeBytes { crc32(sum, $0.bindMemory(to: UInt8.self).baseAddress, uInt(data.count)) } }
+        while at + 8 <= file.count {
+            let size = file[at..<at + 4].reduce(0) { $0 << 8 | Int($1) }, name = String(decoding: file[at + 4..<at + 8], as: UTF8.self), body = Data(file[at + 8..<at + 8 + size])
+            if name == "IDAT" { packed += body } else { add(body) }
+            at += size + 12
+        }
+        var rows = Data(count: 20_000_000), count = uLong(rows.count)
+        let isUnpacked = rows.withUnsafeMutableBytes { out in packed.withUnsafeBytes { uncompress(out.bindMemory(to: UInt8.self).baseAddress, &count, $0.bindMemory(to: UInt8.self).baseAddress, uLong(packed.count)) } } == Z_OK
+        add(rows.prefix(isUnpacked ? Int(count) : 0))
+        return sum
+    }
+
+    /// The encoder works in pieces, and nobody may notice. The numbers come
+    /// from the one before it, which had the whole picture in memory.
+    private static func sameFiles() {
+        for (name, width, height, isSeeThrough, wanted) in [
+            ("a screen", 1200, 700, false, UInt(2_784_404_250)), ("see-through", 1200, 700, true, 352_122_544),
+            ("an odd size", 333, 129, false, 1_466_401_580), ("one row more than a piece", 97, 65, true, 1_088_216_899),
+        ] {
+            let file = ImageEncoder.data(for: numbers(width, height, isSeeThrough: isSeeThrough), pointSize: CGSize(width: width / 2, height: height / 2), options: .init())
+            check("the same file as ever: \(name)", file?[25] == 3 && fingerprint(of: file) == wanted, "\(fingerprint(of: file))")
+        }
+    }
+
+    /// The small copy that a file carries for the menu may never show what
+    /// somebody covered, and it stays inside Captura.
+    private static func smallCopies() async {
+        let box = RecentsBox(), history = box.history
+        func record() async -> HistoryItem {
+            let item = history.record(Capture(image: RecentsBox.secret, source: "Bank"))!
+            await RunningWrites.finish()
+            return item
+        }
+        func again(_ item: HistoryItem) async -> NSImage? {
+            let later = HistoryService(folder: box.folder)
+            for _ in 0..<100 where later.items.isEmpty { try? await Task.sleep(for: .milliseconds(20)) }
+            await later.loadThumbnail(of: item)
+            await RunningWrites.finish()
+            return later.items.first { $0.id == item.id }?.thumbnail
+        }
+        let plain = await record(), date = plain.date
+        let fromFile = await again(plain)
+        check("a new file carries its small copy", OriginalFile.hasSmall(plain.url) && RecentsBox.isReadable(fromFile) == true)
+        OriginalFile.dropSmall(of: plain.url)
+        let made = await again(plain)
+        check("an older file gets one when somebody looks", OriginalFile.hasSmall(plain.url) && RecentsBox.isReadable(made) == true)
+        let changed = (try? FileManager.default.attributesOfItem(atPath: plain.url.path))?[.modificationDate] as? Date
+        check("that does not change its date", changed.map { abs($0.timeIntervalSince(date)) < 5 } == true)
+        check("a tile is filled", (made?.size).map { $0.width == 208 && $0.height == 132 } == true, "\(made?.size ?? .zero)")
+
+        let covered = await record()
+        box.cover(covered)
+        let hidden = await again(covered)
+        check("once it is covered the small copy does not count", OriginalFile.hasSmall(covered.url) && RecentsBox.isReadable(hidden) == false)
+        await history.loadThumbnail(of: covered)
+        history.updateThumbnail(forCaptureAt: covered.url, from: history.finished(covered)!)
+        check("the old tile goes at once", covered.thumbnail == nil && !OriginalFile.hasSmall(covered.url))
+        await RunningWrites.finish()
+        for _ in 0..<50 where covered.thumbnail == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        check("and the new one has the cover", RecentsBox.isReadable(covered.thumbnail) == false)
+
+        let replaced = await record(), carried = box.folder.appendingPathComponent("carried.png")
+        let open = OriginalFile(replaced.url)
+        try? FileManager.default.copyItem(at: replaced.url, to: carried)
+        check("a copy of the file has nothing to show", OriginalFile.hasSmall(carried) && OriginalFile(carried)?.small == nil && open?.small != nil)
+        let other = ImageEncoder.losslessPNG(for: canvas(400, 200) { $0.fill(CGRect(x: 0, y: 0, width: 400, height: 200)) }, pointSize: CGSize(width: 400, height: 200))!
+        let isReplaced = history.replacePicture(of: replaced, with: other, shadowMargin: 0)
+        open?.small.map { open?.keep($0) }
+        check("what is late never reaches a newer file", isReplaced && !OriginalFile.hasSmall(replaced.url))
+
+        history.delete(plain)
+        history.delete(covered)
+        await RunningWrites.finish()
+        check("the Trash gets no small copies", box.trash.count == 2 && !box.trash.contains(where: OriginalFile.hasSmall), "\(box.trash.count)")
+
+        history.galleryItems((0..<30).map { HistoryItem(id: "\($0).png", url: box.folder.appendingPathComponent("\($0).png"), date: Date(), thumbnail: RecentsBox.secret) })
+        history.items[20].small.isShown = true
+        history.menuClosed()
+        let left = history.items.indices.filter { history.items[$0].thumbnail != nil }
+        check("a closed menu keeps a few small pictures", left == Array(0..<8) + [20], "\(left)")
+    }
+
+    /// Once a screenshot is on the disk nobody holds its pixels, and a file
+    /// that was made early is only good for a picture without edits.
+    private static func letGo() async {
+        let box = RecentsBox(), history = box.history, options = history.exportOptions
+        weak var held: NSImage?
+        var made: EncodedPicture?
+        let (item, card) = autoreleasepool { () -> (HistoryItem, CaptureCardModel) in
+            let image = NSImage(cgImage: ImageEncoder.scaled(interface(3000, 2000), width: 3000, height: 2000), size: NSSize(width: 1500, height: 1000))
+            held = image
+            made = EncodedPicture(image.cgImage(forProposedRect: nil, context: nil, hints: nil)!, pointSize: image.size, options: options)
+            let card = CaptureCardModel(image, isCopied: true, isSaving: false, folder: "Desktop")
+            Task { await card.makePicture(from: image) }
+            return (history.record(Capture(image: image, source: "Lake"))!, card)
+        }
+        await RunningWrites.finish()
+        for _ in 0..<50 where held != nil { try? await Task.sleep(for: .milliseconds(20)) }
+        let small = card.picture.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        check("the picture is let go once it is on the disk", held == nil && card.picture.size == card.size && small?.width == 480)
+
+        let file = history.exportURL(for: item, made: made)
+        check("a file that is made already is used", file.flatMap { try? Data(contentsOf: $0) } == made?.wait() && file.map(ScreenshotMark.isOn) == true)
+        let saved = await history.save(item, to: box.saves, made: made) { _, _ in nil }
+        check("also in the folder", saved.flatMap { try? Data(contentsOf: $0) } == made?.wait() && saved?.lastPathComponent == item.id)
+
+        // The clipboard, with the picture deleted before somebody pastes.
+        let board = NSPasteboard(name: .init("captura-test-\(UUID().uuidString)")), bytes = made?.wait(), document = history.documentURL(for: item)
+        defer { board.releaseGlobally() }
+        weak var copied: EncodedPicture?
+        func copy() {
+            autoreleasepool {
+                let file = EncodedPicture(interface(600, 400), pointSize: CGSize(width: 300, height: 200), options: options)
+                copied = file
+                Clipboard.copy(file, of: document, to: board)
+            }
+        }
+        Clipboard.copy(made!, of: document, to: board)
+        history.delete(item)
+        await RunningWrites.finish()
+        check("what was copied outlives its picture", bytes != nil && board.data(forType: .png) == bytes && board.data(forType: .png) == bytes)
+        copy()
+        let isWaiting = copied != nil, pasted = board.data(forType: .png)
+        try? await Task.sleep(for: .milliseconds(100))
+        check("macOS has it once it was pasted", isWaiting && copied == nil && pasted != nil && board.data(forType: .png) == pasted)
+        copy()
+        board.clearContents()
+        board.setString("something else", forType: .string)
+        // It is still being packed, and that takes a while in a debug build.
+        for _ in 0..<100 where copied != nil { try? await Task.sleep(for: .milliseconds(20)) }
+        check("nobody needs it once something else is copied", copied == nil)
+
+        let secret = history.record(Capture(image: RecentsBox.secret, source: "Bank"))!
+        let early = EncodedPicture(RecentsBox.secret.cgImage(forProposedRect: nil, context: nil, hints: nil)!, pointSize: RecentsBox.secret.size, options: options)
+        await RunningWrites.finish()
+        box.cover(secret)
+        check("but never once something is covered", history.usable(early, for: secret, options) == nil && RecentsBox.isReadable(history.exportURL(for: secret, made: early)) == false)
+        var given: NSImage?
+        _ = await history.save(secret, to: box.saves, made: early) { image, _ in given = image; return nil }
+        check("nor in the folder", RecentsBox.isReadable(given) == false && !FileManager.default.fileExists(atPath: box.saves.appendingPathComponent(secret.id).path))
+        history.clear()
+        await RunningWrites.finish()
     }
 }
 #endif

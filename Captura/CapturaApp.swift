@@ -315,7 +315,7 @@ final class AppState: ObservableObject {
             forName: NSWindow.willCloseNotification,
             object: window,
             queue: .main
-        ) { [weak model] _ in
+        ) { [weak self, weak model] _ in
             if let closeObserver {
                 NotificationCenter.default.removeObserver(closeObserver)
             }
@@ -323,6 +323,7 @@ final class AppState: ObservableObject {
                 UserDefaults.captura.set(true, forKey: "onboardingCompleted")
                 UserDefaults.captura.removeObject(forKey: OnboardingModel.stepKey)
             }
+            self?.letGo(\.onboardingWindow)
         }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -333,6 +334,17 @@ final class AppState: ObservableObject {
     func dismissOnboarding() {
         onboardingWindow?.close()
         onboardingWindow = nil
+    }
+
+    /// A closed window is not shown again, the next one is new. Kept, it would
+    /// hold its pictures for as long as Captura runs.
+    private func letGo(_ path: ReferenceWritableKeyPath<AppState, NSWindow?>) {
+        // Not while it is closing: it still works on itself.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self[keyPath: path]?.isVisible == false else { return }
+            self[keyPath: path] = nil
+            SpareMemory.giveBackSoon()
+        }
     }
 
     func showPreferences() {
@@ -348,6 +360,11 @@ final class AppState: ObservableObject {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         preferencesWindow = window
+        var closeObserver: NSObjectProtocol?
+        closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+            closeObserver.map(NotificationCenter.default.removeObserver)
+            self?.letGo(\.preferencesWindow)
+        }
     }
 
     // MARK: - Captures
@@ -435,23 +452,31 @@ final class AppState: ObservableObject {
         let image = capture.image
         let item = historyService.record(capture)
         request?.answer = item.map(CaptureRequest.Answer.picture) ?? .problem(.failed)
-        let saving = item.flatMap { item in preferences.autoSaveToFolder ? Task { await saveToFolder(item) } : nil }
+        let isCopied = preferences.copyToClipboardAfterCapture && !preferences.openEditorAfterCapture
+        // The same file for the clipboard, the folder and a drag: made once.
+        let options = preferences.fileOptions, isSame = options == preferences.clipboardOptions
+        let made = preferences.autoSaveToFolder || isCopied && isSame
+            ? image.cgImage(forProposedRect: nil, context: nil, hints: nil).map { EncodedPicture($0, pointSize: image.size, options: options) } : nil
+        let saving = item.flatMap { item in preferences.autoSaveToFolder ? Task { await saveToFolder(item, made: made) } : nil }
         guard let item, !preferences.openEditorAfterCapture else {
             let controller = openEditor(with: image, documentURL: item.map(historyService.documentURL), shadowMargin: capture.shadowMargin)
             if let item { historyService.follow(controller, of: item) }
             return
         }
-        let isCopied = preferences.copyToClipboardAfterCapture
         let document = historyService.documentURL(for: item)
-        if isCopied { Clipboard.copy(image, of: document, options: preferences.clipboardOptions) }
+        if isCopied, isSame, let made {
+            Clipboard.copy(made, of: document)
+        } else if isCopied {
+            Clipboard.copy(image, of: document, options: preferences.clipboardOptions)
+        }
         let card = CaptureCard.show(
             image, isCopied: isCopied, isSaving: saving != nil, folder: preferences.saveDirectory.lastPathComponent,
             actions: .init(
                 edit: { [weak self] in self?.openFromHistory(item) },
-                copy: { [weak self] in self?.copy(item) },
-                save: { [weak self] in await self?.saveToFolder(item) },
-                prepare: { [weak self] in self?.historyService.prepareExport(item) },
-                file: { [weak self] in self?.historyService.exportURL(for: item) },
+                copy: { [weak self] in self?.copy(item, made: made) },
+                save: { [weak self] in await self?.saveToFolder(item, made: made) },
+                prepare: { [weak self] in self?.historyService.prepareExport(item, made: made) },
+                file: { [weak self] in self?.historyService.exportURL(for: item, made: made) },
                 keepOnTop: { [weak self] in self?.keepOnTop(item, from: $0) },
                 delete: { [weak self] in self?.historyService.delete(item) }
             )
@@ -470,16 +495,12 @@ final class AppState: ObservableObject {
         let pointSize = image.size
         let options = preferences.fileOptions
         let directory = preferences.saveDirectory
-        let url = CaptureName.unused(name, options.format.rawValue, in: directory)
 
         // Encoding a full-resolution capture is slow, keep it off the main thread.
-        let isSaved = await Task.detached(priority: .utility) { () -> Bool in
-            guard let data = ImageEncoder.data(for: cgImage, pointSize: pointSize, options: options) else { return false }
-            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            return (try? ScreenshotMark.write(data, to: url, isScreenshot: isScreenshot, replaces: false)) != nil
-        }.value
-        if !isSaved { HUD.show(icon: "exclamationmark.triangle", "Could not save to \(directory.lastPathComponent)", duration: 3) }
-        return isSaved ? url : nil
+        let data = await Task.detached(priority: .utility) { ImageEncoder.data(for: cgImage, pointSize: pointSize, options: options) }.value
+        if let data, let url = await HistoryService.write(data, name, options.format, in: directory, isScreenshot: isScreenshot) { return url }
+        HUD.show(icon: "exclamationmark.triangle", "Could not save to \(directory.lastPathComponent)", duration: 3)
+        return nil
     }
 
     /// Global capture hotkeys: normally start a flow, but while a selection
@@ -739,35 +760,44 @@ final class AppState: ObservableObject {
         return controller
     }
 
-    func openFromHistory(_ item: HistoryItem) {
+    /// The task ends when the editor is there.
+    @discardableResult
+    func openFromHistory(_ item: HistoryItem) -> Task<Void, Never>? {
         if item.isRecording {
             guard FileManager.default.fileExists(atPath: item.url.path) else {
                 HUD.show(icon: "exclamationmark.triangle", "The video was moved or deleted")
                 Task { await historyService.refreshRecording(item.url) }
-                return
+                return nil
             }
             openRecording(item.url, zoom: item.zoom)
-            return
+            return nil
         }
         // Its card would go on showing the picture without the new edits.
         if CaptureCard.current?.item == item.id { CaptureCard.close() }
         let document = historyService.documentURL(for: item)
         // One editor per capture: two would overwrite each other's edits.
-        if EditorWindowController.focus(documentURL: document) { return }
+        if EditorWindowController.focus(documentURL: document) { return nil }
         if EditorWindowController.isStoring(documentURL: document) {
-            Task {
+            return Task {
                 await EditorWindowController.stored(documentURL: document)
-                openFromHistory(item)
+                await openFromHistory(item)?.value
             }
-            return
         }
         guard let image = historyService.image(for: item) else {
             HUD.show(icon: "exclamationmark.triangle", "The picture is missing")
-            return
+            return nil
         }
-        let controller = openEditor(with: image, documentURL: document, shadowMargin: historyService.shadowMargin(of: item), isNewCapture: false)
-        controller.isScreenshot = item.isScreenshot
-        historyService.follow(controller, of: item)
+        return Task {
+            let image = await image.unpacked()
+            // Somebody chooses the next picture already: an editor would take
+            // the keyboard away.
+            while captureUIBusy { try? await Task.sleep(for: .milliseconds(100)) }
+            // Opened twice, or thrown away meanwhile.
+            guard !EditorWindowController.focus(documentURL: document), historyService.items.contains(where: { $0.id == item.id }) else { return }
+            let controller = openEditor(with: image, documentURL: document, shadowMargin: historyService.shadowMargin(of: item), isNewCapture: false)
+            controller.isScreenshot = item.isScreenshot
+            historyService.follow(controller, of: item)
+        }
     }
 
     // MARK: - Preview hooks (UI verification without real captures)

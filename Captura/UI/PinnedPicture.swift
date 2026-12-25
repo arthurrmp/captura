@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import SwiftUI
 
 /// A picture that stays above the other windows, to look at while working in
@@ -28,8 +29,14 @@ final class PinnedPicture: NSPanel, ShownInPictures {
         // The same picture twice is one too many.
         if let open = all.first(where: { $0.id == id }) { return open.orderFrontRegardless() }
         let picture = PinnedPicture(image, id: id, copy: copy, edit: edit)
-        picture.appear(from: card)
         all.append(picture)
+        Task {
+            // Unpacking a whole screenshot must not hold up the app. Once more
+            // when it was edited meanwhile.
+            while await !picture.model.fit(area(in: picture.firstSize)) {}
+            // Closed again already.
+            if all.contains(where: { $0 === picture }) { picture.appear(from: card) }
+        }
     }
 
     /// The picture was edited.
@@ -65,11 +72,19 @@ final class PinnedPicture: NSPanel, ShownInPictures {
         set { setFrame(newValue.insetBy(dx: -Self.room, dy: -Self.room), display: true) }
     }
 
-    private func appear(from card: NSRect?) {
+    private static var visible: NSRect {
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
-        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
-        let size = Self.size(for: model.image.size, longest: min(Self.longest, visible.width / 2, visible.height * 0.8))
+        return screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
+    }
+
+    private var firstSize: CGSize {
+        let visible = Self.visible
+        return Self.size(for: model.size, longest: min(Self.longest, visible.width / 2, visible.height * 0.8))
+    }
+
+    private func appear(from card: NSRect?) {
+        let visible = Self.visible, size = firstSize
         var corner = card.map { NSPoint(x: $0.maxX, y: $0.minY) } ?? NSPoint(x: visible.maxX - CaptureCard.margin, y: visible.minY + CaptureCard.margin)
         // Another one there: next to it, so that both can be seen.
         while Self.all.contains(where: { abs($0.glass.maxX - corner.x) < 8 && abs($0.glass.minY - corner.y) < 8 }) {
@@ -102,7 +117,7 @@ final class PinnedPicture: NSPanel, ShownInPictures {
         // Whichever way the pointer went further.
         let wide = move.width * corner.x, high = move.height * corner.y * start.width / start.height
         let wanted = start.width + (abs(wide) > abs(high) ? wide : high) - 2 * Self.rim
-        let picture = model.image.size, room = (screen ?? NSScreen.main)?.visibleFrame.size ?? start.size
+        let picture = model.size, room = (screen ?? NSScreen.main)?.visibleFrame.size ?? start.size
         let least = Self.shortest / min(picture.width, picture.height), most = min(room.width / picture.width, room.height / picture.height)
         let factor = max(min(wanted / picture.width, most), least)
         let size = CGSize(width: (picture.width * factor).rounded() + 2 * Self.rim, height: (picture.height * factor).rounded() + 2 * Self.rim)
@@ -113,21 +128,38 @@ final class PinnedPicture: NSPanel, ShownInPictures {
     }
 
     #if DEBUG
+    var testPicture: NSImage? { model.image }
     func testZoom(_ factor: CGFloat) {
-        let size = model.image.size
+        let size = model.size
         glass.size = CGSize(width: size.width * factor + 2 * Self.rim, height: size.height * factor + 2 * Self.rim)
+        fitPicture()
     }
     #endif
 
+    /// A sharp picture for this size of the window. While somebody pulls a
+    /// corner it is all of the picture.
+    fileprivate func fitPicture(isResizing: Bool = false) {
+        let area = isResizing ? CGSize(width: CGFloat.infinity, height: .infinity) : Self.area(in: glass.size)
+        Task { await model.fit(area) }
+    }
+
+    /// The glass without its rim: the picture is there, pixel for pixel.
+    private static func area(in glass: CGSize) -> CGSize { CGSize(width: glass.width - 2 * rim, height: glass.height - 2 * rim) }
+
     private func replace(_ image: NSImage) {
         // As large as the person made it.
-        let longest = max(glass.width, glass.height) - 2 * Self.rim, zoom = longest / max(model.image.size.width, model.image.size.height, 1)
+        let longest = max(glass.width, glass.height) - 2 * Self.rim, zoom = longest / max(model.size.width, model.size.height, 1)
         model.show(image)
+        // Not there yet: it gets its size when it appears.
+        guard isVisible else { return }
         let size = Self.size(for: image.size, longest: longest, zoom: max(zoom, 1))
         glass = NSRect(x: glass.minX, y: glass.maxY - size.height, width: size.width, height: size.height)
+        fitPicture()
     }
 
     @objc private func comeBack() {
+        // Another display can need more pixels.
+        if isVisible { fitPicture() }
         guard !NSScreen.screens.contains(where: { $0.visibleFrame.insetBy(dx: 30, dy: 30).intersects(glass) }), let visible = NSScreen.main?.visibleFrame else { return }
         glass.origin = NSPoint(x: visible.maxX - CaptureCard.margin - glass.width, y: visible.minY + CaptureCard.margin)
     }
@@ -148,19 +180,66 @@ private final class PinnedPictureHost: NSHostingView<PinnedPictureView> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+/// The window is small and stays for hours, so it shows a copy in its own size
+/// and keeps the whole picture packed, as in a file.
 @MainActor
 private final class PinnedPictureModel: ObservableObject {
-    @Published private(set) var image: NSImage
+    /// Nil until the first copy is made.
+    @Published private(set) var image: NSImage?
     @Published var isHovered = false
+    /// The real size, in points.
+    private(set) var size: CGSize
+    private var whole: CGImage?
+    /// The one that is being packed.
+    private var packing: CGImage?
+    /// Goes up with every new picture and size: what is late is thrown away.
+    private var version = 0
 
-    init(_ image: NSImage) { self.image = Self.light(image) }
-    func show(_ image: NSImage) { self.image = Self.light(image) }
+    init(_ image: NSImage) {
+        size = image.size
+        whole = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    }
 
-    /// A long page can have ten times the pixels of the screen.
-    private static func light(_ image: NSImage) -> NSImage {
-        guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil), max(source.width, source.height) > 8_000 else { return image }
-        let factor = 8_000 / CGFloat(max(source.width, source.height))
-        return NSImage(cgImage: ImageEncoder.scaled(source, width: Int(CGFloat(source.width) * factor), height: Int(CGFloat(source.height) * factor)), size: image.size)
+    /// The old one goes at once: something may have been covered in it.
+    func show(_ image: NSImage) {
+        version += 1
+        (self.image, size) = (image, image.size)
+        whole = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    }
+
+    /// Makes the picture as sharp as an area of this size needs it, in points.
+    /// False when there was something newer to show before it was done.
+    @discardableResult
+    func fit(_ area: CGSize) async -> Bool {
+        guard let whole else { return true }
+        version += 1
+        let version = version, density = NSScreen.screens.map(\.backingScaleFactor).max() ?? 2
+        let width = CGFloat(whole.width), height = CGFloat(whole.height)
+        // A long page can have ten times the pixels of the screen.
+        let factor = min(max(area.width * density / width, area.height * density / height), 1, 8_000 / max(width, height))
+        let fitting = await Task.detached(priority: .userInitiated) {
+            ImageEncoder.scaled(whole, width: Int((width * factor).rounded()), height: Int((height * factor).rounded()))
+        }.value
+        guard version == self.version else { return false }
+        // Pixel for pixel: in its real size it would be scaled once more.
+        image = NSImage(cgImage: fitting, size: CGSize(width: CGFloat(fitting.width) / density, height: CGFloat(fitting.height) / density))
+        pack()
+        return true
+    }
+
+    /// One that comes from a file is packed already.
+    private func pack() {
+        guard let whole, whole.utType == nil, packing !== whole else { return }
+        packing = whole
+        let size = size
+        Task {
+            let packed = await Task.detached(priority: .utility) { () -> CGImage? in
+                let source = ImageEncoder.losslessPNG(for: whole, pointSize: size).flatMap { CGImageSourceCreateWithData($0 as CFData, nil) }
+                return source.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
+            }.value
+            if packing === whole { packing = nil }
+            if self.whole === whole, let packed { self.whole = packed }
+        }
     }
 }
 
@@ -171,7 +250,7 @@ private struct PinnedPictureView: View {
     let close: () -> Void
 
     var body: some View {
-        Image(nsImage: model.image)
+        Image(nsImage: model.image ?? NSImage())
             .resizable()
             .interpolation(.high)
             .scaledToFill()
@@ -260,6 +339,7 @@ final class PinHandleView: NSView {
     override func mouseDown(with event: NSEvent) {
         guard let window = window as? PinnedPicture else { return }
         start = (pointer, window.glass, corner(at: event.locationInWindow))
+        if start?.corner != nil { window.fitPicture(isResizing: true) }
         if event.clickCount == 2 { open() }
     }
 
@@ -274,7 +354,10 @@ final class PinHandleView: NSView {
         }
     }
 
-    override func mouseUp(with event: NSEvent) { start = nil }
+    override func mouseUp(with event: NSEvent) {
+        if start?.corner != nil { (window as? PinnedPicture)?.fitPicture() }
+        start = nil
+    }
 
     private func corner(at place: NSPoint) -> Corner? {
         let point = convert(place, from: nil)

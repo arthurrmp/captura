@@ -303,19 +303,22 @@ struct Viewfinder: Shape {
         return path
     }
 
-    /// Whole dashes only, spread evenly, so all four sides end the same way
-    /// at any size.
+    static let dash: CGFloat = 7
+
+    /// Where the dashes of a side begin. Whole dashes only, spread evenly, so
+    /// all four sides end the same way at any size.
+    static func starts(_ total: CGFloat, in rect: CGRect, length: CGFloat) -> [CGFloat] {
+        let gap: CGFloat = 6, start = reach(rect, length) + gap + 1, room = total - 2 * start
+        guard room >= dash else { return [] }
+        let count = max(1, ((room + gap) / (dash + gap)).rounded(.down))
+        let step = count > 1 ? (room - dash) / (count - 1) : 0
+        return (0..<Int(count)).map { start + (count > 1 ? CGFloat($0) * step : (room - dash) / 2) }
+    }
+
     static func dashes(_ rect: CGRect, length: CGFloat) -> CGPath {
         let path = CGMutablePath()
-        let dash: CGFloat = 7, gap: CGFloat = 6
-        let start = reach(rect, length) + gap + 1
         func side(_ total: CGFloat, _ point: (CGFloat) -> CGPoint) {
-            let room = total - 2 * start
-            guard room >= dash else { return }
-            let count = max(1, ((room + gap) / (dash + gap)).rounded(.down))
-            let step = count > 1 ? (room - dash) / (count - 1) : 0
-            for index in 0..<Int(count) {
-                let from = start + (count > 1 ? CGFloat(index) * step : (room - dash) / 2)
+            for from in starts(total, in: rect, length: length) {
                 path.move(to: point(from))
                 path.addLine(to: point(from + dash))
             }
@@ -427,15 +430,21 @@ enum OverlayLabel {
         case key(String)
     }
 
-    static func draw(_ parts: [Part], center: NSPoint, within bounds: NSRect? = nil) {
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
-        let keyFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
-        func string(_ part: Part) -> NSAttributedString {
-            switch part {
-            case .text(let text): .init(string: text, attributes: [.font: font, .foregroundColor: NSColor.white])
-            case .key(let key): .init(string: key, attributes: [.font: keyFont, .foregroundColor: NSColor.white])
-            }
+    private static let font = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+    private static let keyFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
+
+    private static func string(_ part: Part) -> NSAttributedString {
+        switch part {
+        case .text(let text): .init(string: text, attributes: [.font: font, .foregroundColor: NSColor.white])
+        case .key(let key): .init(string: key, attributes: [.font: keyFont, .foregroundColor: NSColor.white])
         }
+    }
+
+    static func draw(_ parts: [Part], center: NSPoint, within bounds: NSRect? = nil) {
+        draw(parts, in: place(parts, center: center, within: bounds))
+    }
+
+    static func place(_ parts: [Part], center: NSPoint, within bounds: NSRect? = nil) -> NSRect {
         var width: CGFloat = 28
         for (index, part) in parts.enumerated() {
             width += string(part).size().width
@@ -449,7 +458,11 @@ enum OverlayLabel {
             label.origin.x = min(max(label.minX, bounds.minX + 8), bounds.maxX - width - 8)
             label.origin.y = min(max(label.minY, bounds.minY + 8), bounds.maxY - height - 8)
         }
-        let shape = NSBezierPath(roundedRect: label, xRadius: height / 2, yRadius: height / 2)
+        return label
+    }
+
+    static func draw(_ parts: [Part], in label: NSRect) {
+        let shape = NSBezierPath(roundedRect: label, xRadius: label.height / 2, yRadius: label.height / 2)
         Design.hex(0x17181B, 0.86).setFill()
         shape.fill()
         NSColor.white.withAlphaComponent(0.14).setStroke()
@@ -474,19 +487,22 @@ enum OverlayLabel {
         }
     }
 
+    /// How far the corners of the viewfinder reach.
+    static func cornerLength(_ radius: CGFloat) -> CGFloat { max(20, radius + 8) }
+
     /// The viewfinder just outside `rect`.
-    static func frame(around rect: NSRect, radius: CGFloat = Viewfinder.radius) {
-        let outer = rect.insetBy(dx: -2, dy: -2), length = max(20, radius + 8)
+    static func frame(around rect: NSRect, radius: CGFloat = Viewfinder.radius, hasDashes: Bool = true) {
+        let outer = rect.insetBy(dx: -2, dy: -2)
         func stroke(_ path: NSBezierPath, _ width: CGFloat, _ color: NSColor) {
             path.lineCapStyle = width > 3 ? .round : .butt
             path.lineWidth = width
             color.setStroke()
             path.stroke()
         }
-        let corners = NSBezierPath(cgPath: Viewfinder.corners(outer, length: length, radius: radius))
+        let corners = NSBezierPath(cgPath: Viewfinder.corners(outer, length: cornerLength(radius), radius: radius))
         stroke(NSBezierPath(roundedRect: outer, xRadius: radius, yRadius: radius), 3.5, Design.hex(0x17181B, 0.5))
         stroke(corners, 6.5, Design.hex(0x17181B, 0.7))
-        stroke(NSBezierPath(cgPath: Viewfinder.dashes(outer, length: length)), 2, .white)
+        if hasDashes { stroke(NSBezierPath(cgPath: Viewfinder.dashes(outer, length: cornerLength(radius))), 2, .white) }
         stroke(corners, 3.5, .white)
     }
 }

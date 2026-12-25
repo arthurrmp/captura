@@ -93,7 +93,7 @@ extension AppState {
             }
             guard let item else { continue }
             OpenedFiles.known[key] = item
-            openFromHistory(item)
+            await openFromHistory(item)?.value
             // Next to each other, not exactly on top.
             if let window = EditorWindowController.window(documentURL: historyService.documentURL(for: item)) {
                 place = window.cascadeTopLeft(from: place ?? .zero)

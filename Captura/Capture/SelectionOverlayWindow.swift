@@ -104,6 +104,9 @@ final class SelectionOverlayWindow {
         }
         previous?.close()
         cursor.push()
+        // On the screen now, not after the bar with the modes is made.
+        for pane in panes { pane.window.displayIfNeeded() }
+        CATransaction.flush()
 
         for (id, still) in frozen?.stills ?? [:] { freeze(id, still) }
         frozen?.onStill = { [weak self] in self?.freeze($0, $1) }

@@ -37,21 +37,36 @@ enum SamplePicture {
         }
     }
 
-    private static var cache: [Time: NSImage] = [:]
+    /// Whoever shows a picture keeps it. After that it goes, and the next window
+    /// draws it again: all of them together take 50 MB, and are needed for a
+    /// minute now and then.
+    private struct Shown { weak var image: NSImage? }
+    private static var shown: [String: Shown] = [:]
+
+    private static func kept(_ name: String, _ make: () -> NSImage) -> NSImage {
+        if let ready = shown[name]?.image { return ready }
+        let image = make()
+        shown[name] = Shown(image: image)
+        return image
+    }
 
     static func lake(_ time: Time) -> NSImage {
-        if let ready = cache[time] { return ready }
-        let image = hills(NSSize(width: 640, height: 400), sky: time.sky, land: time.land, sun: time.sun, detailed: true)
-        cache[time] = image
-        return image
+        kept("\(time)") { hills(NSSize(width: 640, height: 400), sky: time.sky, land: time.land, sun: time.sun, detailed: true) }
     }
 
     static func hills(
         _ size: NSSize, sky: [Int] = Time.morning.sky, land: [Int] = Time.morning.land,
         sun: CGPoint? = CGPoint(x: 0.66, y: 0.5), detailed: Bool = false
     ) -> NSImage {
-        draw(size) { _ in
-            NSGradient(colors: sky.map { Design.hex($0) })!.draw(in: NSRect(origin: .zero, size: size), angle: 90)
+        draw(size) { context in
+            // The sky is most of the work, and the same from left to right. So a
+            // strip is painted and repeated: its fine grain does so every 64 pixels,
+            // which are 32 points.
+            NSGradient(colors: sky.map { Design.hex($0) })!.draw(in: NSRect(x: 0, y: 0, width: min(32, size.width), height: size.height), angle: 90)
+            for row in 0..<context.height {
+                guard let start = context.data.map({ $0 + row * context.bytesPerRow }) else { break }
+                for x in stride(from: 256, to: context.width * 4, by: 256) { memcpy(start + x, start, min(256, context.width * 4 - x)) }
+            }
             func random(_ seed: Int) -> CGFloat { abs(sin(CGFloat(seed) * 12.9898) * 43758.5453).truncatingRemainder(dividingBy: 1) }
             if let sun {
                 Design.hex(0xFFF1D6).setFill()
@@ -95,7 +110,9 @@ enum SamplePicture {
     }
 
     /// Something worth a screenshot, 800 by 500 points at Retina density.
-    static let page: NSImage = {
+    static var page: NSImage { kept("page", drawPage) }
+
+    private static func drawPage() -> NSImage {
         let size = NSSize(width: 800, height: 500), photo = hills(NSSize(width: 360, height: 220))
         return draw(size) { _ in
             NSColor.white.setFill()
@@ -124,17 +141,19 @@ enum SamplePicture {
             text("Book it", 645, 152, 15, .semibold, 0xFFFFFF)
             text("Booking code  LK-4471-09", 72, 82, 15, .medium, 0x32434B)
         }
-    }()
+    }
 
     /// An area of the page: the photo, the price and the button.
-    static let area: NSImage = {
-        let size = NSSize(width: 512, height: 320)
-        return draw(size) { _ in
-            NSColor.white.setFill()
-            NSRect(origin: .zero, size: size).fill()
-            page.draw(in: NSRect(x: 66, y: 16, width: 380, height: 288), from: NSRect(x: 370, y: 137, width: 380, height: 288), operation: .copy, fraction: 1)
+    static var area: NSImage {
+        kept("area") {
+            let size = NSSize(width: 512, height: 320)
+            return draw(size) { _ in
+                NSColor.white.setFill()
+                NSRect(origin: .zero, size: size).fill()
+                page.draw(in: NSRect(x: 66, y: 16, width: 380, height: 288), from: NSRect(x: 370, y: 137, width: 380, height: 288), operation: .copy, fraction: 1)
+            }
         }
-    }()
+    }
 
     static func draw(_ size: NSSize, _ body: (CGContext) -> Void) -> NSImage {
         let context = CGContext(

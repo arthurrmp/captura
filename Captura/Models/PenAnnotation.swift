@@ -15,10 +15,13 @@ final class PenAnnotation: Annotation {
     private let drawn: [CGPoint]
     private let line: CGPath
     private let lineBounds: CGRect
+    /// The pieces of `line`, each with the two points that bend it.
+    private let pieces: [[CGPoint]]
 
     init(points: [CGPoint], color: NSColor, strokeWidth: CGFloat) {
         drawn = points
-        line = Self.curve(through: points)
+        pieces = Self.curve(through: points)
+        line = Self.path(from: points.first, pieces)
         lineBounds = points.count > 1 ? line.boundingBoxOfPath : CGRect(origin: points.first ?? .zero, size: .zero)
         bounds = lineBounds
         self.color = color
@@ -43,6 +46,22 @@ final class PenAnnotation: Annotation {
     }
 
     var inkBounds: CGRect { isDot ? dotRect : bounds.insetBy(dx: -strokeWidth / 2, dy: -strokeWidth / 2) }
+
+    /// Only the pieces near `rect` count: a line that gets longer stays the
+    /// same everywhere else.
+    func look(in rect: CGRect) -> Int? {
+        guard inkBounds.intersects(rect) else { return nil }
+        guard !isDot else { return Self.number(bounds, strokeWidth, color) }
+        let placement = placement, near = rect.insetBy(dx: -strokeWidth / 2, dy: -strokeWidth / 2)
+        var hasher = Hasher(), isThere = false
+        for piece in pieces {
+            let shown = piece.map { $0.applying(placement) }
+            guard CGRect(around: shown).intersects(near) else { continue }
+            isThere = true
+            hasher.combine(shown)
+        }
+        return isThere ? Self.number(hasher.finalize(), strokeWidth, color) : nil
+    }
 
     func draw(in ctx: CGContext, imageSize: CGSize) {
         ctx.withAnnotationShadow {
@@ -91,6 +110,12 @@ final class PenAnnotation: Annotation {
         return corners.first { abs($0.1.x - point.x) <= 5 * ResizeHandle.unit && abs($0.1.y - point.y) <= 5 * ResizeHandle.unit }?.0
     }
 
+    var handleSpots: [CGRect] {
+        guard isSelected else { return [] }
+        let frame = inkBounds.insetBy(dx: -6, dy: -6)
+        return frame.edges(2 * ResizeHandle.unit) + corners.map { ResizeHandle.spot($0.1) } + strokeControlSpot
+    }
+
     func drawHandles(in ctx: CGContext) {
         guard isSelected else { return }
         // Its corners are empty, so a thin line shows what they belong to.
@@ -130,12 +155,9 @@ final class PenAnnotation: Annotation {
     /// A line through all points without corners (Catmull-Rom). The roots are
     /// for points that are not evenly far apart: without them the line makes
     /// loops where a hand slows down.
-    private static func curve(through points: [CGPoint]) -> CGPath {
-        let path = CGMutablePath()
-        guard let first = points.first else { return path }
-        path.move(to: first)
+    private static func curve(through points: [CGPoint]) -> [[CGPoint]] {
         func root(_ a: CGPoint, _ b: CGPoint) -> CGFloat { hypot(b.x - a.x, b.y - a.y).squareRoot() }
-        for i in 1..<max(1, points.count) {
+        return (1..<max(1, points.count)).map { i in
             let start = points[i - 1], end = points[i]
             let before = i > 1 ? points[i - 2] : start, after = i + 1 < points.count ? points[i + 1] : end
             let a = root(before, start), b = root(start, end), c = root(end, after)
@@ -144,8 +166,15 @@ final class PenAnnotation: Annotation {
                 let own = 2 * d * d + 3 * d * b + b * b, all = 3 * d * (d + b)
                 return CGPoint(x: (d * d * inner.x - b * b * outer.x + own * from.x) / all, y: (d * d * inner.y - b * b * outer.y + own * from.y) / all)
             }
-            path.addCurve(to: end, control1: control(start, before, end, a), control2: control(end, after, start, c))
+            return [start, control(start, before, end, a), control(end, after, start, c), end]
         }
+    }
+
+    private static func path(from first: CGPoint?, _ pieces: [[CGPoint]]) -> CGPath {
+        let path = CGMutablePath()
+        guard let first else { return path }
+        path.move(to: first)
+        for piece in pieces { path.addCurve(to: piece[3], control1: piece[1], control2: piece[2]) }
         return path
     }
 }

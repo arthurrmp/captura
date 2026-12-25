@@ -159,7 +159,7 @@ enum VideoTrimmer {
 
     /// Moves the frames. What began before the cut is shown from the cut on;
     /// of several such frames only the last one was still visible.
-    private struct Frames: @unchecked Sendable {
+    private final class Frames: @unchecked Sendable {
         let output: AVAssetReaderTrackOutput
         let input: AVAssetWriterInput
         let adaptor: AVAssetWriterInputPixelBufferAdaptor
@@ -167,10 +167,19 @@ enum VideoTrimmer {
         let start: CMTime, end: CMTime
         let zoom: Zoom?
         let progress: (@Sendable (Double) -> Void)?
+        /// Pictures that the graphics chip is drawing, in order. While it does, the
+        /// next one is read and the last one encoded.
+        private var line: [(drawing: ZoomPainter.Drawing, picture: CVPixelBuffer, time: CMTime)] = []
+        /// More would not be faster, and every picture takes its room.
+        private static let most = 3, mostRooms = 8
+
+        init(output: AVAssetReaderTrackOutput, input: AVAssetWriterInput, adaptor: AVAssetWriterInputPixelBufferAdaptor, writer: AVAssetWriter, start: CMTime, end: CMTime, zoom: Zoom?, progress: (@Sendable (Double) -> Void)?) {
+            (self.output, self.input, self.adaptor, self.writer, self.start, self.end, self.zoom, self.progress) = (output, input, adaptor, writer, start, end, zoom, progress)
+        }
 
         func run() async {
             var waiting: (frame: CVPixelBuffer, time: CMTime)?, count = 0, said = 0
-            while writer.status == .writing, !Task.isCancelled, let sample = output.copyNextSampleBuffer() {
+            while writer.status == .writing, !Task.isCancelled, let sample = autoreleasepool(invoking: { output.copyNextSampleBuffer() }) {
                 guard let frame = sample.imageBuffer, sample.presentationTimeStamp < end else { continue }
                 if count % 30 == 0 { await zoom?.pause() }
                 count += 1
@@ -181,6 +190,7 @@ enum VideoTrimmer {
                 if percent != said { progress?(Double(percent) / 100); said = percent }
             }
             if let waiting { await show(waiting, until: end) }
+            while !line.isEmpty { await writeFirst() }
             if writer.status == .writing { input.markAsFinished() }
         }
 
@@ -203,13 +213,36 @@ enum VideoTrimmer {
         }
 
         private func append(_ item: (frame: CVPixelBuffer, time: CMTime)) async {
+            guard let zoom else { return await write(item.frame, at: item.time) }
+            guard let picture = await room(), let drawing = zoom.painter.start(item.frame, zoom.plan, at: item.time.seconds, into: picture) else { return writer.cancelWriting() }
+            line.append((drawing, picture, item.time))
+            if line.count == Self.most { await writeFirst() }
+        }
+
+        /// A buffer for the next picture. The encoder would take any number of them.
+        private func room() async -> CVPixelBuffer? {
+            let limit = [kCVPixelBufferPoolAllocationThresholdKey: Self.mostRooms] as CFDictionary, started = CACurrentMediaTime()
+            while writer.status == .writing, let pool = adaptor.pixelBufferPool {
+                var buffer: CVPixelBuffer?
+                // An encoder that wants more of them before it begins gets them.
+                let result = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(nil, pool, CACurrentMediaTime() - started < 1 ? limit : nil, &buffer)
+                guard result == kCVReturnWouldExceedAllocationThreshold else { return buffer }
+                // What is drawn goes to the encoder first, which then frees one.
+                if line.isEmpty { try? await Task.sleep(for: .microseconds(500)) } else { await writeFirst() }
+            }
+            return nil
+        }
+
+        private func writeFirst() async {
+            let first = line.removeFirst()
+            guard first.drawing.finish() else { return writer.cancelWriting() }
+            await write(first.picture, at: first.time)
+        }
+
+        private func write(_ picture: CVPixelBuffer, at time: CMTime) async {
             while writer.status == .writing, !input.isReadyForMoreMediaData { try? await Task.sleep(for: .microseconds(500)) }
             guard writer.status == .writing else { return }
-            guard let zoom else { adaptor.append(item.frame, withPresentationTime: item.time); return }
-            var buffer: CVPixelBuffer?
-            if let pool = adaptor.pixelBufferPool { CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) }
-            guard let buffer, zoom.painter.draw(item.frame, zoom.plan, at: item.time.seconds, into: buffer) else { return writer.cancelWriting() }
-            adaptor.append(buffer, withPresentationTime: item.time)
+            _ = autoreleasepool { adaptor.append(picture, withPresentationTime: time) }
         }
     }
 

@@ -14,6 +14,7 @@ enum ScrollStitcherTests {
         passed = check("a gap is never closed quietly", testGap()) && passed
         passed = check("scrolling back is known, and adds nothing", testStepsBack()) && passed
         passed = check("the joined picture needs no second copy", testNoSecondCopy()) && passed
+        passed = check("the preview grows with the page", testPreview()) && passed
         passed = check("a jump in a list, a chat, code or a log is noticed", testJumps()) && passed
         passed = check("what comes after a jump is not joined either", testAfterJump()) && passed
         passed = check("lines that differ only in a number are complete", testWholeLines([2, 4, 8, 10, 12, 16, 1, 5]) && testWholeLines([10, 10, 10, 12, 1, 5], ink: 0.75)) && passed
@@ -167,15 +168,38 @@ enum ScrollStitcherTests {
         return maxDifference(composed, expected) == 0
     }
 
-    /// No alpha channel, so nothing copies it again, and the pieces are freed
-    /// while they are joined, also those of another copy of the stitcher.
+    /// No alpha channel, so nothing copies it again, and a page that grows is
+    /// not in memory: 60 MB here, and none of them count.
     private static func testNoSecondCopy() -> Bool {
-        let content = makeContent(width: 640, height: 1200)
-        var stitcher = ScrollStitcher(width: 640, height: 560)
-        for y in [0, 200, 400, 600] { _ = crop(content, y: y, height: 560).map { stitcher.add($0) } }
-        let copy = stitcher
-        guard let composed = stitcher.finish() else { return false }
-        return ImageEncoder.normalized(composed) === composed && copy.segments.allSatisfy { $0.image == nil }
+        let content = makeContent(width: 1_600, height: 10_000)
+        var stitcher = ScrollStitcher(width: 1_600, height: 560), whole: CGImage?
+        // Read once: a new picture only counts when somebody looks at it.
+        _ = ScrollStitcher.signatures(of: content, buckets: 32)
+        #if DEBUG
+        let before = SpeedTests.memory()
+        #endif
+        for y in stride(from: 0, through: 9_440, by: 295) { autoreleasepool { _ = crop(content, y: y, height: 560).map { stitcher.add($0) } } }
+        autoreleasepool { whole = stitcher.finish() }
+        #if DEBUG
+        guard SpeedTests.memory() - before < 30 else { print("  \(SpeedTests.memory() - before) MB"); return false }
+        #endif
+        guard let whole, ImageEncoder.normalized(whole) === whole else { return false }
+        return maxDifference(whole, content) == 0
+    }
+
+    /// The small picture beside the area grows with the page, and is the same as
+    /// one that is made at once.
+    private static func testPreview() -> Bool {
+        let content = makeContent(width: 640, height: 6_000)
+        var stitcher = ScrollStitcher(width: 640, height: 560), once = stitcher
+        for y in stride(from: 0, through: 5_440, by: 170) {
+            guard let frame = crop(content, y: y, height: 560) else { return false }
+            _ = stitcher.add(frame)
+            _ = once.add(frame)
+            _ = stitcher.composePreview(maxWidth: 160, maxHeight: 900)
+        }
+        guard let grown = stitcher.composePreview(maxWidth: 160, maxHeight: 900), let whole = once.composePreview(maxWidth: 160, maxHeight: 900) else { return false }
+        return grown.height == 900 && maxDifference(grown, whole) == 0
     }
 
     // MARK: Pages as they are

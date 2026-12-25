@@ -54,6 +54,7 @@ enum Gallery {
         if wants("editor") { await editor(state) }
         if wants("covers") { await covers(state) }
         if wants("marks") { await marks(state) }
+        if wants("look") { await look(state) }
         if wants("scrolling") { await scrolling(state) }
         if wants("popovers") {
             let editorState = EditorState()
@@ -526,6 +527,98 @@ enum Gallery {
         await wait(0.3)
     }
 
+    private static func look(_ state: AppState) async {
+        func open(_ image: NSImage, margin: CGFloat = 0, _ size: NSSize = NSSize(width: 1080, height: 700)) async -> EditorWindowController {
+            let controller = EditorWindowController(image: image, ocrService: OCRService(), preferences: state.preferences, shadowMargin: margin, copiesOnOpen: false)
+            controller.window?.setContentSize(size)
+            controller.showWindow(nil)
+            await wait(0.8)
+            return controller
+        }
+        func picture(_ name: String, of controller: EditorWindowController) async {
+            await wait(0.6)
+            if let window = controller.window { await self.picture(name, around: window.frame.insetBy(dx: -40, dy: -40)) }
+        }
+        let white = SamplePicture.draw(NSSize(width: 800, height: 500)) { _ in
+            NSColor.white.setFill(); NSRect(x: 0, y: 0, width: 800, height: 500).fill()
+            for row in 0..<20 { ("Row \(row) some words of a page that a person reads, again and again and again" as NSString).draw(at: NSPoint(x: 20, y: 470 - row * 24), withAttributes: [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.black]) }
+        }
+        let colors: [NSColor] = [.systemRed, .systemOrange, .systemYellow, .systemGreen, .systemBlue, .systemPurple, .systemPink, .white, .black]
+        let marks = await open(white)
+        for (i, color) in colors.enumerated() {
+            let x = 40 + CGFloat(i) * 80
+            marks.testCanvas.addAnnotation(RectangleAnnotation(bounds: CGRect(x: x, y: 40, width: 60, height: 60), color: color, strokeWidth: 8, filled: i % 2 == 0))
+            marks.testCanvas.addAnnotation(LineAnnotation(start: CGPoint(x: x, y: 120), end: CGPoint(x: x + 60, y: 180), color: color, strokeWidth: 6))
+            marks.testCanvas.addAnnotation(HighlightAnnotation(bounds: CGRect(x: x, y: 200, width: 70, height: 100), color: color))
+            marks.testCanvas.addAnnotation(TextAnnotation(origin: CGPoint(x: x, y: 320), text: "Text", color: color, fontSize: 24))
+        }
+        marks.testCanvas.addAnnotation(ArrowAnnotation(start: CGPoint(x: 100, y: 400), end: CGPoint(x: 600, y: 440), color: .systemRed, strokeWidth: 4))
+        marks.testCanvas.addAnnotation(HighlightAnnotation(bounds: CGRect(x: 200, y: 380, width: 200, height: 80), color: .systemYellow))
+        await picture("look-marks", of: marks)
+        marks.window?.setContentSize(NSSize(width: 700, height: 500))
+        await picture("look-marks-fit", of: marks)
+        marks.testCanvas.mode = .crop
+        marks.testCanvas.setCropSelection(CGRect(x: 100, y: 100, width: 400, height: 300))
+        await picture("look-crop", of: marks)
+        marks.testCanvas.cancelCrop()
+        marks.testCanvas.mode = .select
+        marks.testCanvas.enterTextSelection(pixelBlocks: [RecognizedTextBlock(text: "a", bounds: CGRect(x: 100, y: 100, width: 500, height: 40), confidence: 1), RecognizedTextBlock(text: "b", bounds: CGRect(x: 100, y: 300, width: 700, height: 40), confidence: 1)])
+        await picture("look-text", of: marks)
+        marks.testCanvas.exitTextSelection()
+        let shape = SamplePicture.draw(NSSize(width: 800, height: 500)) { context in
+            context.setFillColor(CGColor(gray: 1, alpha: 1)); context.fillEllipse(in: CGRect(x: 300, y: 100, width: 300, height: 300))
+        }.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+        marks.testCanvas.enterPicking([.init(rect: CGRect(x: 300, y: 100, width: 300, height: 300), mask: shape, label: "Person"), .init(rect: CGRect(x: 50, y: 50, width: 100, height: 100), mask: nil, label: "Code")], allowsMultiple: true, initialSelection: [0]) { _ in }
+        await picture("look-pick", of: marks)
+        marks.testCanvas.exitPicking()
+        marks.testCanvas.selectAll()
+        await picture("look-chosen", of: marks)
+        marks.window?.close()
+
+        let shot = SamplePicture.draw(NSSize(width: 720, height: 480)) { context in
+            context.setShadow(offset: CGSize(width: 0, height: -24), blur: 60, color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.45))
+            SamplePicture.draw(NSSize(width: 640, height: 400)) { context in
+                context.addPath(CGPath(roundedRect: CGRect(x: 0, y: 0, width: 640, height: 400), cornerWidth: 18, cornerHeight: 18, transform: nil))
+                context.clip()
+                SamplePicture.page.draw(in: CGRect(x: 0, y: 0, width: 640, height: 400))
+            }.draw(in: CGRect(x: 40, y: 40, width: 640, height: 400))
+        }
+        let see = await open(shot, margin: 40)
+        see.testCanvas.addAnnotations([
+            BlurAnnotation(bounds: CGRect(x: 0, y: 0, width: 200, height: 160)), BlurAnnotation(bounds: CGRect(x: 100, y: 300, width: 200, height: 60), color: .black),
+            HighlightAnnotation(bounds: CGRect(x: 400, y: 0, width: 200, height: 160), color: .systemYellow), ArrowAnnotation(start: CGPoint(x: 600, y: 300), end: CGPoint(x: 760, y: 200), color: .systemRed, strokeWidth: 5),
+        ])
+        await picture("look-see", of: see)
+        for preset in CaptureBackground.presets.dropFirst() {
+            see.testState.background = preset
+            await picture("look-see-\(preset.id)", of: see)
+        }
+        see.window?.close()
+
+        let card = await open(white)
+        card.testCanvas.addAnnotations([
+            BlurAnnotation(bounds: CGRect(x: 0, y: 0, width: 200, height: 160)), HighlightAnnotation(bounds: CGRect(x: 400, y: 0, width: 200, height: 160), color: .systemYellow),
+            ArrowAnnotation(start: CGPoint(x: 600, y: 300), end: CGPoint(x: 860, y: 200), color: .systemRed, strokeWidth: 5),
+        ])
+        card.testState.background = CaptureBackground.presets[2]
+        await picture("look-card", of: card)
+        card.window?.close()
+
+        let tall = await open(SamplePicture.draw(NSSize(width: 1000, height: 6000)) { _ in
+            NSColor.white.setFill(); NSRect(x: 0, y: 0, width: 1000, height: 6000).fill()
+            for row in 0..<240 { ("Row \(row) some words of a page that a person reads, again and again and again and again" as NSString).draw(at: NSPoint(x: 20, y: 5970 - row * 25), withAttributes: [.font: NSFont.systemFont(ofSize: 18), .foregroundColor: NSColor.black]) }
+            for row in 0..<6 { SamplePicture.page.draw(in: NSRect(x: 100, y: 100 + row * 1000, width: 800, height: 500)) }
+        })
+        tall.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 100, y: 3000, width: 800, height: 500)))
+        await picture("look-tall", of: tall)
+        for zoom in [0.3, 0.6, 1.3] as [CGFloat] {
+            tall.testCanvas.enclosingScrollView?.setMagnification(zoom, centeredAt: CGPoint(x: 700, y: 3300))
+            await picture("look-tall-\(Int(zoom * 100))", of: tall)
+        }
+        tall.window?.close()
+        await wait(0.3)
+    }
+
     /// Pushes the picture around with made-up scroll events.
     private static func scrolling(_ state: AppState) async {
         func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") scrolling: \(name) \(detail)") }
@@ -682,6 +775,29 @@ enum Gallery {
         mouse(.leftMouseDragged, 640, top - 300)
         key(125)
         await wait(0.3)
+        // Asks macOS who would get a click there: nobody clicks.
+        func takesClick(_ point: NSPoint, _ window: NSWindow) -> Bool {
+            var above = 0
+            for _ in 0..<500 {
+                above = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: above)
+                if above == window.windowNumber { return true }
+                if above == 0 { return false }
+            }
+            return false
+        }
+        let holes = [NSPoint(x: 400, y: top - 120), NSPoint(x: 600, y: top - 200)], dark = [NSPoint(x: 1000, y: 500), NSPoint(x: 2, y: 2), NSPoint(x: 330, y: top - 100)]
+        let see = SelectionOverlayWindow.makeWindow(screen), plain = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        plain.isOpaque = false
+        plain.backgroundColor = .clear
+        plain.level = .screenSaver
+        for clear in [see, plain] { clear.isReleasedWhenClosed = false; clear.orderFrontRegardless() }
+        await wait(0.3)
+        // An empty window lets clicks through, unless it says no: that is why
+        // the clear parts are safe, and that this question means something.
+        let missed = (holes + dark).filter { !takesClick($0, window) }, isSafe = holes.allSatisfy { takesClick($0, see) && !takesClick($0, plain) }
+        print("\(missed.isEmpty && isSafe ? "PASS" : "FAIL") aim: a click lands on the overlay everywhere \(missed)")
+        see.orderOut(nil)
+        plain.orderOut(nil)
         await picture("aim-drag", around: NSRect(x: 200, y: top - 460, width: 900, height: 520))
         key(126)
         mouse(.leftMouseUp, 640, top - 300)
@@ -1265,9 +1381,9 @@ enum Gallery {
             check("Copy never takes the picture without its edits", HUD.message == "The picture could not be made ready" && NSPasteboard.general.changeCount == board)
             try? JSONEncoder().encode(cover).write(to: history.documentURL(for: covered))
             state.handleCapture(Capture(image: SamplePicture.page, source: "Lake"))
-            state.openFromHistory(covered)
+            await state.openFromHistory(covered)?.value
             check("the card of another picture stays", CaptureCard.current != nil)
-            if let newest = history.items.first { state.openFromHistory(newest) }
+            if let newest = history.items.first { await state.openFromHistory(newest)?.value }
             check("the card leaves when its picture opens", CaptureCard.current == nil)
             editors().forEach { $0.close() }
             await wait(0.3)
@@ -1296,9 +1412,9 @@ enum Gallery {
         func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") pinned: \(name) \(detail)") }
         let history = state.historyService, screen = NSScreen.main!
         var kept: [String] = []
-        func show(_ image: NSImage = SamplePicture.page, _ item: HistoryItem? = nil) -> CaptureCard {
+        func show(_ image: NSImage? = nil, _ item: HistoryItem? = nil) -> CaptureCard {
             CaptureCard.testPointer = NSPoint(x: 100, y: 500)
-            return CaptureCard.show(image, isCopied: true, isSaving: false, folder: "Desktop", actions: .init(
+            return CaptureCard.show(image ?? SamplePicture.page, isCopied: true, isSaving: false, folder: "Desktop", actions: .init(
                 edit: {}, copy: {}, save: { nil }, prepare: {}, file: { nil },
                 keepOnTop: { kept.append("keep"); if let item { state.keepOnTop(item, from: $0) } }, delete: { kept.append("delete") }
             ))
@@ -1434,6 +1550,17 @@ enum Gallery {
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { await mouse(pin, type, NSPoint(x: room + 29, y: pin.frame.height - room - 29)) }
         await wait(0.4)
         check("the cross closes it", PinnedPicture.all.isEmpty && !pin.isVisible)
+
+        // Covered in the moment before it appears.
+        let black = RegressionTests.canvas(1400, 900) { $0.fill(CGRect(x: 0, y: 0, width: 1400, height: 900)) }
+        PinnedPicture.show(SamplePicture.hills(NSSize(width: 1400, height: 900)), id: "early", copy: {}, edit: {})
+        PinnedPicture.refresh("early", NSImage(cgImage: black, size: NSSize(width: 700, height: 450)))
+        await wait(0.8)
+        let early = PinnedPicture.all.first { $0.id == "early" }, shown = early?.testPicture?.cgImage(forProposedRect: nil, context: nil, hints: nil).map(rgba) ?? []
+        check("an edit just before it appears counts", early?.isVisible == true && !shown.isEmpty && stride(from: 0, to: shown.count, by: 4).allSatisfy { shown[$0] < 3 }, "\(early?.glass.size ?? .zero)")
+        check("it holds as many pixels as it shows", abs((early?.testPicture?.size.width ?? 0) - (early?.glass.width ?? 0) + 16) <= 1, "\(early?.testPicture?.size ?? .zero)")
+        PinnedPicture.close("early")
+        await wait(0.3)
 
         // From Recents, two at the same place, over a white page.
         let white = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -1850,7 +1977,7 @@ enum Gallery {
         let history = state.historyService, isStuck = only.contains("quit-stuck")
         guard let item = history.record(Capture(image: SamplePicture.page, source: "Lake")) else { return }
         await RunningWrites.finish()
-        state.openFromHistory(item)
+        await state.openFromHistory(item)?.value
         let editor = NSApp.windows.compactMap { $0.windowController as? EditorWindowController }.first
         editor?.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 0, y: 0, width: 200, height: 100)))
         // Saved in the editor just before.

@@ -21,56 +21,72 @@ enum RegressionTests {
         failures = 0
         // What is stuck can be seen.
         setvbuf(stdout, nil, _IOLBF, 0)
-        // Only the part that is being worked on.
-        switch CommandLine.arguments.last {
-        case "hiding":
-            await hidingInSteps(preferences)
-            await privateDetails(preferences)
-            return failures == 0
-        case "ways-out":
-            secondDisplay()
-            await waysOut(preferences)
-            await copyOnClose(preferences)
-            await together(preferences)
-            await editsWithoutMarks(preferences)
-            return failures == 0
-        default: break
+        // Each part can run by itself, and they can run side by side: see
+        // scripts/test.sh, which asks for their names.
+        let parts: [(name: String, work: () async -> Void)] = [
+            ("reading", { await textRecognition() }),
+            ("editor", {
+                await editor(preferences)
+                await covers(preferences)
+                await editorEdges(preferences)
+                backgrounds()
+            }),
+            ("ways-out", {
+                secondDisplay()
+                await waysOut(preferences)
+                await copyOnClose(preferences)
+                await together(preferences)
+                await editsWithoutMarks(preferences)
+            }),
+            ("canvas", {
+                await canvasSquares()
+                blur()
+            }),
+            ("hiding", {
+                await privateDetails(preferences)
+                await hidingInSteps(preferences)
+            }),
+            ("marks", {
+                await marks(preferences)
+                await joining(preferences)
+            }),
+            ("recordings", {
+                gifWriter()
+                await recordingFiles()
+                await soundMix()
+                failures += await RecordingTests.run()
+                await recordingsAway()
+            }),
+            ("small", {
+                colors()
+                names()
+                scrollRange()
+                keys()
+                await isolation(preferences)
+                appNames()
+                await permission()
+            }),
+            ("choosing", {
+                areas()
+                selecting()
+                choosing()
+                await frozenPicture()
+            }),
+            ("files", {
+                encoder()
+                clipboard()
+                await recents(preferences)
+                await lifetime(preferences)
+            }),
+            ("text-files", { await textAndFiles(preferences) }),
+        ]
+        let asked = CommandLine.arguments.last
+        if asked == "parts" {
+            print(parts.map(\.name).joined(separator: " "))
+            return true
         }
-        await textRecognition()
-        encoder()
-        clipboard()
-        blur()
-        await editor(preferences)
-        await covers(preferences)
-        await editorEdges(preferences)
-        await copyOnClose(preferences)
-        await waysOut(preferences)
-        secondDisplay()
-        backgrounds()
-        await privateDetails(preferences)
-        await hidingInSteps(preferences)
-        await marks(preferences)
-        await joining(preferences)
-        gifWriter()
-        await recordingFiles()
-        await soundMix()
-        colors()
-        names()
-        scrollRange()
-        keys()
-        await isolation(preferences)
-        areas()
-        appNames()
-        await permission()
-        selecting()
-        await frozenPicture()
-        failures += await RecordingTests.run()
-        await recents(preferences)
-        await together(preferences)
-        await editsWithoutMarks(preferences)
-        await lifetime(preferences)
-        await recordingsAway()
-        await textAndFiles(preferences)
+        let isOne = parts.contains { $0.name == asked }
+        for part in parts where !isOne || part.name == asked { await part.work() }
         print("regressions: \(failures) failed")
         return failures == 0
     }
@@ -407,18 +423,23 @@ enum RegressionTests {
         check("Shift alone still makes a square", picked == [NSRect(x: 100, y: 100, width: 300, height: 300)], "\(picked)")
 
         // The first moment of the flash.
-        func flash(calm: Bool) -> CGFloat {
+        func flash(calm: Bool) -> (dark: Double, light: Double) {
             open()
             view.reducesMotion = calm
             mouse(.leftMouseDown, 100, 100)
             mouse(.leftMouseDragged, 300, 300)
             mouse(.leftMouseUp, 300, 300)
-            guard let picture = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return -1 }
-            view.cacheDisplay(in: view.bounds, to: picture)
-            return picture.colorAt(x: picture.pixelsWide / 5, y: picture.pixelsHigh * 2 / 3)?.alphaComponent ?? -1
+            // How much of a color there is at a place, and what is left of it.
+            func depth(_ color: CGColor, _ x: CGFloat, _ layer: CALayer?) -> Double {
+                guard let layer, !layer.isHidden else { return 0 }
+                let start = (layer.animation(forKey: "opacity") as? CABasicAnimation)?.fromValue as? CGFloat
+                let own = layer.backgroundColor == color && layer.frame.contains(NSPoint(x: x, y: 200)) ? Double(start ?? 0) + Double(layer.opacity) : 0
+                return own + (layer.sublayers ?? []).reduce(0) { $0 + depth(color, x, $1) }
+            }
+            return (depth(.black, 50, view.layer), depth(.white, 200, view.layer))
         }
         let normal = flash(calm: false), calm = flash(calm: true)
-        check("no white flash for who asked for less motion", normal > 0.1 && calm == 0, "\(normal), \(calm)")
+        check("no white flash for who asked for less motion", normal == (0.3, 0.5) && calm == (0.3, 0), "\(normal), \(calm)")
 
         open()
         func help(_ again: ShortcutAgain?) -> String {
@@ -884,7 +905,7 @@ enum RegressionTests {
         return context.makeImage()!
     }
 
-    private static func interface(_ width: Int = 1600, _ height: Int = 1000) -> CGImage {
+    static func interface(_ width: Int = 1600, _ height: Int = 1000) -> CGImage {
         canvas(width, height) { context in
             context.setFillColor(CGColor(srgbRed: 0.96, green: 0.96, blue: 0.97, alpha: 1))
             context.fill(CGRect(x: 0, y: 0, width: width, height: height))
@@ -991,7 +1012,9 @@ enum RegressionTests {
                 context.fill(CGRect(x: x, y: 0, width: 8, height: 200))
             }
         }
-        guard let hidden = EditorCanvasView.obscured(stripes, block: 20, isOpaque: true, context: CIContext()) else { check("blur renders", false); return }
+        guard let made = EditorCanvasView.obscured(stripes, block: 20, isOpaque: true) else { check("blur renders", false); return }
+        // As large as it is shown.
+        let hidden = canvas(400, 200, alpha: true) { $0.draw(made, in: CGRect(x: 0, y: 0, width: 400, height: 200)) }
         let data = pixels(hidden)
         check("blur is solid up to its edges", stride(from: 3, to: data.count, by: 4).allSatisfy { data[$0] == 255 })
         // The last block at either side takes the color of the outermost
@@ -1000,9 +1023,9 @@ enum RegressionTests {
         check("blur hides detail at its edge", Int(edge.max()!) - Int(edge.min()!) < 70, "range \(edge.min()!)-\(edge.max()!)")
 
         // Half of a large screen, while it is drawn: every step makes it again.
-        let screen = interface(3600, 2000), context = CIContext()
+        let screen = interface(3600, 2000)
         let times = (0..<4).map { _ -> Duration in
-            ContinuousClock().measure { _ = EditorCanvasView.obscured(screen, block: 800, isOpaque: true, context: context) }
+            ContinuousClock().measure { _ = EditorCanvasView.obscured(screen, block: 800, isOpaque: true) }
         }
         check("a large blur is quick", times.min()! < .milliseconds(150), "\(times)")
     }
@@ -1096,6 +1119,25 @@ enum RegressionTests {
         for _ in 0..<Int(seconds * 20) where !done() { try? await Task.sleep(for: .milliseconds(50)) }
     }
 
+    /// The buttons of the editor are plain views, so nobody else checks them.
+    private static func toolbar(_ editor: EditorWindowController, beside other: EditorWindowController) async {
+        func buttons(_ editor: EditorWindowController) -> [EditorToolButton] { editor.window?.toolbar?.items.compactMap { $0.view as? EditorToolButton } ?? [] }
+        func button(_ name: String) -> EditorToolButton? { buttons(editor).first { $0.name == name } }
+        let all = ["Undo", "Redo", "Copy text", "Remove background", "Hide private details", "Translate", "Open QR code", "Save", "Share"], state = editor.testState
+        check("the toolbar has its buttons, and one for the code", buttons(editor).map(\.name) == all && buttons(editor).allSatisfy { $0.hint.text == $0.name }, "\(buttons(editor).map(\.name))")
+        check("but not in another window", buttons(other).map(\.name) == all.filter { $0 != "Open QR code" })
+        let isRight = button("Undo")?.isEnabled == false && button("Redo")?.isEnabled == true
+        check("only what can be done is lit", isRight && button("Undo")?.accessibilityPerformPress() == false)
+        _ = button("Redo")?.accessibilityPerformPress()
+        check("a button does not move the window", buttons(editor).allSatisfy { !$0.mouseDownCanMoveWindow })
+        check("a button does its work", editor.testCanvas.annotations.count == 1 && button("Undo")?.isEnabled == true && button("Redo")?.isEnabled == false)
+        state.isSubjectLifted = true
+        check("the switch shows its state", button("Remove background")?.isOn == true && button("Remove background")?.hint.text == "Restore background")
+        state.isSubjectLifted = false
+        state.qrPayload = nil
+        check("the code is gone, and so is its button", buttons(editor).map(\.name) == all.filter { $0 != "Open QR code" } && button("Translate")?.isLast == true)
+    }
+
     private static func covers(_ preferences: Preferences) async {
         // What is hidden stays hidden, whatever button comes next.
         let picture = page([("Client Maria Santos", 300, 24), ("Invoice total due", 180, 24)])
@@ -1106,6 +1148,19 @@ enum RegressionTests {
         let read = await allText(in: canvas.coveredImage())
         check("reading text leaves out what is covered", !read.contains("Maria") && read.contains("Invoice"), read)
         check("the covered picture keeps every pixel", cgImage(canvas.coveredImage()).width == 1600)
+        // Without marks the finished picture is the picture itself.
+        let shape = NSImage(cgImage: Self.canvas(300, 200, alpha: true) { $0.fillEllipse(in: CGRect(x: 20, y: 20, width: 200, height: 150)) }, size: NSSize(width: 150, height: 100))
+        for (name, image) in [("a page", picture), ("a see-through picture", shape)] {
+            let plain = EditorWindowController(image: image, ocrService: OCRService(), preferences: preferences, copiesOnOpen: false)
+            let same = plain.testFinalImage() === image && pixels(cgImage(plain.testCanvas.picture())) == pixels(cgImage(image))
+            plain.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 10, y: 10, width: 60, height: 60)))
+            check("\(name) without marks is not made twice", same && plain.testFinalImage() !== image)
+            plain.window?.close()
+        }
+        let file = TestRun.folder.appendingPathComponent("packed.png")
+        try? ImageEncoder.losslessPNG(for: cgImage(picture), pointSize: picture.size)?.write(to: file)
+        let packed = NSImage(contentsOf: file), unpacked = await packed?.unpacked(), own = await shape.unpacked()
+        check("a picture from a file is the same when it is read first", own === shape && unpacked !== packed && unpacked?.size == picture.size && unpacked.map { pixels(cgImage($0)) == pixels(cgImage(picture)) } == true)
 
         func part(_ image: NSImage) -> CGImage { cgImage(image).cropping(to: CGRect(x: 60, y: 320, width: 600, height: 100))! }
         let before = part(canvas.renderFinalImage())
@@ -1157,6 +1212,28 @@ enum RegressionTests {
         scanner.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 140, y: 90, width: 220, height: 220)))
         await wait { scanner.testState.qrPayload == nil }
         check("a covered QR code is gone", scanner.testState.qrPayload == nil)
+        scanner.testCanvas.performUndo()
+        await wait { scanner.testState.qrPayload != nil }
+        check("without the cover it is there again", scanner.testState.qrPayload != nil)
+        let place = (try? await TextHelper.places(ofCodesIn: TextPage(ticket)!))?.first?.place ?? .zero
+        check("the code is where it is in the picture", CGRect(x: 0.28, y: 0.23, width: 0.44, height: 0.54).contains(place) && place.width > 0.3, "\(place)")
+        // Other processes get a picture in bands, which begin anywhere in a page of memory.
+        for (width, height) in [(301, 700), (1, 300), (4_096, 257), (640, 256)] {
+            let page = Self.canvas(width, height, alpha: true) { context in
+                for row in 0..<40 {
+                    context.setFillColor(CGColor(red: CGFloat(row % 7) / 7, green: CGFloat(row % 5) / 5, blue: 0.4, alpha: 1))
+                    context.fill(CGRect(x: row, y: row * height / 40, width: width / 2 + 1, height: height / 40))
+                }
+            }
+            let shown = Self.canvas(width, height, alpha: true) { context in
+                context.setFillColor(.white)
+                context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+                context.draw(page, in: CGRect(x: 0, y: 0, width: width, height: height))
+            }
+            let read = SharedPicture(page).file.flatMap { SharedPicture.picture(in: $0.fileDescriptor, width: width, height: height) }
+            check("a shared picture arrives as it is", read.map(pixels) == pixels(shown), "\(width)x\(height)")
+        }
+        await toolbar(scanner, beside: editor)
         scanner.window?.close()
 
         // Codes at every size, covered loosely and tightly.

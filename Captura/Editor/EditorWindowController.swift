@@ -12,6 +12,7 @@ final class EditorWindowController: NSWindowController {
     private let preferences: Preferences
     private let state = EditorState()
     private let tools: EditorTools
+    private var toolbar: EditorToolbar?
     private var cancellables = Set<AnyCancellable>()
     private var keyMonitor: Any?
 
@@ -66,6 +67,7 @@ final class EditorWindowController: NSWindowController {
     var testState: EditorState { state }
     var testPictureID: URL { pictureID }
     func testKey(_ event: NSEvent) -> Bool { handleKeyEvent(event) }
+    func testFinalImage() -> NSImage { finalImage() }
     func testRemoveBackground(_ result: NSImage) {
         cutouts.setObject(true, forKey: result)
         canvasView.applyImageTransition(to: result, shiftingAnnotationsBy: .zero)
@@ -124,6 +126,9 @@ final class EditorWindowController: NSWindowController {
         window.center()
         window.isReleasedWhenClosed = false
         window.backgroundColor = Design.hex(0x17181B)
+        // As every capture. In the colors of the screen, the whole picture was
+        // converted to them before it could show up.
+        window.colorSpace = .sRGB
         // Always dark, like a darkroom: the picture is what should glow.
         window.appearance = NSAppearance(named: .darkAqua)
 
@@ -177,13 +182,14 @@ final class EditorWindowController: NSWindowController {
         state.backgroundPadding = min(128, max(16, preferences.backgroundPadding))
         canvasView.backgroundPadding = CGFloat(state.backgroundPadding)
 
-        state.backdropImage = Self.backdrop(canvasView.pictureForBackground)
-        state.glow = Self.backdrop(Self.backdrop(canvasView.image), side: 8)
+        state.makeBackdrop = { [weak self] in self.map { Self.small($0.canvasView.pictureForBackground, side: 480, quality: .high) } }
+        state.glow = Self.glow(canvasView.image)
 
         canvasView.onAnnotationsChanged = { [weak self] in
             guard let self else { return }
-            state.canUndo = !canvasView.undoActions.isEmpty
-            state.canRedo = !canvasView.redoActions.isEmpty
+            let canUndo = !canvasView.undoActions.isEmpty, canRedo = !canvasView.redoActions.isEmpty
+            if state.canUndo != canUndo { state.canUndo = canUndo }
+            if state.canRedo != canRedo { state.canRedo = canRedo }
             scheduleDocumentSave()
             tools.showSelectedCover()
             readAgainIfNeeded()
@@ -195,11 +201,11 @@ final class EditorWindowController: NSWindowController {
             guard let self else { return }
             if cutouts.object(forKey: image) == nil { cutouts.setObject(shownImage.flatMap(cutouts.object) ?? false, forKey: image) }
             shownImage = image
-            state.backdropImage = Self.backdrop(canvasView.pictureForBackground)
+            state.backdropImage = nil
             // The glow looks glitchy when built from a transparent image
             // (after subject lift); keep the last opaque one.
             if !canvasView.imageHasTransparency {
-                state.glow = Self.backdrop(Self.backdrop(image), side: 8)
+                state.glow = Self.glow(image)
             }
             state.isSubjectLifted = image === liftSession?.lifted
             tools.showStyle() // sizes go with the size of the picture
@@ -231,23 +237,29 @@ final class EditorWindowController: NSWindowController {
             }
         )
 
-        let rootView = EditorRootView(state: state, canvasView: canvasView, actions: actions)
-        let hosting = NSHostingView(rootView: rootView)
-        // The toolbar belongs to the window, the rest of its size to us.
-        hosting.sceneBridgingOptions = [.toolbars]
+        let toolbar = EditorToolbar(state: state, actions: actions)
+        toolbar.show(in: window)
+        self.toolbar = toolbar
+
+        let hosting = NSHostingView(rootView: EditorRootView(state: state, canvasView: canvasView))
         hosting.sizingOptions = .minSize
         hosting.frame = window.contentView!.bounds
         hosting.autoresizingMask = [.width, .height]
         window.contentView = hosting
     }
 
-    /// The blurred echo behind the canvas needs no detail; blurring the full
-    /// capture there cost a second 30 MB copy on the graphics chip.
-    private static func backdrop(_ image: NSImage, side: CGFloat = 480) -> NSImage {
+    /// The blurred echo behind the canvas needs no detail, only a few pixels;
+    /// blurring the full capture there cost a second 30 MB copy on the graphics
+    /// chip.
+    private static func glow(_ image: NSImage) -> NSImage {
+        // Only some of the pixels: looking at all of them took a few milliseconds.
+        small(small(image, side: 96, quality: .none), side: 8, quality: .high)
+    }
+
+    private static func small(_ image: NSImage, side: CGFloat, quality: CGInterpolationQuality) -> NSImage {
         guard let source = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return image }
         let factor = min(1, side / CGFloat(max(source.width, source.height, 1)))
-        // Looking for see-through pixels first would take longer than this.
-        let small = ImageEncoder.scaled(source, width: max(1, Int(CGFloat(source.width) * factor)), height: max(1, Int(CGFloat(source.height) * factor)), alpha: true)
+        let small = ImageEncoder.tiny(source, width: Int(CGFloat(source.width) * factor), height: Int(CGFloat(source.height) * factor), quality: quality)
         return NSImage(cgImage: small, size: NSSize(width: small.width, height: small.height))
     }
 
@@ -261,7 +273,7 @@ final class EditorWindowController: NSWindowController {
             }
             .store(in: &cancellables)
 
-        state.$backgroundPadding
+        state.border.$padding
             .dropFirst()
             .sink { [weak self] padding in
                 guard let self else { return }
@@ -344,14 +356,15 @@ final class EditorWindowController: NSWindowController {
 
     /// Writes the current annotations + framing to the sidecar, or removes it
     /// when there is nothing worth restoring.
-    private func saveDocument(waits: Bool = false) {
+    /// `finished` is the picture with everything on it, when that is there.
+    private func saveDocument(waits: Bool = false, finished: NSImage? = nil) {
         guard let documentURL else { return }
         saveWorkItem?.cancel()
         saveWorkItem = nil
         guard isKept?() != false else { return }
         guard saveCapture(waits: waits) else {
             // Not ready yet, it tries again; or the disk did not take it.
-            if saveWorkItem == nil { markUnstored() }
+            if saveWorkItem == nil { markUnstored(finished) }
             return
         }
 
@@ -381,8 +394,8 @@ final class EditorWindowController: NSWindowController {
         if document.isEmpty {
             try? FileManager.default.removeItem(at: documentURL)
         } else {
-            guard let data = try? JSONEncoder().encode(document), (try? data.write(to: documentURL, options: .atomic)) != nil else { return markUnstored() }
-            if document.isIncomplete == true { onWhole?(canvasView.picture()) }
+            guard let data = try? JSONEncoder().encode(document), (try? data.write(to: documentURL, options: .atomic)) != nil else { return markUnstored(finished) }
+            if document.isIncomplete == true { onWhole?(finished ?? canvasView.picture()) }
         }
         if isUnstored {
             isUnstored = false
@@ -393,9 +406,9 @@ final class EditorWindowController: NSWindowController {
 
     /// Without its marks the file still shows what was covered: from now on
     /// Recents gives the picture as it is here.
-    private func markUnstored() {
+    private func markUnstored(_ finished: NSImage?) {
         isUnstored = true
-        onHold?(canvasView.picture())
+        onHold?(finished ?? canvasView.picture())
         state.showToast(icon: "externaldrive.badge.exclamationmark", "The changes could not be kept. Is the disk full?", stays: true)
     }
 
@@ -662,7 +675,7 @@ final class EditorWindowController: NSWindowController {
                     guard let buffer = try? observation.generateScaledMaskForImage(forInstances: [instance], from: handler) else { continue }
                     let ciImage = CIImage(cvPixelBuffer: buffer)
                     let gray = CGColorSpaceCreateDeviceGray()
-                    guard let mask = CIContext().createCGImage(ciImage, from: ciImage.extent, format: .L8, colorSpace: gray) else { continue }
+                    guard let mask = SpareMemory.coreImage.createCGImage(ciImage, from: ciImage.extent, format: .L8, colorSpace: gray) else { continue }
                     guard let rect = Self.maskBounds(mask, imageSize: original.size) else { continue }
                     hits.append(LiftSession.SubjectHit(instance: instance, mask: mask, rect: rect))
                 }
@@ -735,9 +748,9 @@ final class EditorWindowController: NSWindowController {
         search.sawTranslation = translation != nil
 
         search.task = Task { [weak self] in
-            let (faces, quick) = await Task.detached(priority: .userInitiated) {
-                (try? reader.faces(page), pages.map { (try? reader.quickDetails($0)) ?? .init() })
-            }.value
+            async let looking = Task.detached(priority: .userInitiated) { try? reader.faces(page) }.value
+            async let reading = Task.detached(priority: .userInitiated) { pages.map { (try? reader.quickDetails($0)) ?? .init() } }.value
+            let (faces, quick) = await (looking, reading)
             self?.cover(quick.flatMap(\.areas), faces: faces ?? [], in: search, size: size)
             let careful = Task.detached(priority: .userInitiated) { () -> (areas: [CGRect], isWhole: Bool) in
                 var all: [CGRect] = [], isAllWhole = true
@@ -1056,7 +1069,7 @@ final class EditorWindowController: NSWindowController {
                     croppedToInstancesExtent: false
                 ) else { return nil }
                 let ciImage = CIImage(cvPixelBuffer: buffer)
-                guard let full = CIContext().createCGImage(ciImage, from: ciImage.extent) else { return nil }
+                guard let full = SpareMemory.coreImage.createCGImage(ciImage, from: ciImage.extent) else { return nil }
                 guard let trimRect else { return full }
                 // Canvas points (bottom-left) to image pixels (top-left).
                 let sx = CGFloat(full.width) / imageSize.width
@@ -1138,45 +1151,39 @@ final class EditorWindowController: NSWindowController {
     /// Detects QR codes in the capture; the toolbar shows an Open button
     /// when any are present.
     private func detectQRCode() {
-        lastRead = (canvasView.image, canvasView.coveredAreas)
+        let image = canvasView.image, covers = canvasView.coveredAreas
+        lastRead = (image, covers)
         qrTask?.cancel()
+        // A cover hides a code, it never makes one.
+        guard image !== withoutCodes else { return show(codes: []) }
         qrTask = Task { [weak self] in
             // Several changes in a row are read once.
             try? await Task.sleep(for: .milliseconds(50))
-            guard !Task.isCancelled, let picture = self?.canvasView.coveredImage(),
-                  let cgImage = picture.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
-            let size = picture.size
-            let codes = await Task.detached(priority: .utility) { () -> [(String, CGRect)] in
-                let request = VNDetectBarcodesRequest()
-                request.symbologies = [.qr]
-                let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-                try? handler.perform([request])
-                return (request.results ?? []).compactMap { observation in
-                    guard let payload = observation.payloadStringValue else { return nil }
-                    // Vision boxes are normalized with a bottom-left origin,
-                    // same as the canvas.
-                    let box = observation.boundingBox
-                    let rect = CGRect(
-                        x: box.minX * size.width,
-                        y: box.minY * size.height,
-                        width: box.width * size.width,
-                        height: box.height * size.height
-                    )
-                    return (payload, rect)
-                }
-            }.value
+            guard !Task.isCancelled, let picture = self?.canvasView.coveredImage(), let page = TextPage(picture) else { return }
+            let size = picture.size, found = try? await TextHelper.places(ofCodesIn: page)
             guard let self, !Task.isCancelled else { return }
-            let known = Set(qrCodes.map(\.0))
-            qrCodes = codes
-            if state.qrPayload != codes.first?.0 { state.qrPayload = codes.first?.0 }
-            guard codes.contains(where: { !known.contains($0.0) }) else { return }
-            state.showToast(
-                icon: "qrcode",
-                codes.count == 1 ? "QR code detected. Q opens it" : "\(codes.count) QR codes detected. Q to choose"
-            )
+            if covers.isEmpty, found?.isEmpty == true { withoutCodes = image }
+            // When it cannot be read, a code from before may be covered now.
+            show(codes: (found ?? []).map { code in
+                let place = code.place
+                return (code.text, CGRect(x: place.minX * size.width, y: place.minY * size.height, width: place.width * size.width, height: place.height * size.height))
+            })
         }
     }
 
+    private func show(codes: [(String, CGRect)]) {
+        let known = Set(qrCodes.map(\.0))
+        qrCodes = codes
+        if state.qrPayload != codes.first?.0 { state.qrPayload = codes.first?.0 }
+        guard codes.contains(where: { !known.contains($0.0) }) else { return }
+        state.showToast(
+            icon: "qrcode",
+            codes.count == 1 ? "QR code detected. Q opens it" : "\(codes.count) QR codes detected. Q to choose"
+        )
+    }
+
+    /// The last picture in which there was none.
+    private weak var withoutCodes: NSImage?
     private var qrCodes: [(String, CGRect)] = []
 
     func openQR() {
@@ -1294,7 +1301,13 @@ final class EditorWindowController: NSWindowController {
     }
 
     /// The annotated capture wrapped in the chosen export background.
-    private func finalImage() -> NSImage { canvasView.renderFinalImage() }
+    private func finalImage() -> NSImage {
+        canvasView.commitTextEditing()
+        canvasView.deselectAll()
+        // With nothing on it that is the picture itself, and not a second one.
+        guard !canvasView.annotations.isEmpty || canvasView.background != .none else { return canvasView.image }
+        return canvasView.picture()
+    }
 
     /// User-invoked copy confirms via the global HUD and dismisses the editor
     /// (copy is the "I'm done" action). The silent variant runs on open.
@@ -1454,6 +1467,18 @@ private final class CaptureFile: @unchecked Sendable {
     }
 }
 
+extension NSImage {
+    /// The same picture with all its pixels in memory. One from a file is only
+    /// read when it is drawn: on the main thread, and again each time macOS ran
+    /// short of memory meanwhile. For a large one that is a tenth of a second.
+    @MainActor
+    func unpacked() async -> NSImage {
+        guard representations.first is NSBitmapImageRep, let packed = cgImage(forProposedRect: nil, context: nil, hints: nil) else { return self }
+        let picture = await Task.detached(priority: .userInitiated) { ImageEncoder.scaled(packed, width: packed.width, height: packed.height) }.value
+        return NSImage(cgImage: picture, size: size)
+    }
+}
+
 enum Haptics {
     /// Subtle trackpad tick for mode changes and snaps.
     static func tap() {
@@ -1469,7 +1494,7 @@ extension EditorWindowController: NSWindowDelegate {
     /// window that hangs: until then `image` stands in for it.
     private func store(_ image: NSImage) {
         func finish() {
-            if saveWorkItem != nil || isUnstored { saveDocument(waits: true) }
+            if saveWorkItem != nil || isUnstored { saveDocument(waits: true, finished: image) }
             if isUnstored {
                 onHold?(image)
                 HUD.show(icon: "externaldrive.badge.exclamationmark", "The changes could not be kept. Is the disk full?", duration: 5, untilSeen: true)

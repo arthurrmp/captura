@@ -7,12 +7,20 @@ struct RecognizedTextBlock: Codable {
     let confidence: Float
 }
 
+/// A QR code, and where it is: from 0 to 1, with the origin at the bottom left.
+struct FoundCode: Codable {
+    let text: String
+    let place: CGRect
+}
+
 /// A picture to read. Text of a normal display is small for Vision.
 struct TextPage: @unchecked Sendable {
     let picture: CGImage
     var isSmall = false
+    /// One for all who read this page.
+    let shared: SharedPicture
 
-    init(_ picture: CGImage, isSmall: Bool = false) { (self.picture, self.isSmall) = (picture, isSmall) }
+    init(_ picture: CGImage, isSmall: Bool = false) { (self.picture, self.isSmall, shared) = (picture, isSmall, SharedPicture(picture)) }
 
     init?(_ image: NSImage) {
         guard let picture = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
@@ -48,18 +56,25 @@ struct TextPage: @unchecked Sendable {
 
 /// What does the reading. Tests put their own in.
 struct TextReader: Sendable {
+    /// Made for the first reading: only asking Vision for its languages takes
+    /// 10 ms and more than 1 MB.
+    static let usual = TextReader()
+
     /// What square codes say, like a QR code.
-    var codes: @Sendable (TextPage) throws -> [String] = { try OCRService.codes(in: $0.picture) }
+    var codes: @Sendable (TextPage) throws -> [String] = { page in try TextHelper.now(.codes, page) { try OCRService.codes(in: page.picture) } }
     /// Answers at once, but makes more mistakes and knows few languages. Nil
     /// when it does not know the languages of this Mac.
     var fast: (@Sendable (TextPage) throws -> [RecognizedTextBlock])? = {
         guard OCRService.fastKnowsTheLanguages else { return nil }
-        return { try OCRService.recognize($0, level: .fast) }
+        return { page in try TextHelper.now(.quickLines, page) { try OCRService.recognize(page, level: .fast) } }
     }()
     var accurate: @Sendable (TextPage) async throws -> [RecognizedTextBlock] = { try await TextHelper.lines(in: $0) }
-    var quickDetails: @Sendable (TextPage) throws -> PrivateDetails.Found = { try PrivateDetails.text(in: $0, level: .fast) }
+    var quickDetails: @Sendable (TextPage) throws -> PrivateDetails.Found = { page in try TextHelper.now(.quickDetails, page) { try PrivateDetails.text(in: page, level: .fast) } }
     var details: @Sendable (TextPage) async throws -> PrivateDetails.Found = { try await TextHelper.details(in: $0) }
-    var faces: @Sendable (TextPage) throws -> [CGRect] = { try PrivateDetails.faces(in: $0.picture) }
+    var faces: @Sendable (TextPage) throws -> [CGRect] = { page in try TextHelper.now(.faces, page) { try PrivateDetails.faces(in: page.picture) } }
+    /// Whether macOS has the careful reader. It builds it otherwise, and nothing
+    /// else gets an answer meanwhile.
+    var isBuilt: @Sendable () -> Bool = { TextHelper.isBuilt }
     /// Whether it can read a page that is known.
     var isHealthy: @Sendable () async -> Bool = { await TextHelper.isHealthy() }
     /// Throws the reader of macOS away, so that it is built again. Not when
@@ -71,17 +86,20 @@ struct TextReader: Sendable {
     /// worse: it leaves out lines and says nothing. What the quick reading saw
     /// (`quick`) shows that, and when it does not, a page that is known. The
     /// second try is with a new reader.
-    func carefully<Value>(_ quick: [CGRect]?, _ read: @Sendable () async throws -> Value, lines: @Sendable (Value) -> [CGRect]) async throws -> (value: Value, isWhole: Bool) {
+    func carefully<Value>(_ quick: @autoclosure @Sendable () async -> [CGRect]?, _ read: @Sendable () async throws -> Value, lines: @Sendable (Value) -> [CGRect]) async throws -> (value: Value, isWhole: Bool) {
         let start = Date(), first: Value?
         do { first = try await read() } catch {
             // Stopped, or the helper did not start: a new reader is no help.
-            guard !(error is TextHelper.Stopped), await repair(start) else { throw error }
+            // Nor when nobody waits for the answer any more.
+            guard !(error is TextHelper.Stopped), !Task.isCancelled, await repair(start) else { throw error }
             first = nil
         }
+        let quick = await quick()
         if let first {
             if OCRService.isConfirmed(lines(first), by: quick) { return (first, true) }
             // A photo can look like text to the quick one.
             if await isHealthy() { return (first, true) }
+            try Task.checkCancellation()
             guard await repair(start) else { return (first, false) }
         }
         try Task.checkCancellation()
@@ -97,28 +115,43 @@ final class OCRService {
         case nothing
     }
 
-    var reader = TextReader()
+    var reader: TextReader {
+        get { own ?? .usual }
+        set { own = newValue }
+    }
+    private var own: TextReader?
 
     /// Every line with its place. Throws when it could not be read, which is
     /// not the same as finding nothing.
     func lines(in image: NSImage, patience: Duration = .seconds(3)) async throws -> [RecognizedTextBlock] {
         guard let page = TextPage(image) else { throw CocoaError(.fileReadCorruptFile) }
+        let quick = quickly(page)
+        return try await answer(of: carefully(page, quick), quick, patience: patience)
+    }
+
+    private typealias Reading<Failure: Error> = Task<[RecognizedTextBlock], Failure>
+
+    /// They wait for another process; keep that off the main actor.
+    private func quickly(_ page: TextPage) -> Reading<Never> {
         let reader = reader
-        // Vision works on the calling thread; keep that off the main actor.
-        let quick = await Task.detached(priority: .userInitiated) { (try? reader.fast?(page)) ?? [] }.value
-        return try await lines(in: page, quick: quick, patience: patience)
+        return Task.detached(priority: .userInitiated) { (try? reader.fast?(page)) ?? [] }
+    }
+
+    private func carefully(_ page: TextPage, _ quick: Reading<Never>) -> Reading<Error> {
+        let reader = reader
+        return Task.detached(priority: .userInitiated) {
+            // The places are right also when the words are a guess.
+            let (lines, isWhole) = try await reader.carefully(reader.fast == nil ? nil : Self.boxes(await quick.value), { try await reader.accurate(page) }, lines: Self.boxes)
+            let quick = await quick.value
+            return isWhole || !Self.isSure(quick) ? lines : Self.joined([lines, quick])
+        }
     }
 
     /// The accurate reading can take a minute the first time. After `patience`
     /// the quick one answers for it, when that one can, and also when the
     /// accurate one fails.
-    private func lines(in page: TextPage, quick: [RecognizedTextBlock], patience: Duration) async throws -> [RecognizedTextBlock] {
-        // The places are right also when the words are a guess.
-        let reader = reader, isSure = Self.isSure(quick), seen = reader.fast == nil ? nil : Self.boxes(quick)
-        let careful = Task.detached(priority: .userInitiated) { () -> [RecognizedTextBlock] in
-            let (lines, isWhole) = try await reader.carefully(seen, { try await reader.accurate(page) }, lines: Self.boxes)
-            return isWhole || !isSure ? lines : Self.joined([lines, quick])
-        }
+    private func answer(of careful: Reading<Error>, _ quick: Reading<Never>, patience: Duration) async throws -> [RecognizedTextBlock] {
+        let quick = await quick.value, isSure = Self.isSure(quick)
         do {
             return try await withTaskCancellationHandler { try await Self.answer(of: careful, within: isSure ? patience : nil) ?? quick } onCancel: { careful.cancel() }
         } catch {
@@ -147,18 +180,22 @@ final class OCRService {
     /// The text or the code in a picture.
     func find(in image: NSImage, patience: Duration = .seconds(3)) async throws -> Found {
         guard let page = TextPage(image) else { throw CocoaError(.fileReadCorruptFile) }
-        let reader = reader
-        let quick = await Task.detached(priority: .userInitiated) { (try? reader.fast?(page)) ?? [] }.value
+        let reader = reader, reading = quickly(page)
         // This has a part that macOS builds and throws away too.
         let search = Task.detached(priority: .userInitiated) { try reader.codes(page) }
-        let answer = try? await Self.answer(of: search, within: patience), codes = answer ?? []
-        if !codes.isEmpty, reader.fast != nil, quick.isEmpty || Self.isSure(quick), Self.isLittle(quick) { return .codes(codes) }
+        // All three at once, so that nobody waits for them one by one.
+        let early = reader.isBuilt() ? carefully(page, reading) : nil
+        let quick = await reading.value, seen = try? await Self.answer(of: search, within: patience), codes = seen ?? []
+        if !codes.isEmpty, reader.fast != nil, quick.isEmpty || Self.isSure(quick), Self.isLittle(quick) {
+            early?.cancel()
+            return .codes(codes)
+        }
         do {
-            let lines = try await lines(in: page, quick: quick, patience: patience)
+            let lines = try await answer(of: early ?? carefully(page, reading), reading, patience: patience)
             if !codes.isEmpty, Self.isLittle(lines) { return .codes(codes) }
             // Not when it was not able to look for codes, or when there are
             // words that it cannot read.
-            if lines.isEmpty, answer == nil || Self.boxes(quick).count > 2 { throw CocoaError(.featureUnsupported) }
+            if lines.isEmpty, seen == nil || Self.boxes(quick).count > 2 { throw CocoaError(.featureUnsupported) }
             return lines.isEmpty ? .nothing : .text(Self.text(from: lines))
         } catch {
             guard !codes.isEmpty else { throw error }
@@ -269,6 +306,14 @@ final class OCRService {
         request.symbologies = [.qr, .microQR, .aztec, .dataMatrix]
         try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
         return (request.results ?? []).compactMap(\.payloadStringValue).filter { !$0.isEmpty }
+    }
+
+    /// For the button in the editor: only QR codes, and where they are.
+    static func places(ofCodesIn image: CGImage) throws -> [FoundCode] {
+        let request = VNDetectBarcodesRequest()
+        request.symbologies = [.qr]
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        return (request.results ?? []).compactMap { code in code.payloadStringValue.map { FoundCode(text: $0, place: code.boundingBox) } }
     }
 
     // MARK: - Languages

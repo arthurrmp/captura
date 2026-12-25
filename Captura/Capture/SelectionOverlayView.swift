@@ -27,6 +27,7 @@ final class SelectionOverlayView: NSView {
     /// they go when they are there.
     var magnify: ((NSPoint, Int, @escaping (CGImage?) -> Void) -> Void)?
 
+    private let layers = SelectionLayers()
     private var message: NSView?
     private var pointsAtWholeScreen = false { didSet { needsDisplay = true } }
 
@@ -95,14 +96,19 @@ final class SelectionOverlayView: NSView {
     private let animationDuration: CFTimeInterval = 0.12
 
     // Post-selection capture flash
-    private var flashRect: NSRect?
-    private var flashStart: CFTimeInterval?
-    private var flashTimer: Timer?
     static var flashDuration: CFTimeInterval { Design.reducesMotion ? 0.15 : 0.32 }
     /// For the tests.
     var reducesMotion = Design.reducesMotion
     private lazy var flashDuration: CFTimeInterval = Self.flashDuration
     private var selectionLocked = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.addSublayer(layers.root)
+    }
+
+    required init?(coder: NSCoder) { nil }
 
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -135,86 +141,41 @@ final class SelectionOverlayView: NSView {
         addTrackingArea(area)
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        if selectionLocked {
-            drawFlash()
-            return
+    private var screen: SelectionLayers.Screen { .init(of: self) }
+
+    /// Never draws: a picture as large as the screen costs far too much.
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        // The flash plays by itself, and a picked window needs nothing.
+        guard !selectionLocked else { return }
+        layers.update(screen) { layers in
+            guard let rect = currentRect else { return showPointer(layers) }
+            layers.dim(SelectionLayers.dark, around: rect)
+            if aim == nil { layers.guides(for: rect) }
+            if rect.width > 12, rect.height > 12 { layers.viewfinder(around: rect) } else { layers.outline(rect) }
+            // Where a short animation is going, not where it is.
+            layers.label(AreaRules.label((animationTargetRect ?? rect).size), center: NSPoint(x: rect.midX, y: rect.minY - 28))
         }
+    }
 
-        NSColor.black.withAlphaComponent(pointsAtWholeScreen ? 0.1 : 0.3).setFill()
-        bounds.fill()
-
-        guard let rect = currentRect else {
-            if pointsAtWholeScreen {
-                // Inside the screen, clear of the round corners of the glass.
-                OverlayLabel.frame(around: bounds.insetBy(dx: 14, dy: 14), radius: 20)
-            } else if !isOverMessage {
-                if let window = hoveredWindow { drawWindowHighlight(window) }
-                // The magnifier takes the place of the lines.
-                if aim == nil { drawCrosshair() }
-            }
-            return
+    /// Before there is an area.
+    private func showPointer(_ layers: SelectionLayers) {
+        if pointsAtWholeScreen {
+            layers.dim(0.1)
+            // Inside the screen, clear of the round corners of the glass.
+            return layers.viewfinder(around: bounds.insetBy(dx: 14, dy: 14), radius: 20)
         }
-
-        NSColor.clear.setFill()
-        rect.fill(using: .copy)
-
-        if aim == nil { drawGuides(for: rect) }
-        if rect.width > 12, rect.height > 12 {
-            OverlayLabel.frame(around: rect)
+        let window = hoveredWindow
+        if let window {
+            layers.dim(aroundWindow: window.rect)
+            // A window that fills the screen: the frame stays inside the screen.
+            layers.viewfinder(around: window.rect.intersection(bounds.insetBy(dx: 6, dy: 6)), radius: SelectionLayers.windowRadius)
         } else {
-            NSColor.white.setStroke()
-            NSBezierPath(rect: rect.insetBy(dx: -0.5, dy: -0.5)).stroke()
+            layers.dim(SelectionLayers.dark)
         }
-
-        drawDimensions(for: rect)
-    }
-
-    private func drawFlash() {
-        // No flash rect: a window or screen was picked, just clear the dim.
-        guard let rect = flashRect, let start = flashStart else { return }
-        let t = CGFloat(min(1, (CACurrentMediaTime() - start) / flashDuration))
-        let easeOut = 1 - pow(1 - t, 3)
-
-        // The surrounding dim dissolves together with the flash, so the
-        // screen returns to normal instead of fighting a dark frame.
-        NSColor.black.withAlphaComponent(0.3 * (1 - easeOut)).setFill()
-        bounds.fill()
-        NSColor.clear.setFill()
-        rect.fill(using: .copy)
-
-        // Somebody who asked for less motion gets only the fade.
-        guard !reducesMotion else { return }
-
-        // Brief bright pop inside the capture, gone within the first 40%.
-        let pop = max(0, 1 - t / 0.4)
-        if pop > 0 {
-            NSColor.white.withAlphaComponent(0.5 * pop * pop).setFill()
-            rect.fill()
-        }
-
-        // Hairline ring rippling outward from the selection edge.
-        let expansion = 12 * easeOut
-        let ripple = rect.insetBy(dx: -expansion, dy: -expansion)
-        let ring = NSBezierPath(
-            roundedRect: ripple,
-            xRadius: 2 + expansion / 2,
-            yRadius: 2 + expansion / 2
-        )
-        ring.lineWidth = 1.5
-        NSColor.white.withAlphaComponent(0.9 * pow(1 - t, 2)).setStroke()
-        ring.stroke()
-    }
-
-    private func drawWindowHighlight(_ window: ClickableWindow) {
-        let shape = NSBezierPath(roundedRect: window.rect, xRadius: 16, yRadius: 16)
-        // Not fully clear: a click must still land on this overlay.
-        NSGraphicsContext.current?.compositingOperation = .copy
-        NSColor.black.withAlphaComponent(0.01).setFill()
-        shape.fill()
-        NSGraphicsContext.current?.compositingOperation = .sourceOver
-        // A window that fills the screen: the frame stays inside the screen.
-        OverlayLabel.frame(around: window.rect.intersection(bounds.insetBy(dx: 6, dy: 6)), radius: 16)
+        // The magnifier takes the place of the lines.
+        if !isOverMessage, aim == nil, let mouseLocation { layers.crosshair(at: mouseLocation) }
     }
 
     /// Says what the mouse does here, with a button for the whole screen.
@@ -249,66 +210,7 @@ final class SelectionOverlayView: NSView {
     private func beginFlash(for rect: NSRect) {
         selectionLocked = true
         Haptics.tap()
-        flashRect = rect
-        flashStart = CACurrentMediaTime()
-        flashTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
-            guard let self else { timer.invalidate(); return }
-            needsDisplay = true
-            if let start = flashStart, CACurrentMediaTime() - start > flashDuration {
-                timer.invalidate()
-                flashTimer = nil
-            }
-        }
-        needsDisplay = true
-    }
-
-    private func drawCrosshair() {
-        guard let mouse = mouseLocation else { return }
-
-        NSColor.white.withAlphaComponent(0.5).setStroke()
-        let path = NSBezierPath()
-        path.lineWidth = 0.5
-
-        // Horizontal line
-        path.move(to: NSPoint(x: bounds.minX, y: mouse.y))
-        path.line(to: NSPoint(x: bounds.maxX, y: mouse.y))
-
-        // Vertical line
-        path.move(to: NSPoint(x: mouse.x, y: bounds.minY))
-        path.line(to: NSPoint(x: mouse.x, y: bounds.maxY))
-
-        path.stroke()
-    }
-
-    /// The edges, carried on to the sides of the screen: they show what the
-    /// area lines up with.
-    private func drawGuides(for rect: NSRect) {
-        let path = NSBezierPath()
-        path.lineWidth = 0.5
-        path.setLineDash([4, 4], count: 2, phase: 0)
-        let near = rect.insetBy(dx: -8, dy: -8)
-        for x in [rect.minX, rect.maxX] {
-            path.move(to: NSPoint(x: x, y: near.minY))
-            path.line(to: NSPoint(x: x, y: bounds.minY))
-            path.move(to: NSPoint(x: x, y: near.maxY))
-            path.line(to: NSPoint(x: x, y: bounds.maxY))
-        }
-        for y in [rect.minY, rect.maxY] {
-            path.move(to: NSPoint(x: near.minX, y: y))
-            path.line(to: NSPoint(x: bounds.minX, y: y))
-            path.move(to: NSPoint(x: near.maxX, y: y))
-            path.line(to: NSPoint(x: bounds.maxX, y: y))
-        }
-        NSColor.white.withAlphaComponent(0.45).setStroke()
-        path.stroke()
-    }
-
-    private func drawDimensions(for rect: NSRect) {
-        OverlayLabel.draw(
-            // Where a short animation is going, not where it is.
-            [.text(AreaRules.label((animationTargetRect ?? rect).size))],
-            center: NSPoint(x: rect.midX, y: rect.minY - 28), within: bounds
-        )
+        layers.flash(rect, on: screen, duration: flashDuration, isCalm: reducesMotion)
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -639,7 +541,7 @@ final class SelectionOverlayView: NSView {
         selectionLocked = true
         stopAiming()
         message?.isHidden = true
-        needsDisplay = true
+        layers.clear()
         Haptics.tap()
         action()
     }

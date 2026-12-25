@@ -23,7 +23,6 @@ final class ZoomPainter: @unchecked Sendable {
     private let device: MTLDevice
     private let queue: MTLCommandQueue
     private let pipelines: [String: MTLComputePipelineState]
-    private let textures: CVMetalTextureCache
 
     private init?() {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
@@ -33,13 +32,9 @@ final class ZoomPainter: @unchecked Sendable {
             guard let function = library.makeFunction(name: name), let pipeline = try? device.makeComputePipelineState(function: function) else { return nil }
             pipelines[name] = pipeline
         }
-        var cache: CVMetalTextureCache?
-        CVMetalTextureCacheCreate(nil, nil, device, nil, &cache)
-        guard let cache else { return nil }
         self.device = device
         self.queue = queue
         self.pipelines = pipelines
-        textures = cache
     }
 
     /// Brightness, and color for two by two pixels.
@@ -56,23 +51,50 @@ final class ZoomPainter: @unchecked Sendable {
     /// `frame` as `plan` shows it at `time`.
     @discardableResult
     func draw(_ frame: CVPixelBuffer, _ plan: VideoPlan, at time: Double, into result: CVPixelBuffer) -> Bool {
-        var held: [CVMetalTexture] = []
-        guard let film = planes(frame, .shaderRead, &held), let end = planes(result, .shaderWrite, &held),
-              let commands = queue.makeCommandBuffer() else { return false }
-        var shown = film, scratch: Scratch?
+        start(frame, plan, at: time, into: result)?.finish() ?? false
+    }
+
+    /// A picture that the graphics chip is working on. It keeps both buffers
+    /// until then, so that nobody else gets them meanwhile.
+    final class Drawing: @unchecked Sendable {
+        private let commands: MTLCommandBuffer
+        private let frame: CVPixelBuffer, result: CVPixelBuffer
+
+        fileprivate init(_ commands: MTLCommandBuffer, _ frame: CVPixelBuffer, _ result: CVPixelBuffer) {
+            self.commands = commands
+            self.frame = frame
+            self.result = result
+        }
+
+        /// Waits for it.
+        func finish() -> Bool {
+            commands.waitUntilCompleted()
+            CVBufferPropagateAttachments(frame, result)
+            return commands.status == .completed
+        }
+    }
+
+    /// Does not wait, so that a film can have some pictures on their way at once.
+    func start(_ frame: CVPixelBuffer, _ plan: VideoPlan, at time: Double, into result: CVPixelBuffer) -> Drawing? {
+        // What Metal makes for one picture goes with it.
+        autoreleasepool { commit(frame, plan, at: time, into: result) }
+    }
+
+    private func commit(_ frame: CVPixelBuffer, _ plan: VideoPlan, at time: Double, into result: CVPixelBuffer) -> Drawing? {
+        guard let film = planes(frame, .shaderRead), let end = planes(result, .shaderWrite),
+              let commands = queue.makeCommandBuffer() else { return nil }
+        var shown = film
         let layers = plan.layers.map { ($0, $0.time.share(at: time)) }.filter { $0.1 > 0 }
         if !layers.isEmpty {
             // Every place is counted in pixels of one film. On another one a cover
             // would be beside what it hides.
-            guard plan.film.map({ Int($0.width) == film.y.width && Int($0.height) == film.y.height }) ?? true else { return false }
-            guard let room = takeScratch(film.y.width, film.y.height) else { return false }
-            scratch = room
-            guard copy(film, to: room.a, nil, commands) else { return false }
-            for (layer, share) in layers { guard paint(layer, Float(share), film, room, commands) else { return false } }
+            guard plan.film.map({ Int($0.width) == film.y.width && Int($0.height) == film.y.height }) ?? true else { return nil }
+            guard let room = room(film.y.width, film.y.height), copy(film, to: room.a, nil, commands) else { return nil }
+            for (layer, share) in layers { guard paint(layer, Float(share), film, room, commands) else { return nil } }
             shown = room.a
         }
         let view = plan.view(at: time)
-        guard let encoder = commands.makeComputeCommandEncoder() else { return false }
+        guard let encoder = commands.makeComputeCommandEncoder() else { return nil }
         for (read, write, isColor) in [(shown.y, end.y, false), (shown.c, end.c, true)] {
             let size = SIMD2(Double(read.width), Double(read.height)), out = SIMD2(Double(write.width), Double(write.height))
             let scale = SIMD2(Double(view.width), Double(view.height)) * size / out
@@ -85,10 +107,7 @@ final class ZoomPainter: @unchecked Sendable {
         }
         encoder.endEncoding()
         commands.commit()
-        commands.waitUntilCompleted()
-        if let scratch { giveBack(scratch) }
-        CVBufferPropagateAttachments(frame, result)
-        return withExtendedLifetime(held) { commands.status == .completed }
+        return Drawing(commands, frame, result)
     }
 
     // MARK: - Covers and marks
@@ -103,7 +122,7 @@ final class ZoomPainter: @unchecked Sendable {
         var color = SIMD4<Float>(0, 0, 0, 0)
     }
 
-    private func paint(_ layer: VideoPlan.Layer, _ share: Float, _ film: Planes, _ room: Scratch, _ commands: MTLCommandBuffer) -> Bool {
+    private func paint(_ layer: VideoPlan.Layer, _ share: Float, _ film: Planes, _ room: Room, _ commands: MTLCommandBuffer) -> Bool {
         let place = layer.place
         guard place.x >= 0, place.y >= 0, place.width > 0, place.height > 0, place.x + place.width <= film.y.width, place.y + place.height <= film.y.height else { return false }
         var area = Area(origin: SIMD2(Int32(place.x), Int32(place.y)), size: SIMD2(Int32(place.width), Int32(place.height)), share: share)
@@ -164,39 +183,33 @@ final class ZoomPainter: @unchecked Sendable {
 
     // MARK: - Room to work in
 
-    /// Two frames in the size of the film. The player and the file can be made
-    /// at the same time, so each picture gets its own.
-    private struct Scratch { let a: Planes, b: Planes }
-    private var free: [Scratch] = []
+    /// Two frames in the size of the film. One is enough for everybody: the
+    /// graphics chip takes the pictures one after the other, and each begins with
+    /// the whole film.
+    private struct Room { let a: Planes, b: Planes }
+    /// The last two sizes: two different films can be open.
+    private var rooms: [Room] = []
     private let lock = NSLock()
 
-    private func takeScratch(_ width: Int, _ height: Int) -> Scratch? {
+    private func room(_ width: Int, _ height: Int) -> Room? {
         lock.lock()
-        // Another film: the old ones are of no use.
-        free.removeAll { $0.a.y.width != width || $0.a.y.height != height }
-        let ready = free.popLast()
-        lock.unlock()
-        if let ready { return ready }
+        defer { lock.unlock() }
+        if let ready = rooms.first(where: { $0.a.y.width == width && $0.a.y.height == height }) { return ready }
         func planes() -> Planes? {
             guard let y = texture(.r8Unorm, width, height), let c = texture(.rg8Unorm, (width + 1) / 2, (height + 1) / 2) else { return nil }
             return (y, c)
         }
         guard let a = planes(), let b = planes() else { return nil }
-        return Scratch(a: a, b: b)
-    }
-
-    private func giveBack(_ scratch: Scratch) {
-        lock.lock()
-        if free.count < 3 { free.append(scratch) }
-        lock.unlock()
+        let room = Room(a: a, b: b)
+        rooms = Array(rooms.suffix(1)) + [room]
+        return room
     }
 
     /// Nobody plays or saves a video any more.
     func rest() {
         lock.lock()
-        free = []
+        rooms = []
         lock.unlock()
-        CVMetalTextureCacheFlush(textures, 0)
     }
 
     private func texture(_ format: MTLPixelFormat, _ width: Int, _ height: Int) -> MTLTexture? {
@@ -216,20 +229,21 @@ final class ZoomPainter: @unchecked Sendable {
         return texture
     }
 
-    private func planes(_ buffer: CVPixelBuffer, _ usage: MTLTextureUsage, _ held: inout [CVMetalTexture]) -> Planes? {
-        guard CVPixelBufferGetPlaneCount(buffer) == 2, let y = texture(buffer, 0, .r8Unorm, usage), let c = texture(buffer, 1, .rg8Unorm, usage),
-              let first = CVMetalTextureGetTexture(y), let second = CVMetalTextureGetTexture(c) else { return nil }
-        held += [y, c]
-        return (first, second)
+    private func planes(_ buffer: CVPixelBuffer, _ usage: MTLTextureUsage) -> Planes? {
+        guard CVPixelBufferGetPlaneCount(buffer) == 2, let y = texture(buffer, 0, .r8Unorm, usage), let c = texture(buffer, 1, .rg8Unorm, usage) else { return nil }
+        return (y, c)
     }
 
-    private func texture(_ buffer: CVPixelBuffer, _ plane: Int, _ format: MTLPixelFormat, _ usage: MTLTextureUsage) -> CVMetalTexture? {
-        var texture: CVMetalTexture?
-        CVMetalTextureCacheCreateTextureFromImage(
-            nil, textures, buffer, [kCVMetalTextureUsage: usage.rawValue] as CFDictionary, format,
-            CVPixelBufferGetWidthOfPlane(buffer, plane), CVPixelBufferGetHeightOfPlane(buffer, plane), plane, &texture
+    /// Not from Core Video's own store: it keeps every picture for a second and
+    /// the last ones for ever, and nobody else can use their room meanwhile.
+    private func texture(_ buffer: CVPixelBuffer, _ plane: Int, _ format: MTLPixelFormat, _ usage: MTLTextureUsage) -> MTLTexture? {
+        guard let surface = CVPixelBufferGetIOSurface(buffer)?.takeUnretainedValue() else { return nil }
+        let shape = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: format, width: CVPixelBufferGetWidthOfPlane(buffer, plane), height: CVPixelBufferGetHeightOfPlane(buffer, plane), mipmapped: false
         )
-        return texture
+        shape.usage = usage
+        shape.storageMode = device.hasUnifiedMemory ? .shared : .managed
+        return device.makeTexture(descriptor: shape, iosurface: surface, plane: plane)
     }
 
     // MARK: - On the graphics chip

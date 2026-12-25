@@ -19,16 +19,9 @@ struct ScrollStitcher {
     let height: Int
     private let buckets = 32
 
-    /// Composed bands so far (deep copies, source frames are not retained).
-    private(set) var segments: [Segment] = []
-
-    /// A class, so that a piece can be freed for every copy of the stitcher
-    /// at once: joining a long page must not need the memory twice.
-    final class Segment {
-        fileprivate(set) var image: CGImage?
-        let offset: Int, height: Int
-        fileprivate init(_ image: CGImage, offset: Int) { self.image = image; self.offset = offset; height = image.height }
-    }
+    /// Everything joined so far. Every copy of the stitcher has the same one, so
+    /// only the newest copy may go on.
+    private var page: JoinedPage?
     private(set) var totalHeight = 0
     private(set) var failStreak = 0
 
@@ -36,6 +29,8 @@ struct ScrollStitcher {
     /// The most rows that were different when the page moved. Less than the
     /// frame when a large part of it never moves, like a film above a list.
     private var movingRows: Int?
+    /// The end of the last frame: all of it until it is known what stands still,
+    /// then only the bar at the bottom. Mostly there is none.
     private var lastFrame: CGImage?
 
     // Frames are buffered until sticky-chrome detection locks, so fixed
@@ -104,6 +99,11 @@ struct ScrollStitcher {
             return .appended(rows: height)
         }
 
+        // Nothing moved: most of the time, while somebody reads.
+        if signature == prev, height > 40 {
+            failStreak = 0
+            return .unchanged
+        }
         guard let (d, score) = Self.bestOffset(prev: prev, cur: signature, isLost: failStreak > 0, movingRows: movingRows) else {
             failStreak += 1
             return .noMatch
@@ -134,7 +134,7 @@ struct ScrollStitcher {
             movingRows = max(movingRows ?? 0, last - first)
         }
         prevSignature = signature
-        lastFrame = frame
+        lastFrame = locked ? bottomSkip > 0 ? Self.copyBand(of: frame, fromRow: height - bottomSkip, rows: bottomSkip) : nil : frame
         return .appended(rows: d)
     }
 
@@ -168,7 +168,7 @@ struct ScrollStitcher {
         if highestBar(at: d) < bar, let last = lastFrame {
             // What was taken for a bar comes next on the page.
             barLimit = highestBar(at: d)
-            appendCopy(of: last, fromRow: height - bar, rows: bar - bottomSkip)
+            appendCopy(of: last, fromRow: last.height - bar, rows: bar - bottomSkip)
         }
         let skip = bottomSkip
         let band = min(d, height - skip)
@@ -177,19 +177,21 @@ struct ScrollStitcher {
     }
 
     /// Flushes any buffered frames, appends the fixed bottom strip once, and
-    /// composes the final image. The pieces are gone after that.
+    /// gives the final image: the page itself, not a copy.
     mutating func finish() -> CGImage? {
         if !locked { lock() }
         let skip = bottomSkip
         if skip > 0, let frame = lastFrame {
-            appendCopy(of: frame, fromRow: height - skip, rows: skip)
+            appendCopy(of: frame, fromRow: frame.height - skip, rows: skip)
         }
-        return compose()
+        defer { page = nil }
+        return page?.finished(rows: totalHeight)
     }
 
     private mutating func appendCopy(of frame: CGImage, fromRow: Int, rows: Int) {
-        guard let copy = Self.copyBand(of: frame, fromRow: fromRow, rows: rows) else { return }
-        segments.append(Segment(copy, offset: totalHeight))
+        // The last step can go past the limit, and a bar comes after it.
+        if page == nil { page = JoinedPage(width: width, most: maxTotalHeight + 4 * height) }
+        guard rows > 0, let band = frame.cropping(to: CGRect(x: 0, y: fromRow, width: width, height: rows)), page?.put(band, at: totalHeight) == true else { return }
         totalHeight += rows
     }
 
@@ -238,52 +240,29 @@ struct ScrollStitcher {
     }
 
     /// Scaled-down render of everything stitched so far, for the live preview.
-    /// Bounded on both axes, so the cost stays flat as the capture grows. Bands
-    /// are drawn at fractional heights and abut exactly, so no seams appear.
-    /// Before the fixed-row mask locks nothing is in `segments` yet, so the
+    /// Bounded on both axes, and only what is new is made small, so the cost
+    /// stays flat as the capture grows.
+    /// Before the fixed-row mask locks nothing is joined yet, so the
     /// latest frame stands in and the preview is never blank mid-scroll.
     func composePreview(maxWidth: Int, maxHeight: Int) -> CGImage? {
         guard width > 0, maxWidth > 0, maxHeight > 0 else { return nil }
-        guard !segments.isEmpty, totalHeight > 0 else {
+        guard totalHeight > 0 else {
             guard let frame = lastFrame else { return nil }
-            return Self.scaledCopy(of: frame, maxWidth: maxWidth, maxHeight: maxHeight)
+            return Self.scaledCopy(of: frame, width: width, height: height, maxWidth: maxWidth, maxHeight: maxHeight)
         }
+        guard let small = page?.small(rows: totalHeight, width: maxWidth) else { return nil }
+        return Self.scaledCopy(of: small, width: width, height: totalHeight, maxWidth: maxWidth, maxHeight: maxHeight)
+    }
 
+    /// `image` shows something that is `width` by `height`, perhaps smaller already.
+    private static func scaledCopy(of image: CGImage, width: Int, height: Int, maxWidth: Int, maxHeight: Int) -> CGImage? {
         let scale = min(
-            CGFloat(maxWidth) / CGFloat(width),
-            CGFloat(maxHeight) / CGFloat(totalHeight),
+            CGFloat(maxWidth) / CGFloat(max(width, 1)),
+            CGFloat(maxHeight) / CGFloat(max(height, 1)),
             1
         )
         let w = max(1, Int((CGFloat(width) * scale).rounded()))
-        let h = max(1, Int((CGFloat(totalHeight) * scale).rounded()))
-        guard let ctx = CGContext(
-            data: nil, width: w, height: h,
-            bitsPerComponent: 8, bytesPerRow: 0,
-            space: ImageEncoder.sRGB,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
-        ctx.interpolationQuality = .low
-
-        for segment in segments {
-            guard let image = segment.image else { continue }
-            let y = CGFloat(totalHeight - segment.offset - segment.height) * scale
-            ctx.draw(image, in: CGRect(
-                x: 0, y: y,
-                width: CGFloat(w),
-                height: CGFloat(segment.height) * scale
-            ))
-        }
-        return ctx.makeImage()
-    }
-
-    private static func scaledCopy(of image: CGImage, maxWidth: Int, maxHeight: Int) -> CGImage? {
-        let scale = min(
-            CGFloat(maxWidth) / CGFloat(max(image.width, 1)),
-            CGFloat(maxHeight) / CGFloat(max(image.height, 1)),
-            1
-        )
-        let w = max(1, Int((CGFloat(image.width) * scale).rounded()))
-        let h = max(1, Int((CGFloat(image.height) * scale).rounded()))
+        let h = max(1, Int((CGFloat(height) * scale).rounded()))
         guard let ctx = CGContext(
             data: nil, width: w, height: h,
             bitsPerComponent: 8, bytesPerRow: 0,
@@ -292,30 +271,6 @@ struct ScrollStitcher {
         ) else { return nil }
         ctx.interpolationQuality = .low
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        return ctx.makeImage()
-    }
-
-    /// Without an alpha channel, so nothing has to look for see-through
-    /// pixels or copy the picture again afterwards.
-    private mutating func compose() -> CGImage? {
-        guard !segments.isEmpty, totalHeight > 0 else { return nil }
-        guard let ctx = CGContext(
-            data: nil, width: width, height: totalHeight,
-            bitsPerComponent: 8, bytesPerRow: 0,
-            space: ImageEncoder.sRGB,
-            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-        ) else { return nil }
-
-        for segment in segments {
-            autoreleasepool {
-                guard let image = segment.image else { return }
-                // offset is top-down; CGContext origin is bottom-left.
-                let y = totalHeight - segment.offset - segment.height
-                ctx.draw(image, in: CGRect(x: 0, y: y, width: width, height: segment.height))
-                segment.image = nil
-            }
-        }
-        segments.removeAll()
         return ctx.makeImage()
     }
 
@@ -557,6 +512,124 @@ struct ScrollStitcher {
         else { return nil }
         ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: image.width, height: rows))
         return ctx.makeImage()
+    }
+}
+
+// MARK: - The joined page
+
+/// The rows of a page while it grows, each where it is in the finished picture.
+///
+/// A long page takes 400 MB. So it lies in a file, and macOS decides how much of
+/// that is in memory. The file has no name: nobody can open it, and it is gone
+/// with Captura, also after a crash. Where the disk is nearly full, it is memory
+/// as usual.
+private final class JoinedPage: @unchecked Sendable {
+    /// Room is made in pieces of this many bytes.
+    private static let piece = 16 << 20
+
+    private let width: Int, rowBytes: Int, size: Int
+    private let start: UnsafeMutableRawPointer
+    private var file: Int32
+    /// So much of it can be written.
+    private var ready = 0
+
+    init?(width: Int, most rows: Int) {
+        self.width = width
+        // As Core Graphics has it by itself.
+        rowBytes = (width * 4 + 63) / 64 * 64
+        size = (rowBytes * rows + Self.piece - 1) / Self.piece * Self.piece
+        // Only addresses, so that every piece can follow the one before.
+        guard size > 0, let start = mmap(nil, size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0), start != MAP_FAILED else { return nil }
+        self.start = start
+        var name = Array(NSTemporaryDirectory().appending("captura-page-XXXXXX").utf8CString)
+        file = mkstemp(&name)
+        if file >= 0 { unlink(name) }
+    }
+
+    deinit {
+        munmap(start, size)
+        if file >= 0 { close(file) }
+    }
+
+    private func makeRoom(for bytes: Int) -> Bool {
+        guard bytes <= size else { return false }
+        while ready < bytes {
+            let place = start + ready, all = PROT_READ | PROT_WRITE
+            // The room on the disk is taken first: a full disk later on would
+            // cost rows, or stop Captura.
+            var room = fstore_t(fst_flags: UInt32(F_ALLOCATEALL), fst_posmode: F_PEOFPOSMODE, fst_offset: 0, fst_length: off_t(Self.piece), fst_bytesalloc: 0)
+            // Some of the disk stays free: the picture itself has to be saved too.
+            var disk = statfs()
+            let hasRoom = file >= 0 && fstatfs(file, &disk) == 0 && UInt64(disk.f_bavail) * UInt64(disk.f_bsize) > 2_000_000_000
+            let isOnDisk = hasRoom && fcntl(file, F_PREALLOCATE, &room) == 0 && ftruncate(file, off_t(ready + Self.piece)) == 0
+                && mmap(place, Self.piece, all, MAP_SHARED | MAP_FIXED, file, off_t(ready)) != MAP_FAILED
+            if !isOnDisk {
+                if file >= 0 { close(file) }
+                file = -1
+                guard mmap(place, Self.piece, all, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) != MAP_FAILED else { return false }
+            }
+            ready += Self.piece
+        }
+        return true
+    }
+
+    /// Writes the rows of `band` from `row` on.
+    func put(_ band: CGImage, at row: Int) -> Bool {
+        guard makeRoom(for: (row + band.height) * rowBytes), let context = CGContext(
+            data: start + row * rowBytes, width: width, height: band.height, bitsPerComponent: 8, bytesPerRow: rowBytes,
+            space: ImageEncoder.sRGB, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else { return false }
+        context.draw(band, in: CGRect(x: 0, y: 0, width: width, height: band.height))
+        return true
+    }
+
+    /// The first rows as a picture, which keeps the page as long as it needs it.
+    /// Without an alpha channel, so nothing has to look for see-through pixels or
+    /// copy the picture again afterwards.
+    private func picture(rows: Int) -> CGImage? {
+        guard rows > 0, rows * rowBytes <= ready, let provider = CGDataProvider(
+            dataInfo: Unmanaged.passRetained(self).toOpaque(), data: start, size: rows * rowBytes,
+            releaseData: { page, _, _ in page.map { Unmanaged<JoinedPage>.fromOpaque($0).release() } }
+        ) else { return nil }
+        return CGImage(
+            width: width, height: rows, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: rowBytes, space: ImageEncoder.sRGB,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
+        )
+    }
+
+    func finished(rows: Int) -> CGImage? {
+        strip = nil
+        // What was not used of the last piece.
+        if file >= 0 { ftruncate(file, off_t(rows * rowBytes)) }
+        return picture(rows: rows)
+    }
+
+    // MARK: Small
+
+    /// All of it at the width of the preview, and how many rows are in it. Only
+    /// what is used of it takes memory.
+    private var strip: (context: CGContext, width: Int, rows: Int)?
+
+    func small(rows: Int, width most: Int) -> CGImage? {
+        let small = min(most, width), scale = CGFloat(small) / CGFloat(width)
+        if strip?.width != small {
+            strip = CGContext(
+                data: nil, width: small, height: max(1, Int(CGFloat(size / rowBytes) * scale)), bitsPerComponent: 8, bytesPerRow: 0,
+                space: ImageEncoder.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ).map { ($0, small, 0) }
+        }
+        guard let strip, let all = picture(rows: rows) else { return nil }
+        let context = strip.context, height = CGFloat(context.height), end = min(height, (CGFloat(rows) * scale).rounded())
+        // The last rows there had only a part of what belongs in them.
+        let from = max(0, (CGFloat(strip.rows) * scale).rounded(.down) - 2), new = CGRect(x: 0, y: height - end, width: CGFloat(small), height: end - from)
+        context.saveGState()
+        context.clip(to: new)
+        context.clear(new)
+        context.interpolationQuality = .low
+        context.draw(all, in: CGRect(x: 0, y: height - CGFloat(rows) * scale, width: CGFloat(small), height: CGFloat(rows) * scale))
+        context.restoreGState()
+        self.strip?.rows = rows
+        return context.makeImage()?.cropping(to: CGRect(x: 0, y: 0, width: CGFloat(small), height: max(1, end)))
     }
 }
 
