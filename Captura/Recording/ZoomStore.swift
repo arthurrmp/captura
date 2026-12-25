@@ -35,8 +35,10 @@ final class ZoomStore: ObservableObject {
         var place: Data?
         /// Older recordings do not know where somebody clicked.
         var knowsClicks = true
+        /// How the file was drawn, see `VideoPieces.version`. Nil: by an older Captura.
+        var maker: Int?
 
-        struct Next: Codable { var file: FileStamp, look: VideoLook, film: CGSize }
+        struct Next: Codable { var file: FileStamp, look: VideoLook, film: CGSize; var maker: Int? = nil }
 
         /// The zoom on the whole picture.
         var camera: ZoomCamera { camera(ZoomCamera.whole, size) }
@@ -100,6 +102,11 @@ final class ZoomStore: ObservableObject {
 
     /// Somebody copied a file that is not finished: something has to show how far it is.
     var onWait: ((URL, String) -> Void)?
+
+    /// Made while it was recorded. Used once.
+    private var ahead: [String: ZoomAhead.Made] = [:]
+    /// The last file came from pieces, for the tests.
+    private(set) var usedPieces = false
 
     private let folder: URL
     private var count = 0
@@ -190,7 +197,7 @@ final class ZoomStore: ObservableObject {
     private func settled(_ id: String, _ file: URL) -> Entry? {
         guard var entry = entry(id) else { return nil }
         guard let next = entry.next, jobs[id] == nil else { return entry }
-        if next.file.fits(file) { (entry.file, entry.look, entry.film) = (next.file, next.look, next.film) }
+        if next.file.fits(file) { (entry.file, entry.look, entry.film, entry.maker) = (next.file, next.look, next.film, next.maker) }
         entry.next = nil
         _ = write(entry, id)
         return entry
@@ -267,6 +274,12 @@ final class ZoomStore: ObservableObject {
 
     /// Goes on with what was stopped by quitting or a crash.
     func resume() {
+        // What a crash left behind. Not what another Captura works on now.
+        let place = FileManager.default.temporaryDirectory
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: place.path)) ?? [] where name.hasPrefix("captura-ahead-") || name.hasPrefix("captura-film-") {
+            let file = place.appendingPathComponent(name)
+            if let date = FileStamp(file)?.date, Date().timeIntervalSince(date) > 86_400 { try? FileManager.default.removeItem(at: file) }
+        }
         for note in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] where note.pathExtension == "json" {
             let id = note.deletingPathExtension().lastPathComponent
             guard jobs[id] == nil, !editing.contains(id), !failed.contains(id), let known = entry(id), known.look != known.wanted, let path = known.path else { continue }
@@ -377,8 +390,10 @@ final class ZoomStore: ObservableObject {
 
     /// The film as `look` shows it, at `made`. False when that is the film
     /// itself, copied.
-    private func draw(_ look: VideoLook, _ entry: Entry, film: URL, into made: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
+    private func draw(_ look: VideoLook, _ entry: Entry, _ id: String, film: URL, file: URL, into made: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
         let plan = try VideoPlan(entry, look), range = plan.cut.map { CMTimeRange(start: CMTime(seconds: $0.lowerBound, preferredTimescale: 600), end: CMTime(seconds: $0.upperBound, preferredTimescale: 600)) }
+        usedPieces = false
+        if try await fromPieces(look, plan, range, entry, id, film: film, file: file, into: made, progress: progress) { return usedPieces = true }
         guard !plan.isPlain || entry.film != plan.size else {
             return try await Task.detached(priority: .userInitiated) {
                 guard let range else { return try FileManager.default.copyItem(at: film, to: made) }
@@ -387,13 +402,53 @@ final class ZoomStore: ObservableObject {
             }.valueWithCancellation
         }
         guard let painter = ZoomPainter.shared else { throw RecordingError.noFrames }
-        let zoom = VideoTrimmer.Zoom(plan: plan, bitRate: Self.bitRate(entry, plan, filmBytes: FileStamp(film)?.bytes ?? 0), painter: painter) {
-            // A recording needs the Mac more.
-            while await RecordingController.isRecording, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(300)) }
-        }
+        let zoom = VideoTrimmer.Zoom(plan: plan, bitRate: Self.bitRate(entry, plan, filmBytes: FileStamp(film)?.bytes ?? 0), painter: painter, pause: Self.waitForRecording)
         try await Task.detached(priority: .userInitiated) {
             try await VideoTrimmer.zoom(AVURLAsset(url: film), zoom, only: range, into: made, progress: progress)
         }.valueWithCancellation
+    }
+
+    /// A recording needs the Mac more.
+    @Sendable private static func waitForRecording() async {
+        while await RecordingController.isRecording, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(300)) }
+    }
+
+    /// Only what is different is drawn; the rest is taken from the file as it was,
+    /// from the film, and from what was made during the recording.
+    private func fromPieces(
+        _ look: VideoLook, _ plan: VideoPlan, _ range: CMTimeRange?, _ entry: Entry, _ id: String, film: URL, file: URL, into made: URL, progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> Bool {
+        guard let painter = ZoomPainter.shared, !(plan.isPlain && range == nil && entry.film == plan.size) else { return false }
+        let whole = 0...max(entry.length, 0.1)
+        var before: [(url: URL, start: CMTime, look: VideoLook, plan: VideoPlan, range: ClosedRange<Double>)] = []
+        for piece in ahead[id]?.pieces ?? [] {
+            let old = VideoPlan(size: entry.size, film: entry.film, camera: piece.camera)
+            before.append((piece.url, piece.start, VideoLook(zooms: true, closer: ahead[id]?.closer), old, piece.start.seconds...piece.end.seconds))
+        }
+        if film != file, entry.maker == VideoPieces.version, let old = try? VideoPlan(entry, entry.look) {
+            before.append((file, CMTime(seconds: old.cut?.lowerBound ?? 0, preferredTimescale: 600), entry.look, old, whole))
+        }
+        if entry.film == plan.size { before.append((film, .zero, VideoLook(), VideoPlan(size: entry.film, film: entry.film), whole)) }
+        guard !before.isEmpty else { return false }
+        let bytes = FileStamp(film)?.bytes ?? 0, zoom = VideoTrimmer.Zoom(plan: plan, bitRate: 0, painter: painter, pause: Self.waitForRecording), olds = before
+        return try await Task.detached(priority: .userInitiated) {
+            let sources = olds.compactMap { old in
+                VideoPlan.changes(old.look, old.plan, look, plan, in: old.range).map { VideoPieces.Source(url: old.url, start: old.start, changes: $0) }
+            }
+            guard !sources.isEmpty else { return false }
+            return try await VideoPieces.make(AVURLAsset(url: film), zoom, from: sources, range: range, bitRate: { Self.bitRate(entry, plan, filmBytes: bytes, in: $0) }, into: made, progress: progress)
+        }.valueWithCancellation
+    }
+
+    /// What was made while it was recorded.
+    func take(_ made: ZoomAhead.Made, for id: String) {
+        dropAhead(id)
+        ahead[id] = made
+    }
+
+    private func dropAhead(_ id: String) {
+        guard let made = ahead.removeValue(forKey: id) else { return }
+        try? FileManager.default.removeItem(at: made.folder)
     }
 
     private func make(_ look: VideoLook, _ id: String, _ file: URL, _ number: Int) async throws -> Result {
@@ -413,7 +468,7 @@ final class ZoomStore: ObservableObject {
         let place = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: file, create: true)
         defer { try? manager.removeItem(at: place) }
         let made = place.appendingPathComponent(file.lastPathComponent)
-        try await draw(look, entry, film: film, into: made) { [weak self] value in
+        try await draw(look, entry, id, film: film, file: file, into: made) { [weak self] value in
             let percent = min(99, Int(value * 100))
             Task { @MainActor in self?.show(percent, id, number) }
         }
@@ -434,7 +489,7 @@ final class ZoomStore: ObservableObject {
         // Asked again: somebody can have changed the wish meanwhile.
         guard let stamp = FileStamp(made), !Task.isCancelled, entry.file.fits(file), var now = self.entry(id) else { return .changed }
         let size = needsFilm ? entry.film : entry.size
-        now.next = Entry.Next(file: stamp, look: look, film: size)
+        now.next = Entry.Next(file: stamp, look: look, film: size, maker: VideoPieces.version)
         guard write(now, id) else { throw CocoaError(.fileWriteUnknown) }
         do { _ = try manager.replaceItemAt(file, withItemAt: made) } catch {
             now.next = nil
@@ -442,8 +497,9 @@ final class ZoomStore: ObservableObject {
             throw error
         }
         isReplaced = true
-        (now.look, now.file, now.next, now.film) = (look, stamp, nil, size)
+        (now.look, now.file, now.next, now.film, now.maker) = (look, stamp, nil, size, VideoPieces.version)
         now.place = (try? file.bookmarkData()) ?? now.place
+        dropAhead(id)
         // The file is the film from now on.
         if !needsFilm { try? manager.removeItem(at: kept) }
         // When this fails, `next` still says what happened.
@@ -465,7 +521,7 @@ final class ZoomStore: ObservableObject {
     /// What the film itself needs, and more only for the time something moves.
     /// Measured on a film of half a minute: 8 MB instead of 14, and even the
     /// worst picture looks the same.
-    static func bitRate(_ entry: Entry, _ plan: VideoPlan, filmBytes: Int) -> Int {
+    nonisolated static func bitRate(_ entry: Entry, _ plan: VideoPlan, filmBytes: Int, in range: ClosedRange<Double>? = nil) -> Int {
         let quality = RecordingQuality(rawValue: entry.quality) ?? .balanced, length = max(entry.length, 0.1)
         // Without a zoom a still picture takes hardly any, whatever is allowed, and
         // it is the first one that people look at longest.
@@ -474,7 +530,7 @@ final class ZoomStore: ObservableObject {
         // A part has more going on than the rest: that is why somebody kept it.
         let share = min(1, plan.size.width * plan.size.height / max(entry.film.width * entry.film.height * plan.part.width * plan.part.height, 1)) * (plan.part.width * plan.part.height).squareRoot()
         let film = Double(filmBytes) * 8 / length * share
-        return Int(min(most, max(least, film * 1.3 + most * min(1, plan.movingLength / length))))
+        return Int(min(most, max(least, film * 1.3 + most * min(1, range.map { plan.movingLength(in: $0) / max($0.upperBound - $0.lowerBound, 0.1) } ?? plan.movingLength / length))))
     }
 
     private func show(_ percent: Int, _ id: String, _ number: Int) {
@@ -567,6 +623,7 @@ final class ZoomStore: ObservableObject {
         failed.remove(id)
         uncovered.remove(id)
         unsaved[id] = nil
+        dropAhead(id)
         for file in [kept(id), note(id)] { try? FileManager.default.removeItem(at: file) }
     }
 
@@ -626,7 +683,7 @@ extension Task where Failure == Error {
 // MARK: - On the disk
 
 extension ZoomStore.Entry: Codable {
-    private enum Key: String, CodingKey { case activity, length, film, size, quality, isOn, look, wanted, file, next, path, place, knowsClicks }
+    private enum Key: String, CodingKey { case activity, length, film, size, quality, isOn, look, wanted, file, next, path, place, knowsClicks, maker }
 
     var isOn: Bool { look.zooms && !camera.steps.isEmpty }
 
@@ -645,6 +702,7 @@ extension ZoomStore.Entry: Codable {
         path = try values.decodeIfPresent(String.self, forKey: .path)
         place = try values.decodeIfPresent(Data.self, forKey: .place)
         knowsClicks = try values.decodeIfPresent(Bool.self, forKey: .knowsClicks) ?? true
+        maker = try values.decodeIfPresent(Int.self, forKey: .maker)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -661,6 +719,7 @@ extension ZoomStore.Entry: Codable {
         try values.encodeIfPresent(path, forKey: .path)
         try values.encodeIfPresent(place, forKey: .place)
         try values.encode(knowsClicks, forKey: .knowsClicks)
+        try values.encodeIfPresent(maker, forKey: .maker)
         // An older Captura needs this one. Without it, it plays the finished
         // file and changes nothing: it knows no covers, and would put the bare
         // film in its place.

@@ -36,6 +36,12 @@ enum VideoTrimmer {
         try await encode(asset, picture, start: start, end: end, zoom: zoom, isCut: start > .zero || end < length, to: destination, progress: progress)
     }
 
+    /// One stretch without its sound, to be joined with others.
+    static func piece(_ asset: AVAsset, _ zoom: Zoom, start: CMTime, end: CMTime, into destination: URL, progress: (@Sendable (Double) -> Void)? = nil) async throws {
+        guard let picture = try await asset.loadTracks(withMediaType: .video).first else { throw RecordingError.noFrames }
+        try await encode(asset, picture, start: start, end: end, zoom: zoom, hasSound: false, to: destination, progress: progress)
+    }
+
     /// With the start kept, a copy is safe when the file hides nothing already
     /// (an older Captura cut by copying) and no picture is stored before one
     /// that is shown earlier.
@@ -62,7 +68,7 @@ enum VideoTrimmer {
 
     // MARK: - Encoding
 
-    private static func encode(_ asset: AVAsset, _ picture: AVAssetTrack, start: CMTime, end: CMTime, zoom: Zoom?, isCut: Bool = true, to destination: URL, progress: (@Sendable (Double) -> Void)?) async throws {
+    private static func encode(_ asset: AVAsset, _ picture: AVAssetTrack, start: CMTime, end: CMTime, zoom: Zoom?, isCut: Bool = true, hasSound: Bool = true, to destination: URL, progress: (@Sendable (Double) -> Void)?) async throws {
         let natural = try await picture.load(.naturalSize), size = zoom?.plan.size ?? natural
         let frameRate = try await picture.load(.nominalFrameRate)
         let writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
@@ -106,7 +112,34 @@ enum VideoTrimmer {
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: videoIn, sourcePixelBufferAttributes: drawn)
         writer.add(videoIn)
 
-        // Sound can be cut anywhere, so it gets a reader with the exact ends.
+        let (sounds, pumps) = hasSound ? try await self.sounds(asset, start: start, end: end, isCut: isCut, writer) : (try AVAssetReader(asset: asset), [])
+
+        guard pictures.startReading() else { throw RecordingError.writer(pictures.error) }
+        if !pumps.isEmpty { guard sounds.startReading() else { throw RecordingError.writer(sounds.error) } }
+        guard writer.startWriting() else { throw RecordingError.writer(writer.error) }
+        writer.startSession(atSourceTime: start)
+        let frames = Frames(output: videoOut, input: videoIn, adaptor: adaptor, writer: writer, start: start, end: end, zoom: zoom, progress: progress)
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await frames.run() }
+            for pump in pumps { group.addTask { await pump.run() } }
+        }
+        if Task.isCancelled {
+            writer.cancelWriting()
+            throw CancellationError()
+        }
+        if let failed = [pictures, sounds].first(where: { $0.status == .failed }) {
+            writer.cancelWriting()
+            throw RecordingError.writer(failed.error)
+        }
+        guard writer.status == .writing else { throw RecordingError.writer(writer.error) }
+        writer.endSession(atSourceTime: end)
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw RecordingError.writer(writer.error) }
+    }
+
+    /// The sound from `start` to `end`, on its way into `writer`. It can be cut
+    /// anywhere, so it gets a reader with the exact ends.
+    static func sounds(_ asset: AVAsset, start: CMTime, end: CMTime, isCut: Bool, _ writer: AVAssetWriter) async throws -> (AVAssetReader, [RecordingFiles.Pump]) {
         let sounds = try AVAssetReader(asset: asset)
         sounds.timeRange = CMTimeRange(start: start, end: end)
         var pumps: [RecordingFiles.Pump] = []
@@ -135,28 +168,7 @@ enum VideoTrimmer {
             writer.add(input)
             pumps.append(.init(output: output, input: input, writer: writer))
         }
-
-        guard pictures.startReading() else { throw RecordingError.writer(pictures.error) }
-        if !pumps.isEmpty { guard sounds.startReading() else { throw RecordingError.writer(sounds.error) } }
-        guard writer.startWriting() else { throw RecordingError.writer(writer.error) }
-        writer.startSession(atSourceTime: start)
-        let frames = Frames(output: videoOut, input: videoIn, adaptor: adaptor, writer: writer, start: start, end: end, zoom: zoom, progress: progress)
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask { await frames.run() }
-            for pump in pumps { group.addTask { await pump.run() } }
-        }
-        if Task.isCancelled {
-            writer.cancelWriting()
-            throw CancellationError()
-        }
-        if let failed = [pictures, sounds].first(where: { $0.status == .failed }) {
-            writer.cancelWriting()
-            throw RecordingError.writer(failed.error)
-        }
-        guard writer.status == .writing else { throw RecordingError.writer(writer.error) }
-        writer.endSession(atSourceTime: end)
-        await writer.finishWriting()
-        guard writer.status == .completed else { throw RecordingError.writer(writer.error) }
+        return (sounds, pumps)
     }
 
     /// Moves the frames. What began before the cut is shown from the cut on;

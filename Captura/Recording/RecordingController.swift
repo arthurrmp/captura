@@ -38,6 +38,8 @@ final class RecordingController {
     private var statusItem: NSStatusItem?
     private var recorder: ScreenRecorder?
     private var clicks: ClickListener?
+    /// Adds the zoom meanwhile.
+    private var ahead: ZoomAhead?
     private var timer: Timer?
     private var keyMonitor: Any?
     private var activity: NSObjectProtocol?
@@ -217,6 +219,11 @@ final class RecordingController {
         model.hasMicrophone = preferences.recordMicrophone
         model.start()
         model.phase = .recording
+        if recorder.settings.zooms {
+            let ahead = ZoomAhead(recorder, closer: preferences.recordCloseness)
+            self.ahead = ahead
+            Task { await ahead.start() }
+        }
         showStatusItem()
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.everySecond() }
@@ -300,17 +307,20 @@ final class RecordingController {
             var saved: URL?, zoom: String?, problem = ""
             do {
                 let filmed = try await recorder.stop()
+                let made = await ahead?.finish()
                 let file = try await RecordingFiles.finish(raw: recorder.rawURL, in: folder, source: source)
                 saved = file
                 // The last click is often the one that ends it, such as closing
                 // the recorded window.
                 let activity = recorder.finishedActivity.cut(to: 0...max(0, filmed - 1.2))
                 zoom = await ZoomStore.shared.add(file, activity: activity, size: recorder.fileSize, quality: recorder.settings.quality)
+                if let made, let zoom { ZoomStore.shared.take(made, for: zoom) }
                 // The video is safe; the zoom comes on top. A film that was made
                 // for it still needs its chosen size when it was switched off.
                 if zooms || recorder.settings.zooms, let zoom { ZoomStore.shared.set(zooms, closer: closer, zoom, file: file) }
             } catch {
                 AppState.debugLog("finishing the recording failed: \(error)")
+                await ahead?.throwAway()
                 // Whatever reached the disk can still be opened.
                 saved = await RecordingFiles.recover(recorder.rawURL, in: folder, source: source)
                 problem = if FileManager.default.fileExists(atPath: recorder.rawURL.path) {
@@ -362,6 +372,7 @@ final class RecordingController {
             removeStatusItem()
             Task {
                 // To the Trash, not gone: the button sits near Stop.
+                await ahead?.throwAway()
                 _ = try? await recorder.stop()
                 let named = RecordingFiles.unusedURL(
                     RecordingFiles.workingDirectory, CaptureName.make(source, fallback: "Recording") + " (deleted)", "mov"

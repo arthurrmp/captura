@@ -345,7 +345,7 @@ enum RecordingTests {
         return result
     }
 
-    private static func samples(_ asset: AVAsset, track index: Int) async throws -> [Float] {
+    static func samples(_ asset: AVAsset, track index: Int) async throws -> [Float] {
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: try await asset.loadTracks(withMediaType: .audio)[index], outputSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 1,
@@ -498,7 +498,7 @@ enum RecordingTests {
 
     /// Numbered pictures, 30 per second, encoded like a recording. Each stays
     /// for `each` thirtieths. The sounds beep while pictures 150 to 164 show.
-    private static func film(_ url: URL, frames: Int, each: Int = 1, sounds: Int = 0) async throws {
+    static func film(_ url: URL, frames: Int, each: Int = 1, sounds: Int = 0) async throws {
         try? FileManager.default.removeItem(at: url)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let video = AVAssetWriterInput(mediaType: .video, outputSettings: [

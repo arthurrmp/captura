@@ -117,6 +117,10 @@ Never put squarish corners on a one-row glass bar.
   Trim are where the tools were. A cut can be undone, and pulled again later.
 - **A new mark comes at the moment shown, for 4 seconds, and fades softly.** A cover is
   there all the time and never fades: hiding is safe without a thought.
+- **Nobody waits for a video.** It is made while somebody edits, and only the pieces that
+  changed are drawn again (`VideoPieces`). With the zoom switched on in Settings it is
+  drawn some seconds behind the recording (`ZoomAhead`). The recording comes first: when
+  the Mac is short of time, that stops.
 - **Marks belong to the picture.** The zoom on clicks takes them along and never cuts
   one off. The crop comes first, and the zoom is planned inside of it.
 - **Crop opens again** with the whole film and the present box. What is outside is kept.

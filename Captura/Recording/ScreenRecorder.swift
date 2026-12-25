@@ -129,6 +129,9 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     private var place: (screen: CGRect, picture: CGRect)?
     private var pointerTimer: DispatchSourceTimer?
     private var isPressed = false
+    /// Pictures that the encoder had no time for.
+    private var lost = 0
+    var lostPictures: Int { queue.sync { lost } }
     /// Sound buffers thrown away, for the tests.
     private(set) var droppedSounds = 0
 
@@ -419,6 +422,8 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             AVVideoH264EntropyModeKey: AVVideoH264EntropyModeCABAC,
             AVVideoExpectedSourceFrameRateKey: fps,
             AVVideoMaxKeyFrameIntervalDurationKey: 4,
+            // So that pieces of it can be used again, see `VideoPieces`.
+            AVVideoAllowFrameReorderingKey: false,
         ]
     }
 
@@ -529,6 +534,8 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         try prepareWriter(size: size, quality: settings.quality)
         startHeartbeat()
     }
+    func testActivity(_ new: RecordingActivity) { queue.sync { activity = new } }
+    func testSize(_ size: CGSize) { fileSize = size }
     func testFrame(_ frame: CVPixelBuffer) { queue.sync { receive(frame, at: now) } }
     func testVoice(_ sample: CMSampleBuffer) { queue.sync { receive(voice: sample) } }
     var testNow: CMTime { queue.sync { now } }
@@ -542,7 +549,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             // The very last frame decides the length, so wait a moment for it.
             for _ in 0..<50 where !video.isReadyForMoreMediaData { usleep(10_000) }
         }
-        guard video.isReadyForMoreMediaData else { return }
+        guard video.isReadyForMoreMediaData else { return lost += 1 }
         if adaptor.append(frame, withPresentationTime: position) { lastVideoTime = position }
     }
 

@@ -36,6 +36,7 @@ run --test-recording look &
 run --test-recording privacy &
 run --test-recording zoom &
 run --test-recording edit &
+run --test-recording pieces &
 run --preview-gallery "$LOGS/record-use" --only record-use &
 run --preview-gallery "$LOGS/zoom" --only zoom &
 run --preview-gallery "$LOGS/video-edit" --only video-edit &

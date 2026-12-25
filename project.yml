@@ -8,7 +8,7 @@ options:
 # scripts/release.sh parse these two values.
 settings:
   MARKETING_VERSION: "0.1.1"
-  CURRENT_PROJECT_VERSION: 26
+  CURRENT_PROJECT_VERSION: 27
   DEVELOPMENT_TEAM: 7YSH7252WC
   SWIFT_VERSION: "5.10"
   # Address of appcast.xml, the list of versions. Empty: updates are off.
