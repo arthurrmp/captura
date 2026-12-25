@@ -1,166 +1,109 @@
 <p align="center">
-  <img src="Captura/Assets.xcassets/AppIcon.appiconset/icon_256.png" width="128" alt="Captura icon">
+  <img src="Captura/Assets.xcassets/AppIcon.appiconset/icon_256.png" width="112" alt="The Captura icon">
 </p>
 
 <h1 align="center">Captura</h1>
 
 <p align="center">
-  A fast, native screenshot and screen recording tool for macOS: capture, record, annotate, and share without leaving the keyboard.
+  Screenshots and screen recordings for the Mac.<br>
+  Quick to take, easy to mark up, and out of your way the rest of the time.
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/macOS-26%2B-blue" alt="macOS 26+">
-  <img src="https://img.shields.io/badge/Swift-5-orange" alt="Swift 5">
-  <img src="https://img.shields.io/badge/UI-SwiftUI%20%2B%20AppKit-purple" alt="SwiftUI + AppKit">
-  <img src="https://img.shields.io/badge/license-GPL--3.0-green" alt="GPL-3.0">
+  <a href="https://github.com/arthurrmp/captura/releases/latest"><b>Download</b></a>
+  &nbsp;·&nbsp; <a href="docs/features.md">Everything it does</a>
+  &nbsp;·&nbsp; <a href="docs/shortcuts.md">Shortcuts</a>
+  &nbsp;·&nbsp; <a href="docs/building.md">Build it yourself</a>
 </p>
 
 <p align="center">
-  <img src="docs/editor.png" width="800" alt="Captura editor">
+  <sub>Free and open source. For macOS 26 or newer, on Apple silicon.</sub>
 </p>
 
-## Features
+<p align="center">
+  <img src="docs/images/editor.webp" width="880" alt="The editor: a line is highlighted, the price has a circle and an arrow, and a booking code is blurred">
+</p>
 
-### Capture
-- **Area capture** with crosshair, live size and edge guides. Hold <kbd>⌥</kbd> to grow from the center, <kbd>⇧</kbd> for a square, <kbd>Space</kbd> to move the area. The arrow keys move the pointer by one pixel, with <kbd>⇧</kbd> by ten, and show a magnifier
-- **The screen stands still** while you choose a photo or text: what you saw is what you get
-- **Window capture**, one click on the window, with its shadow or without. Hold <kbd>⌥</kbd> while you click to do the opposite once
-- **Fullscreen capture** of the display under the cursor. While choosing, the same shortcut again takes the whole screen. When Video is chosen in the bar, it starts recording the whole screen
-- A clicked window is taken by itself, as it is at that moment, also when something covers it
-- **Exact**: areas are whole pixels, and shadows between windows are in the picture like on the screen
-- **Hide desktop files**, if you like, in pictures and videos
-- **Scrolling capture**, select a region, scroll through the content (or let Captura scroll for you), and it becomes one tall image. Sticky headers appear exactly once. When the page stops matching it goes back a little by itself, and it always says where a picture ends
-- **Repeat last area**, instantly re-capture the previous selection, no UI
-- **Copy text from the screen**: a paragraph arrives as one line, tables paste into Numbers and Excel, and lists, code and commands keep their lines. Drag over a QR code and its link is copied
-- **Self-timer** (3s / 10s) with a click-to-cancel countdown, timing starts *after* you pick the area or window, so menus and hover states can be staged
-- **Color picker** with a magnifying loupe, copies the exact hex value, multi-display aware
-- Pictures have the full sharpness of the display. Captura's bars, card and messages are never in them. Its normal windows, and pictures you keep on top, are
+## One shortcut
 
-### Record the screen
-- **Record an area, a window, or a whole screen**: choose Video in the bar, then drag, click a window, or press Whole screen
-- **Microphone and Mac sound**, mixed into one track so every app plays both. The microphone icon moves with your voice, and the bar says so when it hears nothing. Choose the microphone in Options
-- **Private**: notifications never appear in a recording, and trimming really removes what you cut
-- **Zoom in on clicks**: the video moves closer where you click, softly, and stays while you type or click nearby. It is added afterwards, so you can switch it on or off for each video, also later. Switch it on in Settings and new recordings are filmed sharper for it
-- **Crop and draw on a video** with the tools of the picture editor: arrows, text, shapes, numbers, a marker, and covers that hide something in the whole video. Pull the ends on the line to say when a mark is there. The untouched film is kept while the recording is in Recents, so you can change or undo all of it later
-- **Pause and resume**, click highlights, optional countdown, 30 or 60 fps
-- **Light files**: three quality levels, H.264 MP4 that plays everywhere
-- **Trim**, **Make GIF**, copy, share or drag out from the player that opens afterwards. The GIF only stores what changed between frames
-- **Hard to lose**: the file is written in pieces, so a recording cut short by a crash is recovered on the next launch, and a full disk stops and saves it. Recordings go to your save folder and are never deleted by Captura. A video with the zoom also has its original in Captura, for as long as it is in Recents
-- When a recording ends by itself, Captura says why and how much was saved
-- Screenshots keep working while a recording runs, and Captura's own controls never show in the video
+Press <kbd>⇧⌘1</kbd> and the screen stands still. Drag over an area, or click a window. Press the shortcut again and you get the whole screen.
 
-### Small files
-- Captures are reduced to a compact PNG that looks the same at about a quarter of the size. The result is measured, and photos that would suffer keep every color
-- The clipboard gets that PNG too, not an uncompressed image
-- PNG, JPG or HEIC, and optional standard (non-Retina) resolution
-- Edits always start from a full quality original
+<p align="center">
+  <img src="docs/images/choose.webp" width="880" alt="A window with a dashed frame around it, and a message above: Drag an area, click a window, or Whole screen">
+</p>
 
-### After the capture
-- **A card in the corner** shows the new screenshot for 6 seconds, and longer while the pointer is on it: copy, edit, save, or drag it straight into another app. It never takes the keyboard. Prefer the editor right away? There is a switch in Settings, Screenshots
-- **Keep on top**: press the pin on the card and the picture floats above your other windows while you work
-- **Recents** in the menu bar panel, for a day, a week, a month or a year: click to edit again, drag out to share, right-click to copy, save or keep on top. Hold <kbd>⌥</kbd> there to copy the file path. What leaves Captura always has your covers, crop and marks on it
-- **Names you can find again**: "Safari 2026-12-24 at 14.05.12"
-- **Auto-save**, optionally write every capture to your save folder as it happens. The file gets your edits too
-- Copy-to-clipboard on capture (on by default)
-- **Open any picture**: Open With in Finder, or drop it on the icon. Your file is never changed. Copied a picture in another app? The menu offers to edit it
-- **Shortcuts app**: Take a Screenshot, Copy Text from the Screen, Start Recording and Stop Recording
+A bar at the bottom decides what you make: a photo, a video, one long picture of a page that scrolls, or just the text.
 
-### Editor
-A full-bleed canvas under floating Liquid Glass palettes:
+<p align="center">
+  <img src="docs/images/bar.webp" width="390" alt="The bar with Photo, Video, Scroll and Text">
+</p>
 
-- **Annotations**: arrow, line, rectangle, ellipse, pen, text, blur, highlight, and numbered badges, all with soft drop shadows. Each tool remembers its color and thickness
-- **Everything stays editable**: a drag always draws, a click selects what is there
-- **Covers**: blur something, or pick a color to put a solid cover over it. The blur gets stronger with the size of the area. Use a solid cover for passwords and keys: nothing of the original is in it. Copy text, Translate and the QR check never see what is covered
-- **Hide private details** (<kbd>F</kbd>): covers faces, emails (also cut off, in links and in a translation), phone numbers, card and bank account numbers and long keys, all on your Mac. Most of it is covered at once, the rest a moment later. It cannot find everything, so please check the rest, and it says so when something could not be read
-- **Two pictures in one**: paste a picture or drop one on the open editor, on the side where you want it
-- **Curved arrows**: drag an arrow's midpoint to bend it (the head follows the tangent); drag it back to snap straight.
-- **Expandable canvas**: drag annotations past the image edges and the capture grows to fit them, filled with the screenshot's own dominant border color, so the growth looks like the page simply continues
-- **Crop** with rule-of-thirds grid, <kbd>⏎</kbd> applies, fully undoable
-- **Live Text (OCR)**: <kbd>⌘R</kbd> highlights recognized text in place; drag across exactly what you want copied
-- **Export backgrounds**: wrap the capture in a flat color or gradient with padding, rounded corners, and a soft shadow, ready for posting
-- **Remove background** (<kbd>U</kbd>): cuts the subject out with Apple's on-device foreground masking, leaving a transparent background. Pairs with export backgrounds
-- **QR aware**: captures containing a QR code get an Open button (<kbd>Q</kbd>) that launches links or copies the payload
-- **Translate in place** (<kbd>⌘T</kbd>): OCR lines are grouped into paragraphs, translated on-device, and painted over the original text in the sampled background color with auto-fitted type, Lens-style. Toggle to restore; full text also lands on the clipboard
-- Full undo/redo across annotations, edits, and crops; toast feedback; haptic ticks on tool changes
+## Done before you ask
 
-### App
-- **0.0% CPU when idle**, measured, not marketing: everything is event-driven (Carbon hotkey handlers, TCC state read on app activation, timers exist only while you capture or record and while the card is on screen, and one cleans Recents once a day). No polling, anywhere. Careful text reading runs in a helper process that ends with the reading and gives its memory back
-- Lives in the menu bar; global hotkeys take effect immediately when changed, also when other apps use the same keys
-- Launch at login via `SMAppService`
-- Onboarding flow for the Screen Recording permission
+The picture is on your clipboard at once. A small card waits in the corner for a few seconds, in case you want more. Point at it and the buttons appear: edit, copy, save, or keep it on top of your windows. You can also drag it straight into a message.
 
-## Keyboard shortcuts
+Missed the card? The menu keeps your recent pictures and videos.
 
-### Global
+<p align="center">
+  <img src="docs/images/card.webp" width="880" alt="The card with a new screenshot, the same card with its buttons, and the menu with all ways to capture">
+</p>
 
-| Shortcut | Action |
+## Say what you mean
+
+Arrows that bend, a pen, a marker, text, shapes and numbers. Everything can be moved and changed later, even days later from the menu.
+
+There is more when you need it: cut out a person, put the picture on a background, translate a page in place, copy text out of a picture, or join two pictures into one.
+
+## Hide what is private
+
+Press <kbd>F</kbd> in the editor. Captura looks for emails, phone numbers, card numbers and keys, and puts a solid cover over them. What was under it is not in the picture you share. Faces are blurred.
+
+It cannot find everything, so it asks you to check the rest.
+
+<p align="center">
+  <img src="docs/images/private.webp" width="880" alt="A booking with its email address, phone number, card number and key covered in black">
+</p>
+
+## Show it in a video
+
+Record an area, a window or the whole screen. Add your voice and the sound of the Mac if you like. Press Zoom afterwards, and the video moves softly closer where you clicked. Press it again and it is gone.
+
+<p align="center">
+  <img src="docs/images/zoom.webp" width="760" alt="A recording that moves closer to a click, and back again">
+</p>
+
+Then cut it, crop it, draw on it, cover something in it, or make a GIF.
+
+<p align="center">
+  <img src="docs/images/video.webp" width="880" alt="Drawing on a video: an arrow that is there for four seconds, a highlighted line and a covered code">
+</p>
+
+## Install
+
+1. [Download the newest version](https://github.com/arthurrmp/captura/releases/latest) and open the zip.
+2. Move Captura to your Applications folder and open it. It lives in the menu bar.
+3. Allow Screen Recording when Captura asks, then let it reopen.
+
+Captura does not update itself yet. New versions appear on the [releases page](https://github.com/arthurrmp/captura/releases).
+
+## The keys worth knowing
+
+| Keys | What they do |
 |---|---|
-| <kbd>⇧⌘1</kbd> | Area capture |
-| <kbd>⇧⌘2</kbd> | Window capture |
-| <kbd>⇧⌘3</kbd> | Fullscreen |
-| <kbd>⌥⇧⌘S</kbd> | Scrolling capture |
-| <kbd>⌥⇧⌘R</kbd> | Repeat last area |
-| <kbd>⌥⇧⌘O</kbd> | Capture text (OCR) |
-| <kbd>⌥⇧⌘C</kbd> | Color picker |
-| <kbd>⌥⇧⌘5</kbd> | Record the screen. Press again for the whole screen, and while it records to stop |
+| <kbd>⇧⌘1</kbd> | Capture an area or a window. Twice: the whole screen |
+| <kbd>⌥⇧⌘5</kbd> | Record the screen. Again while it records: stop |
+| <kbd>⌥⇧⌘S</kbd> | One long picture of a page that scrolls |
+| <kbd>⌥⇧⌘O</kbd> | Copy text from the screen |
 | <kbd>⌥⇧⌘E</kbd> | Edit the last screenshot |
 
-All of them can be changed in Settings, also to keys that macOS or another app
-uses. Captura answers alone: other apps stay quiet, and for a macOS screenshot
-shortcut it offers to turn that one off.
+You can change all of them, even to keys that macOS uses itself. [All shortcuts](docs/shortcuts.md)
 
-### Editor
+## Light and private
 
-| Shortcut | Action |
-|---|---|
-| <kbd>A</kbd> <kbd>L</kbd> <kbd>R</kbd> <kbd>O</kbd> <kbd>P</kbd> <kbd>T</kbd> <kbd>B</kbd> <kbd>H</kbd> <kbd>N</kbd> | Arrow, Line, Rectangle, Ellipse, Pen, Text, Blur, Highlight, Number |
-| <kbd>⇧</kbd> while drawing | 45° lock for arrows/lines, squares/circles for shapes, axis-locked moves |
-| <kbd>C</kbd> | Crop (<kbd>⏎</kbd> applies) |
-| <kbd>U</kbd> | Remove background |
-| <kbd>Q</kbd> | Open detected QR code |
-| <kbd>F</kbd> | Hide private details (toggle) |
-| <kbd>⇧⏎</kbd> | A new line in a text |
-| <kbd>⌘V</kbd> | Add the copied picture beside this one |
-| <kbd>⌘⌫</kbd> | Throw this screenshot away |
-| <kbd>⌘T</kbd> | Translate in place (toggle) |
-| <kbd>⌘R</kbd> | Live Text selection |
-| <kbd>⌘C</kbd> / <kbd>⌘S</kbd> | Copy / Save |
-| <kbd>⌘Z</kbd> / <kbd>⇧⌘Z</kbd> | Undo / Redo |
-| <kbd>⌘A</kbd> | Select all annotations |
-| <kbd>⌘D</kbd> | Duplicate selection |
-| <kbd>←↑↓→</kbd> | Nudge selection (<kbd>⇧</kbd> for 10 pt) |
-| <kbd>⌘+</kbd> / <kbd>⌘−</kbd> / <kbd>⌘0</kbd> | Zoom in / out / 100% |
-| <kbd>Esc</kbd> | Deselect → cancel crop/OCR → close |
+Captura uses no processor time while it waits, and little memory: usually under 60 MB. Its pictures are about a quarter of the usual size and look the same.
 
-## Building
-
-Requires **Xcode 26** and **macOS 26 (Tahoe)**, the UI uses the Liquid Glass APIs (`glassEffect`, `GlassEffectContainer`).
-
-```sh
-git clone https://github.com/arthurrmp/captura.git
-cd captura
-xcodebuild -scheme Captura -configuration Release build
-```
-
-Or open `Captura.xcodeproj` and hit Run. Without Xcode, `scripts/build.sh` builds a full `Captura.app` using just the Command Line Tools (signs with the "Captura Dev Signing" identity when present so TCC permissions survive rebuilds).
-
-Dev hooks: launch with `--preview-editor`, `--preview-selection`, `--preview-scroll`, `--preview-prefs`, `--preview-onboarding`, or `--preview-hud` to open a UI surface directly; add `--snapshot-dir <path>` to render every window to PNG and quit (no Screen Recording permission needed). `scripts/test.sh` builds and runs every self-test side by side; the recording ones need the Screen Recording permission. `--reset-onboarding` replays the onboarding flow; `--verbose` (or `CAPTURA_DEBUG=1`) writes diagnostics to `/tmp/captura-debug.log`.
-
-> Captura needs the **Screen Recording** permission (System Settings → Privacy & Security), the onboarding flow walks you through it.
-
-## Tech notes
-
-- Captures via **ScreenCaptureKit** (`SCScreenshotManager`), window capture uses desktop-independent filters
-- Scrolling capture stitches frames by looking for the edges that moved: a place counts only when it fits clearly better than every other one, and otherwise the page is reported as lost. Bars and side columns that stand still are left out, and the page is rebuilt pixel by pixel
-- Recording via `SCStream` and `AVAssetWriter`: a fragmented QuickTime file while recording, copied into an MP4 without re-encoding afterwards
-- OCR via **Vision** (`VNRecognizeTextRequest`)
-- Editor canvas is AppKit (`NSScrollView` + custom centering clip view) hosted under SwiftUI chrome; state flows through a shared `ObservableObject`
-- Editor shortcuts are dispatched by a local `NSEvent` monitor
+Everything happens on your Mac. There is no account and no tracking, and nothing is uploaded.
 
 ## License
 
-Captura is free software licensed under the **GNU General Public License v3.0**, see [LICENSE](LICENSE).
-
-You may use, study, modify, and redistribute it. If you distribute a modified version, you must release your changes under the GPL too.
-
-Signing is per-developer: `scripts/release.sh` picks up whatever "Developer ID Application" certificate is in your keychain. The `DEVELOPMENT_TEAM` in `project.yml` is the upstream team ID, change it to yours before building with Xcode signing.
+Captura is free software under the [GNU General Public License v3.0](LICENSE). Use it, study it, change it and share it. If you share a changed version, share its source too.

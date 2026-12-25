@@ -1,0 +1,70 @@
+# Everything Captura does
+
+The full list. For a short tour, see the [start page](../README.md).
+
+## Capture
+- **Area capture** with crosshair, live size and edge guides. Hold <kbd>⌥</kbd> to grow from the center, <kbd>⇧</kbd> for a square, <kbd>Space</kbd> to move the area. The arrow keys move the pointer by one pixel, with <kbd>⇧</kbd> by ten, and show a magnifier
+- **The screen stands still** while you choose a photo or text: what you saw is what you get
+- **Window capture**, one click on the window, with its shadow or without. Hold <kbd>⌥</kbd> while you click to do the opposite once
+- **Fullscreen capture** of the display under the cursor. While choosing, the same shortcut again takes the whole screen. When Video is chosen in the bar, it starts recording the whole screen
+- A clicked window is taken by itself, as it is at that moment, also when something covers it
+- **Exact**: areas are whole pixels, and shadows between windows are in the picture like on the screen
+- **Hide desktop files**, if you like, in pictures and videos
+- **Scrolling capture**, select a region, scroll through the content (or let Captura scroll for you), and it becomes one tall image. Sticky headers appear exactly once. When the page stops matching it goes back a little by itself, and it always says where a picture ends
+- **Repeat last area**, instantly re-capture the previous selection, no UI
+- **Copy text from the screen**: a paragraph arrives as one line, tables paste into Numbers and Excel, and lists, code and commands keep their lines. Drag over a QR code and its link is copied
+- **Self-timer** (3s / 10s) with a click-to-cancel countdown, timing starts *after* you pick the area or window, so menus and hover states can be staged
+- **Color picker** with a magnifying loupe, copies the exact hex value, multi-display aware
+- Pictures have the full sharpness of the display. Captura's bars, card and messages are never in them. Its normal windows, and pictures you keep on top, are
+
+## Record the screen
+- **Record an area, a window, or a whole screen**: choose Video in the bar, then drag, click a window, or press Whole screen
+- **Microphone and Mac sound**, mixed into one track so every app plays both. The microphone icon moves with your voice, and the bar says so when it hears nothing. Choose the microphone in Options
+- **Private**: notifications never appear in a recording, and trimming really removes what you cut
+- **Zoom in on clicks**: the video moves closer where you click, softly, and stays while you type or click nearby. It is added afterwards, so you can switch it on or off for each video, for as long as it is in Recents. Switch it on in Settings and every new recording starts with it, filmed sharper
+- **Crop and draw on a video** with the tools of the picture editor: arrows, text, shapes, numbers, a marker, and covers that hide something in the whole video. Pull the ends on the line to say when a mark is there. The untouched film is kept while the recording is in Recents, so you can change or undo all of it later
+- **Pause and resume**, click highlights, optional countdown, 30 or 60 fps
+- **Light files**: three quality levels, H.264 MP4 that plays everywhere
+- **Trim**, **Make GIF**, copy, share or drag out from the player that opens afterwards. The GIF only stores what changed between frames
+- **Hard to lose**: the file is written in pieces, so a recording cut short by a crash is recovered on the next launch, and a full disk stops and saves it. Recordings go to your save folder and are never deleted by Captura. A video with the zoom also has its original in Captura, for as long as it is in Recents
+- When a recording ends by itself, Captura says why and how much was saved
+- Screenshots keep working while a recording runs, and Captura's own controls never show in the video
+
+## Small files
+- Captures are reduced to a compact PNG that looks the same at about a quarter of the size. The result is measured, and photos that would suffer keep every color
+- The clipboard gets that PNG too, not an uncompressed image
+- PNG, JPG or HEIC, and optional standard (non-Retina) resolution
+- Edits always start from a full quality original
+
+## After the capture
+- **A card in the corner** shows the new screenshot for 6 seconds, and longer while the pointer is on it: copy, edit, save, or drag it straight into another app. It never takes the keyboard. Prefer the editor right away? There is a switch in Settings, Screenshots
+- **Keep on top**: press the pin on the card and the picture floats above your other windows while you work
+- **Recents** in the menu bar panel, for a day, a week, a month or a year: click to edit again, drag out to share, right-click to copy, save or keep on top. Hold <kbd>⌥</kbd> there to copy the file path. What leaves Captura always has your covers, crop and marks on it
+- **Names you can find again**: "Safari 2026-12-24 at 14.05.12"
+- **Auto-save**, optionally write every capture to your save folder as it happens. The file gets your edits too
+- Copy-to-clipboard on capture (on by default)
+- **Open any picture**: Open With in Finder, or drop it on the icon. Your file is never changed. Copied a picture in another app? The menu offers to edit it
+- **Shortcuts app**: Take a Screenshot, Copy Text from the Screen, Start Recording and Stop Recording
+
+## Editor
+- **Annotations**: arrow, line, rectangle, ellipse, pen, text, blur, highlight, and numbered badges, all with soft drop shadows. Each tool remembers its color and thickness
+- **Everything stays editable**: a drag always draws, a click selects what is there
+- **Covers**: blur something, or pick a color to put a solid cover over it. The blur gets stronger with the size of the area. Use a solid cover for passwords and keys: nothing of the original is in it. Copy text, Translate and the QR check never see what is covered
+- **Hide private details** (<kbd>F</kbd>): puts solid covers over emails (also cut off, in links and in a translation), phone numbers, card and bank account numbers and long keys, and blurs faces, all on your Mac. Most of it is covered at once, the rest a moment later. It cannot find everything, so please check the rest, and it says so when something could not be read
+- **Two pictures in one**: paste a picture or drop one on the open editor, on the side where you want it
+- **Curved arrows**: drag the middle of an arrow to bend it, and drag it back to make it straight
+- **A canvas that grows**: draw past the edge and the picture gets larger, in the color of its own border, so it looks like the page simply continues
+- **Crop** with rule-of-thirds grid, <kbd>⏎</kbd> applies, fully undoable
+- **Copy text**: <kbd>⌘R</kbd> shows the text in the picture; drag over exactly what you want to copy
+- **Export backgrounds**: wrap the capture in a flat color or gradient with padding, rounded corners, and a soft shadow, ready for posting
+- **Remove background** (<kbd>U</kbd>): cuts out a person or a thing, on your Mac, and leaves the rest see-through. Goes well with a new background
+- **QR aware**: captures containing a QR code get an Open button (<kbd>Q</kbd>) that launches links or copies the payload
+- **Translate in place** (<kbd>⌘T</kbd>): the text of the picture is translated on your Mac and takes the place of the original, in the same size and colors. Press again to go back. The translated text is on the clipboard too
+- Undo and redo for everything, also for a crop
+
+## App
+- **Nothing runs while you do nothing**: no processor time, and little memory, usually under 60 MB. Timers exist only while you capture or record and while the card is on screen, and one cleans Recents once a day
+- **Memory is given back** when a window closes. Reading text runs in a helper that ends with the reading
+- Lives in the menu bar; global hotkeys take effect immediately when changed, also when other apps use the same keys
+- Starts with the Mac, if you like
+- A short welcome leads through the Screen Recording permission

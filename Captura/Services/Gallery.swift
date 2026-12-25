@@ -30,6 +30,11 @@ enum Gallery {
         if only.contains("real-keys") { return await realKeys(state) }
         if only.contains("real-clicks") { return await realClicks(state) }
         keepWindowsBehindTheDesktop()
+        // Only by name, and then nothing else: the pictures of README.md.
+        if only.contains("readme") {
+            showBackdrop(hasPage: false)
+            return await readme(state)
+        }
         showBackdrop()
         // The overlay must not bring the real screen into the pictures.
         if let screen = NSScreen.main { FrozenScreens.testStill = wallpaper(screen.frame.size).cgImage(forProposedRect: nil, context: nil, hints: nil) }
@@ -450,6 +455,119 @@ enum Gallery {
             try? ImageEncoder.losslessPNG(for: image, pointSize: file.size)?.write(to: folder.appendingPathComponent("window-file.png"))
         }
         framed.window?.close()
+    }
+
+    /// The pictures at the top of README.md: the tools at work, nothing in the way.
+    private static func readme(_ state: AppState) async {
+        func look(_ name: String, _ window: NSWindow) async { await picture(name, around: window.frame.insetBy(dx: -40, dy: -40)) }
+        let editor = EditorWindowController(image: SamplePicture.page, ocrService: OCRService(), preferences: state.preferences, copiesOnOpen: false)
+        editor.window?.setContentSize(NSSize(width: 1080, height: 700))
+        editor.showWindow(nil)
+        await wait(0.8)
+        let arrow = ArrowAnnotation(start: CGPoint(x: 216, y: 176), end: CGPoint(x: 330, y: 166), color: .systemRed, strokeWidth: 4)
+        arrow.midPoint = CGPoint(x: 272, y: 185)
+        editor.testCanvas.addAnnotations([
+            HighlightAnnotation(bounds: CGRect(x: 55, y: 267, width: 202, height: 25), color: .systemYellow),
+            PenAnnotation(points: (0...40).map { step in
+                let angle = CGFloat(step) / 40 * 2.15 * .pi + 2, wobble = 1 + 0.04 * sin(CGFloat(step))
+                return CGPoint(x: 411 + cos(angle) * 48 * wobble, y: 162 + sin(angle) * 25 * wobble)
+            }, color: .systemRed, strokeWidth: 3),
+            TextAnnotation(origin: CGPoint(x: 62, y: 168), text: "Cheaper in April?", color: .systemRed),
+            arrow,
+            BlurAnnotation(bounds: CGRect(x: 170, y: 78, width: 104, height: 28)),
+        ])
+        editor.testCanvas.deselectAll()
+        await wait(0.6)
+        if let window = editor.window { await look("readme-editor", window) }
+        editor.window?.close()
+
+        let mail = SamplePicture.draw(NSSize(width: 800, height: 500)) { _ in
+            NSColor.white.setFill()
+            NSRect(x: 0, y: 0, width: 800, height: 500).fill()
+            func text(_ words: String, _ x: CGFloat, _ y: CGFloat, _ size: CGFloat, _ weight: NSFont.Weight, _ color: Int) {
+                (words as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: Design.hex(color)])
+            }
+            text("Your booking", 80, 390, 28, .bold, 0x1B2A30)
+            for (row, (name, value)) in [("Email", "maria.santos@example.com"), ("Phone", "+64 21 123 4567"), ("Card", "4242 4242 4242 4242"), ("Key", "sk_live_51H8xYzAbC3dEfG7hJ"), ("Total", "$640.00")].enumerated() {
+                text(name, 80, 316 - CGFloat(row) * 50, 18, .regular, 0x60707A)
+                text(value, 190, 316 - CGFloat(row) * 50, 18, .medium, 0x1B2A30)
+            }
+        }
+        let secrets = EditorWindowController(image: mail, ocrService: OCRService(), preferences: state.preferences, copiesOnOpen: false)
+        secrets.window?.setContentSize(NSSize(width: 1080, height: 700))
+        secrets.showWindow(nil)
+        await wait(0.8)
+        secrets.hideDetails()
+        for _ in 0..<200 where secrets.testCanvas.annotations.count < 4 { await wait(0.1) }
+        await wait(1.5)
+        if let window = secrets.window { await look("readme-private", window) }
+        secrets.window?.close()
+
+        // The menu beside the card, first at rest and then under the pointer.
+        let table = NSRect(x: 300, y: 200, width: 880, height: 540)
+        state.historyService.galleryItems(pictures())
+        let menu = panel(MenuBarView().environmentObject(state), radius: 14)
+        menu.isReleasedWhenClosed = false
+        menu.setFrameOrigin(NSPoint(x: table.maxX - 72 - menu.frame.width, y: table.midY - menu.frame.height / 2))
+        menu.orderFrontRegardless()
+        CaptureCard.testPointer = NSPoint(x: 5, y: 5)
+        let card = CaptureCard.show(SamplePicture.page, isCopied: true, isSaving: false, folder: "Desktop", actions: .init(edit: {}, copy: {}, save: { nil }, prepare: {}, file: { nil }))
+        await wait(1)
+        for (name, middle) in [("rest", table.midY + 104), ("buttons", table.midY - 104)] {
+            let size = card.testPanel.frame.size
+            card.testPanel.setFrameOrigin(NSPoint(x: table.minX + 238 - size.width / 2, y: middle - size.height / 2))
+            if name == "buttons" { CaptureCard.testPointer = NSPoint(x: table.minX + 238, y: middle) }
+            await wait(1)
+            await picture("readme-card-\(name)", around: table)
+        }
+        CaptureCard.testPointer = nil
+        CaptureCard.close()
+        menu.orderOut(nil)
+        state.historyService.galleryItems([])
+
+        let short = folder.appendingPathComponent("Safari 2026-12-24 at 11.01.10.mp4")
+        try? FileManager.default.removeItem(at: short)
+        if let activity = try? await ZoomTests.demo(short, isShort: true), let id = await ZoomStore.shared.add(short, activity: activity, size: CGSize(width: 2520, height: 1636), quality: .balanced) {
+            state.openRecording(short, zoom: id, takesKeyboard: false)
+            for _ in 0..<60 where !NSApp.windows.contains(where: { $0.representedURL == short }) { await wait(0.05) }
+            RecordingWindowController.testZoom(short, true)
+            await ZoomStore.shared.finish(id)
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent("readme-zoom.mp4"))
+            try? FileManager.default.copyItem(at: short, to: folder.appendingPathComponent("readme-zoom.mp4"))
+            NSApp.windows.first { $0.representedURL == short }?.close()
+        }
+
+        let file = folder.appendingPathComponent("Safari 2026-12-24 at 11.02.40.mp4")
+        try? FileManager.default.removeItem(at: file)
+        guard let activity = try? await ZoomTests.demo(file), let id = await ZoomStore.shared.add(file, activity: activity, size: CGSize(width: 2520, height: 1636), quality: .balanced) else { return }
+        await state.historyService.addRecording(file, zoom: id)
+        UserDefaults.captura.set(true, forKey: "knowsMarkTimes")
+        state.openRecording(file, zoom: id, takesKeyboard: false)
+        for _ in 0..<60 where !NSApp.windows.contains(where: { $0.representedURL == file }) { await wait(0.05) }
+        guard let window = NSApp.windows.first(where: { $0.representedURL == file }) else { return }
+        await wait(1)
+        RecordingWindowController.testEdit(file)
+        for _ in 0..<60 where RecordingWindowController.testEditor(file) == nil { await wait(0.05) }
+        await wait(1)
+        guard let film = RecordingWindowController.testEditor(file) else { return }
+        film.go(to: 2.55)
+        await wait(0.5)
+        /// From 0 to 1 over the film, from the top left.
+        func place(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            let all = film.canvas.imageRect
+            return CGPoint(x: all.minX + x * all.width, y: all.maxY - y * all.height)
+        }
+        func area(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect { CGRect(origin: place(x, y + height), size: CGSize(width: width * film.canvas.imageRect.width, height: height * film.canvas.imageRect.height)) }
+        let pointer = ArrowAnnotation(start: place(0.3, 0.71), end: place(0.45, 0.667), color: .systemRed, strokeWidth: 5)
+        pointer.time = 2...6
+        film.canvas.addAnnotations([HighlightAnnotation(bounds: area(0.146, 0.456, 0.208, 0.044), color: .systemYellow), BlurAnnotation(bounds: area(0.262, 0.752, 0.1, 0.05))])
+        // Added last: the line below shows when it is there.
+        film.canvas.addAnnotation(pointer)
+        film.canvas.deselectAll()
+        // The message about the cover goes by itself.
+        await wait(7)
+        await look("readme-video", window)
+        window.close()
     }
 
     /// The pen, typing, selected marks, a tall page and a picture that is
@@ -2706,12 +2824,12 @@ enum Gallery {
         try? picture.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("\(name).png"))
     }
 
-    private static func showBackdrop() {
+    private static func showBackdrop(hasPage: Bool = true) {
         let screen = NSScreen.main!
         let window = NSWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let top = NSImageView(frame: NSRect(origin: .zero, size: screen.frame.size))
-        top.image = wallpaper(screen.frame.size)
+        top.image = hasPage ? wallpaper(screen.frame.size) : SamplePicture.hills(screen.frame.size)
         top.imageScaling = .scaleAxesIndependently
         window.contentView = top
         backdrop = window

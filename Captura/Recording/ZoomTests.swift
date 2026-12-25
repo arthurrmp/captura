@@ -385,16 +385,17 @@ enum ZoomTests {
     // MARK: - A film to look at
 
     /// Somebody at work: a window over the lake, a pointer that travels,
-    /// clicks, typing and a drag. Half a minute.
-    static func demo(_ url: URL, scale: CGFloat = 5.0 / 3) async throws -> RecordingActivity {
-        let points = CGSize(width: 1512, height: 982), length = 30.0
+    /// clicks, typing and a drag. Half a minute. The short one is for README.md
+    /// and goes round and round: one click on the button, and back again.
+    static func demo(_ url: URL, scale: CGFloat = 5.0 / 3, isShort: Bool = false) async throws -> RecordingActivity {
+        let points = CGSize(width: 1512, height: 982), length = isShort ? 7.6 : 30.0
         let size = CGSize(width: (points.width * scale / 2).rounded(.down) * 2, height: (points.height * scale / 2).rounded(.down) * 2)
-        let clicks = [
+        let clicks = isShort ? [click(2.4, 0.777, 0.664)] : [
             click(3.2, 0.2, 0.26), click(5.4, 0.41, 0.4, typed: 8.6), click(15, 0.77, 0.72),
             click(17.2, 0.6, 0.55, until: 18.4, to: CGPoint(x: 0.74, y: 0.62)), click(25, 0.13, 0.03),
         ]
         // Where the pointer is, and when it leaves for the next place.
-        let path: [(from: Double, to: Double, x: Double, y: Double)] = [
+        let path: [(from: Double, to: Double, x: Double, y: Double)] = isShort ? [(0, 0, 0.42, 0.74), (1.1, 2.1, 0.777, 0.664), (5, 6.4, 0.42, 0.74)] : [
             (0, 0, 0.5, 0.62), (2.1, 3, 0.2, 0.26), (4.5, 5.2, 0.41, 0.4), (11.8, 12.6, 0.5, 0.8), (14, 14.8, 0.77, 0.72),
             (16.2, 17, 0.6, 0.55), (17.3, 18.3, 0.74, 0.62), (20.5, 21.5, 0.45, 0.45), (23.8, 24.8, 0.13, 0.03), (26, 27, 0.4, 0.5),
         ]
@@ -427,7 +428,7 @@ enum ZoomTests {
         still.setFillColor(gray: 0, alpha: 0.3)
         still.fill(CGRect(x: 0, y: size.height - 26 * scale, width: size.width, height: 26 * scale))
         NSGraphicsContext.current = NSGraphicsContext(cgContext: still, flipped: false)
-        NSAttributedString(string: "Notes     File     Edit     View     Window     Help", attributes: [
+        NSAttributedString(string: "\(isShort ? "Safari" : "Notes")     File     Edit     View     Window     Help", attributes: [
             .font: NSFont.systemFont(ofSize: 13 * scale, weight: .medium), .foregroundColor: NSColor.white,
         ]).draw(at: NSPoint(x: 24 * scale, y: size.height - 21 * scale))
 
@@ -449,8 +450,9 @@ enum ZoomTests {
         for frame in 0..<Int(length * 30) {
             let time = Double(frame) / 30, place = pointer(at: time)
             let ring = clicks.first { time >= $0.start && time < max($0.end, $0.start + 0.35) } != nil
-            letters = Int(max(0, min(time, 8.6) - 5.8) * 7)
-            let key = "\(place) \(ring) \(letters)"
+            letters = isShort ? 0 : Int(max(0, min(time, 8.6) - 5.8) * 7)
+            let isBooked = isShort && time > 2.5
+            let key = "\(place) \(ring) \(letters) \(isBooked)"
             // Like macOS: no picture when nothing has changed.
             guard key != last else { continue }
             last = key
@@ -467,6 +469,14 @@ enum ZoomTests {
                 NSAttributedString(string: String("Bring the boat back".prefix(letters)), attributes: [
                     .font: NSFont.systemFont(ofSize: 15 * scale), .foregroundColor: NSColor.black, .backgroundColor: NSColor.white,
                 ]).draw(at: NSPoint(x: 0.41 * size.width, y: 0.605 * size.height))
+            }
+            if isBooked {
+                let part = window.width / 800, button = CGRect(x: window.minX + 600 * part, y: window.minY + 142 * part, width: 140 * part, height: 40 * part)
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: picture, flipped: false)
+                Design.hex(0x5E8F8B).setFill()
+                NSBezierPath(roundedRect: button, xRadius: 10 * part, yRadius: 10 * part).fill()
+                let label = NSAttributedString(string: "Booked", attributes: [.font: NSFont.systemFont(ofSize: 15 * part, weight: .semibold), .foregroundColor: NSColor.white])
+                label.draw(at: NSPoint(x: button.midX - label.size().width / 2, y: button.midY - label.size().height / 2))
             }
             if ring {
                 picture.setStrokeColor(CGColor(gray: 0.1, alpha: 0.8))
