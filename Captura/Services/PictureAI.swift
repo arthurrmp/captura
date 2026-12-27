@@ -1,8 +1,9 @@
 import AppKit
 import ImageIO
 
-/// Changes a picture with words. A service on the internet does it, and the
-/// person pays that service with a key of their own (`AIKey`).
+/// Changes a picture with words, or says where the marks go that somebody wants
+/// on it. A service on the internet does it, and the person pays that service
+/// with a key of their own (`AIKey`).
 ///
 /// Nothing else in Captura sends a picture anywhere. This one goes out only
 /// when somebody writes what should change and presses the button, and what is
@@ -40,6 +41,7 @@ enum PictureAI {
         var version: [Int] {
             title.matches(of: /\d+(\.\d+)*/).last.map { $0.output.0.split(separator: ".").compactMap { Int($0) } } ?? []
         }
+        fileprivate var idVersion: [Int] { id.firstMatch(of: /\d+(\.\d+)*/).map { $0.output.0.split(separator: ".").compactMap { Int($0) } } ?? [] }
         var isSpecial: Bool {
             let words = (id + " " + title).lowercased().split { !$0.isLetter }
             return ["lite", "mini", "pro", "ultra", "max", "preview", "experimental", "exp"].contains { words.contains($0) }
@@ -59,7 +61,7 @@ enum PictureAI {
     /// The models that can change pictures, the newest first. No name of one is
     /// in this app: they come and go every few months. Costs nothing, so it is
     /// also how a key is checked.
-    static func models(of service: Service, key: String) async throws -> [Model] {
+    static func models(of service: Service, key: String) async throws -> (pictures: [Model], reader: Model?) {
         let data: Data
         do {
             data = try await answer(to: request(service, service == .google ? "models?pageSize=1000" : "models", key: key))
@@ -80,10 +82,21 @@ enum PictureAI {
         var titles = Set<String>()
         let all = (found.filter { !$0.id.contains("preview") } + found.filter { $0.id.contains("preview") }).filter { titles.insert($0.title).inserted }
         guard !all.isEmpty else { throw Problem.noModel }
-        return all.enumerated().sorted { one, other in
+        let pictures = all.enumerated().sorted { one, other in
             let (a, b) = (one.element.version, other.element.version)
             return a == b ? one.offset < other.offset : b.lexicographicallyPrecedes(a)
         }.map(\.element)
+        return (pictures, service == .google ? reader(in: list?.models ?? []) : nil)
+    }
+
+    /// The newest that looks at a picture and answers with words: quick, exact,
+    /// and less than a cent. Not the small ones, not a trial, and none for sound
+    /// or films. Nil: then the model of macOS does it.
+    private static func reader(in all: [ModelList.Google]) -> Model? {
+        all.compactMap { model -> Model? in
+            let id = model.name.replacingOccurrences(of: "models/", with: "")
+            return id.wholeMatch(of: /gemini-\d+(\.\d+)*-flash/) == nil ? nil : Model(id: id, title: model.displayName ?? title(id))
+        }.max { $0.idVersion.lexicographicallyPrecedes($1.idVersion) }
     }
 
     /// The newest of the usual kind. The small ones do worse and the large ones
@@ -115,7 +128,7 @@ enum PictureAI {
         let data = try await answer(to: request), made: String?, use: AIPrices.Use?
         if service == .google {
             let answer = try? JSONDecoder().decode(Interaction.self, from: data)
-            use = answer?.usage?.use
+            use = answer?.usage?.use()
             made = answer?.steps?.filter { $0.type == "model_output" }.flatMap { $0.content ?? [] }.last { $0.type == "image" }?.data
             if made == nil, let error = answer?.errors?.first { throw problem(200, code: error.code ?? "", message: error.message ?? "") }
         } else {
@@ -128,6 +141,91 @@ enum PictureAI {
         guard let bytes = Data(base64Encoded: made), let source = CGImageSourceCreateWithData(bytes as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { throw Problem.noPicture }
         return (image, use)
+    }
+
+    // MARK: - Where the marks go
+
+    /// Which mark, and on what. `words` is only a part of the line.
+    struct Places: Equatable, Sendable {
+        /// Nil: the picture itself should change.
+        var kind: MarkWords.Kind?
+        var texts: [(line: Int, words: String)] = []
+        /// What has no text, from 0 to 1 and from the top.
+        var things: [CGRect] = []
+
+        static func == (one: Self, other: Self) -> Bool { one.kind == other.kind && one.things == other.things && one.texts.elementsEqual(other.texts, by: ==) }
+    }
+
+    static func question(for words: String, _ lines: [RecognizedTextBlock], _ size: CGSize) -> String {
+        let list = lines.enumerated().map { "\($0) (\(Int($1.bounds.midX / size.width * 1000)), \(Int($1.bounds.midY / size.height * 1000))): \($1.text.prefix(200))" }.joined(separator: "\n")
+        return """
+            Somebody wants marks on this screenshot. In their own words: "\(words)"
+
+            mark: arrow points at something. box is a frame or a circle around it. highlight is a yellow pen over text. blur hides something. number puts 1, 2, 3 on things. none: the wish is no mark, the picture itself should become different.
+
+            Then say on what. These are the lines of text in the screenshot, each with its number and the place of its middle (from the left, from the top, 0 to 1000):
+            \(list)
+
+            texts: one line for each thing that is meant. Take the words as people mean them, not letter for letter. In a list or a table each row is one thing, and its mark goes on its name, not on its kind, size, date or state, unless they ask for those. In a list of files, "each file" is every row, folders too. "Each", "every" and "all" mean all of them: look at the picture, go through every row to the last, and leave none out. Leave out what is around it, like titles, menus and sidebars. words is empty, or only that part of the line that is meant, letter for letter.
+            things: only what has no line of text, like a face, a photo or an icon. box is [top, left, bottom, right], 0 to 1000, close around it. Nothing that is in texts already, and not the icon beside such a line.
+            When nothing in the screenshot fits, both are empty.
+            """
+    }
+
+    /// Looks at the picture, for "an arrow on each file". `picture` must have its
+    /// covers on it. The lines are what Captura has read in it, with their
+    /// places: so the service only chooses, and the marks are exact.
+    static func places(for words: String, on picture: CGImage, lines: [RecognizedTextBlock], model: String, key: String) async throws -> (places: Places, use: AIPrices.Use?) {
+        let size = CGSize(width: picture.width, height: picture.height), zoom = min(1, 2_048 / max(size.width, size.height))
+        let width = max(1, Int(size.width * zoom)), height = max(1, Int(size.height * zoom))
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: ImageEncoder.sRGB, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw Problem.other("") }
+        context.interpolationQuality = .high
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.draw(picture, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let small = context.makeImage(), let file = NSBitmapImageRep(cgImage: small).representation(using: .jpeg, properties: [.compressionFactor: 0.9]) else { throw Problem.other("") }
+        let number: [String: Any] = ["type": "integer"]
+        func object(_ fields: [String: Any]) -> [String: Any] { ["type": "object", "properties": fields, "required": fields.keys.sorted()] }
+        func many(_ one: [String: Any]) -> [String: Any] { ["type": "array", "items": one] }
+        var body: [String: Any] = [
+            "model": model, "store": false, "generation_config": ["thinking_level": "low"],
+            "input": [["type": "image", "mime_type": "image/jpeg", "data": file.base64EncodedString()], ["type": "text", "text": question(for: words, lines, size)]],
+            "response_format": ["type": "text", "mime_type": "application/json", "schema": object([
+                "mark": ["type": "string", "enum": MarkWords.Kind.allCases.map(\.rawValue) + ["none"]],
+                "texts": many(object(["line": number, "words": ["type": "string"]])), "things": many(object(["box": many(number)])),
+            ])],
+        ]
+        var request = request(.google, "interactions", key: key)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 40
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let data: Data
+        do { data = try await answer(to: request) } catch Problem.unfit {
+            // A new model may think in another way.
+            body["generation_config"] = nil
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            data = try await answer(to: request)
+        }
+        let answer = try? JSONDecoder().decode(Interaction.self, from: data)
+        let said = answer?.steps?.filter { $0.type == "model_output" }.flatMap { $0.content ?? [] }.compactMap(\.text).joined() ?? ""
+        guard let found = try? JSONDecoder().decode(Found.self, from: Data(said.utf8)) else {
+            if let error = answer?.errors?.first { throw problem(200, code: error.code ?? "", message: error.message ?? "") }
+            throw Problem.other("")
+        }
+        var places = Places(kind: MarkWords.Kind(rawValue: found.mark)), seen = Set<String>()
+        places.texts = found.texts.filter { lines.indices.contains($0.line) && seen.insert("\($0.line) \($0.words)").inserted }.map { ($0.line, $0.words) }
+        places.things = found.things.map(\.box).filter { $0.count == 4 }.map { box in
+            let all = box.map { CGFloat(min(1000, max(0, $0))) / 1000 }
+            return CGRect(x: all[1], y: all[0], width: all[3] - all[1], height: all[2] - all[0])
+        }.filter { $0.width > 0 && $0.height > 0 }
+        return (places, answer?.usage?.use(ofWords: true))
+    }
+
+    private struct Found: Decodable {
+        struct Text: Decodable { let line: Int, words: String }
+        struct Thing: Decodable { let box: [Int] }
+        let mark: String, texts: [Text], things: [Thing]
     }
 
     private struct ModelList: Decodable {
@@ -147,14 +245,14 @@ enum PictureAI {
     }
     private struct Interaction: Decodable {
         struct Step: Decodable { let type: String?, content: [Part]? }
-        struct Part: Decodable { let type: String?, data: String? }
+        struct Part: Decodable { let type: String?, data: String?, text: String? }
         struct Failure: Decodable { let code: String?, message: String? }
         struct Usage: Decodable {
             struct Part: Decodable { let modality: String?, tokens: Int? }
             let total_input_tokens: Int?, total_output_tokens: Int?, total_thought_tokens: Int?, output_tokens_by_modality: [Part]?
 
-            var use: AIPrices.Use {
-                let all = total_output_tokens ?? 0, picture = output_tokens_by_modality?.first { $0.modality == "image" }?.tokens ?? all
+            func use(ofWords isWords: Bool = false) -> AIPrices.Use {
+                let all = total_output_tokens ?? 0, picture = isWords ? 0 : output_tokens_by_modality?.first { $0.modality == "image" }?.tokens ?? all
                 // A picture that it gets costs the same there as words.
                 return .init(picture: picture, words: max(0, all - picture) + (total_thought_tokens ?? 0), wordsIn: total_input_tokens ?? 0)
             }

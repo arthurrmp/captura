@@ -183,7 +183,7 @@ enum AITests {
             return all
         }
         return json([
-            "sample_spec": ["litellm_provider": "one of many", "output_cost_per_image_token": "a number"], "strange": 3, "gemini/gemini-3-flash": ["litellm_provider": "gemini", "output_cost_per_token": 1e-6],
+            "sample_spec": ["litellm_provider": "one of many", "output_cost_per_image_token": "a number"], "strange": 3, "gemini/gemini-3-flash": ["litellm_provider": "gemini", "output_cost_per_token": 3e-6, "input_cost_per_token": 5e-7],
             "gemini/gemini-nano-banana-3": one("gemini", 3e-5, 0.0336, words: 7.5e-6, got: 1.5e-6), "gemini-nano-banana-3": one("vertex_ai-language-models", 9),
             "gemini/gemini-3-pro-image": one("gemini", 1.2e-4, 0.134), "gemini/gemini-2.5-flash-image": one("gemini", 3e-5, 0.039), "gpt-image-2.6-sunburst": one("openai", 3e-5, got: 5e-6, gotPicture: 8e-6),
         ])
@@ -713,13 +713,76 @@ enum AITests {
         editor.answer(state.askWords)
         await wait { state.toast?.action?.title == "Set up payment" }
         check("and the next press sends it", !state.askShown && Line.asked == 1, "\(Line.asked)")
-        let before = canvas.annotations.count
+
+        // With a key the service looks where the marks go.
+        nonisolated(unsafe) var said: [String: Any] = [:], sent: [String: Any] = [:], refuses = false
+        Line.service = { _, body in
+            sent = body
+            if refuses, body["generation_config"] != nil { return .init(status: 400, body: json(["error": ["message": "Unknown thinking level"]])) }
+            return .init(body: json(["status": "completed", "usage": ["total_input_tokens": 3000, "total_output_tokens": 90, "total_thought_tokens": 200], "steps": [["type": "model_output", "content": [["type": "text", "text": String(decoding: json(said), as: UTF8.self)]]]]]))
+        }
+        func text(_ line: Int, _ words: String = "") -> [String: Any] { ["line": line, "words": words] }
+        func press(_ words: String) async {
+            canvas.performUndo()
+            for _ in canvas.annotations { canvas.performUndo() }
+            state.askShown = true
+            state.askWords = words
+            editor.answer(words)
+            await wait { !state.askShown && !state.isChanging && state.toast != nil }
+        }
+        Line.asked = 0
+        // Twice the same, and one that is not there.
+        said = ["mark": "arrow", "texts": [text(0), text(1), text(2), text(1), text(77)], "things": []]
+        canvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 440, y: 70, width: 200, height: 50), color: .white))
+        let cover = canvas.annotations.last!
         state.askShown = true
-        state.askWords = "arrow on the name"
+        state.askWords = "arrow on each"
+        await wait { state.needsReader }
+        check("the box says who looks", state.needsReader && !state.needsService && AIKey.shared.kept?.reader?.id == "gemini-3-flash")
+        let count = canvas.annotations.count
         editor.answer(state.askWords)
-        await wait { canvas.annotations.count > before }
-        check("marks need only one press", !state.askShown && canvas.annotations.count == before + 1 && Line.asked == 1)
-        canvas.performUndo()
+        check("one press is enough, and it is said", !state.askShown && state.toast?.message == "Google is looking at the picture\u{2026}", state.toast?.message ?? "")
+        await wait { canvas.annotations.count > count }
+        let new = canvas.annotations.dropFirst(count).compactMap { $0 as? ArrowAnnotation }
+        check("an arrow where the service says", new.count == 3 && zip(new, places).allSatisfy { $1.insetBy(dx: -8, dy: -8).contains($0.endPoint) } && Line.asked == 1 && state.toast?.message == "3 arrows added", "\(new.count) \(state.toast?.message ?? "")")
+        let ask = (sent["input"] as? [[String: Any]])?.last?["text"] as? String ?? "", seen = picture(in: sent)
+        check("it gets the words and what can be read", ask.contains("arrow on each") && ask.contains("0 (450, 210): Name") && sent["model"] as? String == "gemini-3-flash" && sent["store"] as? Bool == false, String(ask.prefix(700)))
+        check("covered goes out covered", canvas.annotations.contains { $0 === cover } && seen.map { color($0, 0.675, 0.81)[0] > 240 && color($0, 0.45, 0.21)[0] < 20 } == true, "\(seen.map { color($0, 0.675, 0.81) } ?? [])")
+        check("it costs less than a cent", AIKey.shared.kept?.reader.flatMap { AIPrices.shared.cost(of: $0, .google) }.map { $0 > 0 && $0 < 0.01 } == true)
+        said = ["mark": "box", "texts": [text(0, "am")], "things": [["box": [100, 100, 300, 200]], ["box": [5, 5]]]]
+        refuses = true
+        await press("arrow, or rather a box")
+        let framed: [CGRect] = canvas.annotations.compactMap { ($0 as? RectangleAnnotation)?.bounds }
+        let hasPart = framed.contains { $0.width < 110 && $0.minX > 300 }, hasThing = framed.contains { abs($0.midX - 120) < 3 && abs($0.midY - 400) < 3 }
+        check("it can choose another mark, a part of a line, and what has no text", framed.count == 2 && hasPart && hasThing, "\(framed)")
+        check("a model that thinks in another way is asked once more", Line.asked == 3 && sent["generation_config"] == nil, "\(Line.asked)")
+        refuses = false
+        said = ["mark": "arrow", "texts": [], "things": []]
+        await press("arrow on the dog")
+        check("nothing is no mark", state.toast?.message == "Found nothing like this", state.toast?.message ?? "")
+        said = ["mark": "none", "texts": [], "things": []]
+        Line.asked = 0
+        state.hideToast()
+        state.askWords = "arrow keys in green"
+        editor.answer(state.askWords)
+        await wait { state.askShown && state.needsService }
+        check("a new picture after all: the box says it first", state.askShown && state.needsService && Line.asked == 1 && state.askWords == "arrow keys in green")
+        state.askShown = false
+        Line.service = { _, _ in .init(status: 429, body: json(["error": ["message": "Rate limit reached", "code": "rate_limit_exceeded"]])) }
+        await press("arrow on each")
+        check("what is wrong at the service is said", state.toast?.message == "Google is busy" && state.toast?.action?.title == "Try again", state.toast?.message ?? "")
+        // To cover something, it would have to go out first.
+        Line.asked = 0
+        editor.marker = MarkWords(isReady: { true }, wish: { _ in .init(kind: .blur, thing: .other) }, choose: { _, _ in [0] })
+        state.askShown = true
+        state.askWords = "hide the name"
+        await wait(1) { state.needsReader }
+        check("nobody looks at what is to be hidden", !state.needsReader && !state.needsService)
+        await press("hide the name")
+        check("it is covered here", canvas.annotations.contains { $0 is BlurAnnotation } && Line.asked == 0 && state.toast?.message == "1 covered. Please check the rest.", state.toast?.message ?? "")
+        for _ in canvas.undoActions { canvas.performUndo() }
+        Line.service = { _, _ in .init(status: 402, body: json(["error": ["status": "payment_required"]])) }
+        Line.asked = 1
 
         editor.marker = MarkWords(isReady: { true }, wish: { _ in throw URLError(.unknown) })
         editor.ask("blur the passwords")
@@ -736,7 +799,7 @@ enum AITests {
         editor.ask("something")
         state.toast?.action?.run()
         await wait(0.5) { false }
-        check("Cancel stops it", state.toast == nil && !state.isChanging && canvas.annotations.count == 4)
+        check("Cancel stops it", state.toast == nil && !state.isChanging && canvas.annotations.isEmpty)
         editor.window?.close()
     }
 

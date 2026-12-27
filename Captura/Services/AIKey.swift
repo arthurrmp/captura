@@ -13,6 +13,8 @@ final class AIKey: ObservableObject {
         let ending: String
         /// What the service had when it was asked last.
         var models: [PictureAI.Model]
+        /// Finds what somebody wants a mark on.
+        var reader: PictureAI.Model?
         /// Nil: always the newest.
         fileprivate(set) var choice: PictureAI.Model?
         /// The person typed the name, so it does not have to be in the list.
@@ -53,10 +55,10 @@ final class AIKey: ObservableObject {
         guard let old = kept, again || Date().timeIntervalSince(lastLook) > 300 else { return }
         lastLook = Date()
         Task { await AIPrices.shared.look() }
-        guard let key = try? await read(), let models = try? await PictureAI.models(of: old.service, key: key).filter({ !gone.contains($0.id) }), !models.isEmpty else { return lastLook = .distantPast }
+        guard let key = try? await read(), let all = try? await PictureAI.models(of: old.service, key: key), case let models = all.pictures.filter({ !gone.contains($0.id) }), !models.isEmpty else { return lastLook = .distantPast }
         // Another key by now.
         guard var now = kept, now.service == old.service, now.ending == old.ending else { return }
-        now.models = models
+        (now.models, now.reader) = (models, all.reader)
         if let choice = now.choice, !now.isTyped { now.choice = models.first { $0.id == choice.id } }
         if now != kept { kept = now }
     }
@@ -79,9 +81,9 @@ final class AIKey: ObservableObject {
     /// Asks the service if the key is good, then keeps it. The one from before
     /// stays when it is not.
     func use(_ typed: String, of service: PictureAI.Service) async throws {
-        let key = Self.clean(typed), models = try await PictureAI.models(of: service, key: key)
+        let key = Self.clean(typed), (models, reader) = try await PictureAI.models(of: service, key: key)
         guard await Task.detached(operation: { KeyBox.keep(key) }).value else { throw Refusal.notKept }
-        kept = Kept(service: service, ending: String(key.suffix(4)), models: models, choice: models.first { $0.id == kept?.choice?.id })
+        kept = Kept(service: service, ending: String(key.suffix(4)), models: models, reader: reader, choice: models.first { $0.id == kept?.choice?.id })
         (lastLook, gone) = (Date(), [])
         Task { await AIPrices.shared.look() }
     }

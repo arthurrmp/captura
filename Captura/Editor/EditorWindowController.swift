@@ -939,8 +939,8 @@ final class EditorWindowController: NSWindowController {
         understanding?.cancel()
         state.isAsked = false
         let words = typed.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isShown, !words.isEmpty, marker.isReady() else { return state.needsService = isShown && !words.isEmpty }
-        if let understood, understood.words == words { return state.needsService = understood.wish == nil }
+        guard isShown, !words.isEmpty, marker.isReady() else { return (state.needsService, state.needsReader) = (isShown && !words.isEmpty, false) }
+        if let understood, understood.words == words { return showWho(for: understood.wish) }
         // "Put a" can still become anything.
         let isShort = words.split(separator: " ").count < 3
         understanding = Task { [weak self] in
@@ -955,11 +955,13 @@ final class EditorWindowController: NSWindowController {
         do { answer = .some(try await marker.wish(words)) } catch { answer = nil }
         guard !Task.isCancelled else { return }
         understood = answer.map { (words, $0) }
-        state.needsService = answer.map { $0 == nil } ?? false
+        if let answer { showWho(for: answer) } else { (state.needsService, state.needsReader) = (false, false) }
     }
 
-    /// "Change" in the box. Nothing goes to a service before the box has said
-    /// which one, and what it costs: then it stays open for that.
+    private func showWho(for wish: MarkWords.Wish?) { (state.needsService, state.needsReader) = (wish == nil, wish.map { $0.kind != .blur } ?? false) }
+
+    /// "Change" in the box. No picture is changed by a service before the box has
+    /// said which one, and what it costs: then it stays open for that.
     func answer(_ words: String) {
         func go() {
             state.askShown = false
@@ -976,44 +978,71 @@ final class EditorWindowController: NSWindowController {
         }
     }
 
-    /// Marks on text are drawn here, for nothing. Everything else is for the
-    /// service of the person.
+    private enum Answer: Sendable {
+        case marks(MarkWords.Kind, [MarkWords.Target])
+        /// Not about marks: a new picture. `isNews` when the box said marks.
+        case picture(isNews: Bool)
+    }
+
+    /// Marks are drawn here. With a key the service looks where they go, and
+    /// without one the model of macOS does. Everything else is a new picture.
     func ask(_ words: String) {
         guard goingOn == nil else { return }
-        guard marker.isReady() else { return change(words) }
+        let marker = marker, isReady = marker.isReady(), kept = AIKey.shared.kept, reader = kept?.reader
+        guard isReady || reader != nil else { return change(words) }
+        let known = understood.flatMap { $0.words == words ? $0 : nil }, staysHere = reader == nil || known?.wish?.kind == .blur
+        // What it finds a moment later would go out without a cover.
+        guard staysHere || detailSearch == nil else { return state.showToast(icon: "eye.slash", "Private details are still being hidden", seconds: 5) }
         canvasView.commitTextEditing()
         takeOpenCrop()
         guard let reading = readForMarks() else { return change(words) }
-        let request = Change(canvasView.image, words), marker = marker, known = understood.flatMap { $0.words == words ? $0 : nil }
+        let request = Change(canvasView.image, words)
         // It may have failed, and then the next one reads again.
         pageReading = nil
         goingOn = request
         state.isChanging = true
-        state.showToast(icon: EditorState.Toast.busy, "Working on it\u{2026}", stays: true, action: .init(title: "Cancel") { [weak self] in
+        let looks = kept.flatMap { staysHere || known?.wish == nil ? nil : "\($0.service.name) is looking at the picture\u{2026}" }
+        state.showToast(icon: EditorState.Toast.busy, looks ?? "Working on it\u{2026}", stays: true, action: .init(title: "Cancel") { [weak self] in
             guard self?.stopChange() == true else { return }
             self?.state.hideToast()
         })
         request.message = state.toast
         showWhatGoesOn()
         request.task = Task { [weak self] in
-            let work = Task.detached(priority: .userInitiated) { () -> (kind: MarkWords.Kind, targets: [MarkWords.Target])? in
-                guard let wish = known == nil ? try await marker.wish(words) : known?.wish else { return nil }
-                return (wish.kind, try await marker.targets(for: words, wish, in: try await reading.lines.value))
+            let work = Task.detached(priority: .userInitiated) { () -> (Answer, AIPrices.Use?) in
+                let wish = known == nil && isReady ? try await marker.wish(words) : known?.wish
+                if isReady, wish == nil { return (.picture(isNews: false), nil) }
+                let lines = try await reading.lines.value
+                if let wish, reader == nil || wish.kind == .blur { return (.marks(wish.kind, try await marker.targets(for: words, wish, in: lines)), nil) }
+                guard let reader else { return (.picture(isNews: false), nil) }
+                let picture = reading.page.picture, things = MarkWords.things(in: lines)
+                let (places, use) = try await PictureAI.places(for: words, on: picture, lines: things.map(\.all), model: reader.id, key: AIKey.shared.read())
+                guard let kind = places.kind else { return (.picture(isNews: isReady), use) }
+                return (.marks(kind, MarkWords.targets(of: places, in: things, size: CGSize(width: picture.width, height: picture.height))), use)
             }
             let answer = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
             guard let self, goingOn === request else { return }
             stopChange()
             state.hideToast()
-            let kept = AIKey.shared.kept
+            if let kept, let reader, case .success((_, let use)) = answer { AIPrices.shared.learn(use, reader, kept.service) }
             switch answer {
-            case .success(let found?): draw(found.kind, on: found.targets, of: reading.page.picture, words)
-            // Not about marks: a new picture, for which people pay.
-            case .success(nil): if kept == nil { state.asksForKey = true } else { change(words) }
-            // It may have been "blur the passwords", so nothing goes out by itself.
-            case .failure:
-                state.showToast(icon: "exclamationmark.triangle", "This did not work", seconds: 12, action: .init(title: kept.map { "Ask \($0.service.name)" } ?? "Try again") { [weak self] in
+            case .success((.marks(let kind, let targets), _)): draw(kind, on: targets, of: reading.page.picture, words)
+            // For a new picture people pay, so the box says it first.
+            case .success((.picture(let isNews), _)):
+                guard kept != nil else { return state.asksForKey = true }
+                guard isNews else { return change(words) }
+                understood = (words, nil)
+                if !state.askShown { askForChange() }
+            case .failure(let error):
+                if let kept, let problem = error as? PictureAI.Problem, problem != .other("") {
+                    guard problem == .modelGone else { return changeFailed(problem, kept.service) }
+                    Task { await AIKey.shared.look(again: true) }
+                }
+                // It may have been "blur the passwords", so nothing goes out by itself.
+                let asks = error is PictureAI.Problem ? nil : kept
+                state.showToast(icon: "exclamationmark.triangle", "This did not work", seconds: 12, action: .init(title: asks.map { "Ask \($0.service.name)" } ?? "Try again") { [weak self] in
                     guard let self else { return }
-                    if kept != nil { change(words) } else if !state.askShown { askForChange() }
+                    if asks != nil { change(words) } else if !state.askShown { askForChange() }
                 })
             }
         }
@@ -1021,7 +1050,7 @@ final class EditorWindowController: NSWindowController {
 
     private func draw(_ kind: MarkWords.Kind, on targets: [MarkWords.Target], of picture: CGImage, _ words: String) {
         guard !targets.isEmpty else {
-            return state.showToast(icon: "text.magnifyingglass", "Found no text for this", seconds: 6, action: .init(title: "Try again") { [weak self] in
+            return state.showToast(icon: "text.magnifyingglass", AIKey.shared.kept?.reader == nil || kind == .blur ? "Found no text for this" : "Found nothing like this", seconds: 6, action: .init(title: "Try again") { [weak self] in
                 if self?.state.askShown == false { self?.askForChange() }
             })
         }
@@ -1065,6 +1094,7 @@ final class EditorWindowController: NSWindowController {
             marks = badges.enumerated().map { NumberAnnotation(target: $1.target, badgeCenter: $1.center, number: first + $0, color: color, size: $1.size) }
         }
         state.askWords = ""
+        canvasView.madeWithWords.formUnion(marks.map(\.id))
         canvasView.addAnnotations(marks)
         Haptics.tap()
         let count = targets.count, message = switch kind {

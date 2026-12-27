@@ -33,6 +33,8 @@ struct AskPopover: View {
             HStack(spacing: 8) {
                 if state.needsService, let kept {
                     InkMenu(label: "AI model", options: key.options, selection: $key.choice, shown: AIKey.named(kept.model.shortTitle, prices.price(of: kept.model, kept.service)))
+                } else if state.needsReader, let kept, let reader = kept.reader {
+                    Text(AIKey.named(reader.shortTitle, prices.price(of: reader, kept.service))).font(.system(size: 12)).foregroundStyle(Design.quiet)
                 }
                 Spacer(minLength: 0)
                 Button("Change", action: send)

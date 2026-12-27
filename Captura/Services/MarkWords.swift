@@ -6,6 +6,11 @@ import NaturalLanguage
 /// model that comes with macOS does it. So it costs nothing, needs no key, and
 /// nothing leaves this Mac.
 ///
+/// It is a small model, and takes words too literally: for "an arrow on each
+/// folder" it finds the word "Folder". So with a key, the service looks where the
+/// marks go (`PictureAI.places`), and this only says that they are marks. Covers
+/// are always found here: what somebody wants to hide does not go out for that.
+///
 /// It only chooses. Captura draws the marks, and they are like any other.
 struct MarkWords: Sendable {
     enum Kind: String, CaseIterable, Sendable { case arrow, box, highlight, blur, number }
@@ -123,6 +128,24 @@ struct MarkWords: Sendable {
             if wish.thing == .people, own.count == 1, let name = Self.name(in: own[0].text) { return Self.target(own[0], name) }
             return Target(lines: own.map { .init(whole: $0.bounds) })
         }
+    }
+
+    // MARK: - What a service has found
+
+    /// What it chooses from: a sentence is one thing, also on several lines.
+    static func things(in lines: [RecognizedTextBlock]) -> [(all: RecognizedTextBlock, lines: [RecognizedTextBlock])] {
+        TextLayout.paragraphs(lines).map { text in
+            let own = text.lines.map { lines[$0] }
+            return (RecognizedTextBlock(text: text.text, bounds: own.dropFirst().reduce(own[0].bounds) { $0.union($1.bounds) }, confidence: 1), own)
+        }
+    }
+
+    static func targets(of places: PictureAI.Places, in things: [(all: RecognizedTextBlock, lines: [RecognizedTextBlock])], size: CGSize) -> [Target] {
+        places.texts.map { text in
+            let lines = things[text.line].lines, words = text.words.trimmingCharacters(in: .whitespacesAndNewlines)
+            for line in lines where !words.isEmpty { if let range = line.text.range(of: words, options: .caseInsensitive) { return target(line, range) } }
+            return Target(lines: lines.map { .init(whole: $0.bounds) })
+        } + places.things.map { Target(lines: [.init(whole: CGRect(x: $0.minX * size.width, y: $0.minY * size.height, width: $0.width * size.width, height: $0.height * size.height))]) }
     }
 
     /// What stands under each other with the same start or the same end, in the

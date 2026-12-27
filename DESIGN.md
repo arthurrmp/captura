@@ -206,17 +206,21 @@ Never put squarish corners on a one-row glass bar.
   anywhere. Without a key (`AIKey`) it cannot, and a sheet asks for one with where to
   get it and who is paid. The key is in the keychain, never in the settings or in an address.
 - **One question: "What should change?"** No sliders. The popover names a model and its price
-  only when the words need one (`understand`): not while it is empty, and not for marks. But
-  always before a picture goes out. Who presses "Change" sooner than that is known sees it
-  first, and presses again.
+  only when the words need one (`understand`), not while it is empty. For a new picture it
+  always says it first: who presses "Change" sooner than that is known sees it, and presses
+  again. Marks cost next to nothing, so for those one press is enough.
 - **What is a mark stays a mark** (`MarkWords`). "Put an arrow on each name" needs no new
-  picture: the model of macOS says which mark and which lines, and Captura draws them. No key,
-  no price, nothing leaves the Mac, and one undo takes all of them away. It never gets to say
-  where a mark goes in the picture, only which text is meant: `MarkPlaces` finds the empty
-  side, the same for all, and the edges of a button. What has a look of its own (emails,
-  phone numbers, prices, dates, links) is found by that and not by the model, which forgets
-  some. When it fails, nothing goes to a service by itself: it may have been "blur the
-  passwords". Everything else is a change, and only that needs the key.
+  picture: a model says which mark and on what, and Captura draws them. One undo takes all of
+  them away. The model only chooses from the lines that Captura has read: `MarkPlaces` finds
+  the empty side, the same for all, and the edges of a button.
+- **With a Google key, Google's quick model looks where marks go** (`PictureAI.places`), for
+  less than a cent. It gets the picture with its covers, and the lines with their places. The
+  model of macOS is too small for a full page: for "each folder" it finds the word "Folder".
+  It says only if the words are for marks, and without a key it does all of it, for nothing.
+- **What somebody wants to hide does not go out for that.** Covers are found on the Mac,
+  if it has Apple Intelligence. What has a look of its own (emails, phone numbers, prices, dates, links) is found by
+  that and not by the model, which forgets some. When it fails, nothing goes to a service by
+  itself: it may have been "blur the passwords".
 - **No model has its name in the code.** They come and go every few months. The list comes from
   the service, again each time somebody is about to see it (`AIKey.look`). "Automatic" is the
   newest of the usual kind, never a small or an expensive one. One that is gone is replaced

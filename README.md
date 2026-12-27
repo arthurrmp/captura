@@ -54,7 +54,7 @@ Arrows that bend, a pen, a marker, text, shapes and numbers. Everything can be m
 
 There is more when you need it: cut out a person, put the picture on a background, translate a page in place, copy text out of a picture, or join two pictures into one.
 
-You can also say what you want in your own words. "Put an arrow on each name" draws real arrows, which you can still move. That happens on your Mac and is free, if it has Apple Intelligence. When the picture itself should change, like "Remove the car", Google or OpenAI does it, with your own key. You pay them directly, some cents for each change.
+You can also say what you want in your own words. "Put an arrow on each name" draws real arrows, which you can still move. Without a key the AI of your Mac finds the places for free, if it has Apple Intelligence. With your own Google key, Google finds them, and does it better. When the picture itself should change, like "Remove the car", Google or OpenAI does it, with your own key. You pay them directly: less than a cent for marks, some cents for a change.
 
 ## Hide what is private
 
@@ -104,7 +104,7 @@ You can change all of them, even to keys that macOS uses itself. [All shortcuts]
 
 Captura uses no processor time while it waits, and little memory: usually under 60 MB. Its screenshots are much smaller files than usual, and look the same.
 
-Everything happens on your Mac. There is no account and no tracking, and nothing is uploaded. The one exception is editing with AI: it is off until you add your own key, and then a picture goes out only when you ask for a change, with your covers on it. Once a day Captura asks GitHub if there is a new version, and you can turn that off in Settings. With a key, it also gets the prices of the AI models from there.
+Everything happens on your Mac. There is no account and no tracking, and nothing is uploaded. The one exception is editing with AI: it is off until you add your own key, and then a picture goes out only when you ask for a change or for marks, with your covers on it. When you ask to blur something, a Mac with Apple Intelligence finds it without sending the picture. Once a day Captura asks GitHub if there is a new version, and you can turn that off in Settings. With a key, it also gets the prices of the AI models from there.
 
 ## Something wrong, or an idea?
 

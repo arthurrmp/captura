@@ -39,11 +39,13 @@ struct MarkPlaces {
     }
 
     /// Short words of one column end where the longest does, so that what
-    /// stands beside them is one column too.
+    /// stands beside them is one column too. In a tight list also when that is
+    /// far: beside a short name an arrow would run into the next row.
     private func columns(_ lines: [CGRect]) -> [CGRect] {
         lines.map { line in
-            let ends = lines.filter { abs($0.minX - line.minX) < 4 * scale }.map(\.maxX)
-            guard ends.max()! - ends.min()! <= 40 * scale else { return line }
+            let column = lines.filter { abs($0.minX - line.minX) < 4 * scale }, ends = column.map(\.maxX), rows = column.map(\.midY).sorted()
+            let isTight = rows.count > 2 && zip(rows, rows.dropFirst()).contains { $1 - $0 < 26 * scale }
+            guard ends.max()! - ends.min()! <= (isTight ? 160 : 40) * scale else { return line }
             return CGRect(x: line.minX, y: line.minY, width: ends.max()! - line.minX, height: line.height)
         }
     }

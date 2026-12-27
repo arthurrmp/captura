@@ -304,7 +304,11 @@ final class EditorCanvasView: NSView {
     /// A point of the screen for what people take hold of, over a film.
     private var controlUnit: CGFloat { isOverFilm ? screenPoint : 1 }
 
-    private func hasHandles(_ mark: Annotation) -> Bool { !isOverFilm || mark.isSelected || focus.contains { $0 === mark } }
+    private func hasHandles(_ mark: Annotation) -> Bool { mark.isSelected || focus.contains { $0 === mark } || !isOverFilm && !madeWithWords.contains(mark.id) }
+
+    /// Many at once, and close to the text: with their handles nobody could read
+    /// it. They get them with a click.
+    var madeWithWords = Set<UUID>()
 
     /// What nobody sees now must not take a new color, or be doubled.
     func deselectHidden() {
