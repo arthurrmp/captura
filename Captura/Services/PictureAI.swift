@@ -24,6 +24,9 @@ enum PictureAI {
             if key.hasPrefix("sk-") { self = .openAI } else if key.hasPrefix("AIza") || key.hasPrefix("AQ.") { self = .google } else { return nil }
         }
 
+        /// Whether it says where marks go. For now only Google does.
+        var findsPlaces: Bool { self == .google }
+
         fileprivate var address: URL { URL(string: self == .google ? "https://generativelanguage.googleapis.com/v1beta/" : "https://api.openai.com/v1/")! }
     }
 
@@ -91,7 +94,7 @@ enum PictureAI {
 
     /// The newest that looks at a picture and answers with words: quick, exact,
     /// and less than a cent. Not the small ones, not a trial, and none for sound
-    /// or films. Nil: then the model of macOS does it.
+    /// or films.
     private static func reader(in all: [ModelList.Google]) -> Model? {
         all.compactMap { model -> Model? in
             let id = model.name.replacingOccurrences(of: "models/", with: "")
@@ -128,7 +131,7 @@ enum PictureAI {
         let data = try await answer(to: request), made: String?, use: AIPrices.Use?
         if service == .google {
             let answer = try? JSONDecoder().decode(Interaction.self, from: data)
-            use = answer?.usage?.use()
+            use = answer?.usage?.use
             made = answer?.steps?.filter { $0.type == "model_output" }.flatMap { $0.content ?? [] }.last { $0.type == "image" }?.data
             if made == nil, let error = answer?.errors?.first { throw problem(200, code: error.code ?? "", message: error.message ?? "") }
         } else {
@@ -175,7 +178,7 @@ enum PictureAI {
     /// Looks at the picture, for "an arrow on each file". `picture` must have its
     /// covers on it. The lines are what Captura has read in it, with their
     /// places: so the service only chooses, and the marks are exact.
-    static func places(for words: String, on picture: CGImage, lines: [RecognizedTextBlock], model: String, key: String) async throws -> (places: Places, use: AIPrices.Use?) {
+    static func places(for words: String, on picture: CGImage, lines: [RecognizedTextBlock], model: String, key: String) async throws -> Places {
         let size = CGSize(width: picture.width, height: picture.height), zoom = min(1, 2_048 / max(size.width, size.height))
         let width = max(1, Int(size.width * zoom)), height = max(1, Int(size.height * zoom))
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: ImageEncoder.sRGB, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw Problem.other("") }
@@ -219,7 +222,7 @@ enum PictureAI {
             let all = box.map { CGFloat(min(1000, max(0, $0))) / 1000 }
             return CGRect(x: all[1], y: all[0], width: all[3] - all[1], height: all[2] - all[0])
         }.filter { $0.width > 0 && $0.height > 0 }
-        return (places, answer?.usage?.use(ofWords: true))
+        return places
     }
 
     private struct Found: Decodable {
@@ -251,8 +254,8 @@ enum PictureAI {
             struct Part: Decodable { let modality: String?, tokens: Int? }
             let total_input_tokens: Int?, total_output_tokens: Int?, total_thought_tokens: Int?, output_tokens_by_modality: [Part]?
 
-            func use(ofWords isWords: Bool = false) -> AIPrices.Use {
-                let all = total_output_tokens ?? 0, picture = isWords ? 0 : output_tokens_by_modality?.first { $0.modality == "image" }?.tokens ?? all
+            var use: AIPrices.Use {
+                let all = total_output_tokens ?? 0, picture = output_tokens_by_modality?.first { $0.modality == "image" }?.tokens ?? all
                 // A picture that it gets costs the same there as words.
                 return .init(picture: picture, words: max(0, all - picture) + (total_thought_tokens ?? 0), wordsIn: total_input_tokens ?? 0)
             }

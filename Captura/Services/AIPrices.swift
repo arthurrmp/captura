@@ -34,14 +34,12 @@ final class AIPrices: ObservableObject {
 
     /// Gets the list again, once a day at most, when somebody is about to see it.
     func look() async {
-        // An older Captura kept only those that make pictures.
-        guard Date().timeIntervalSince(kept.day) > 86_400 || !kept.rates.values.contains(where: { $0.picture == 0 }), let rates = try? await Self.rates(in: PictureAI.answer(to: URLRequest(url: Self.list))), !rates.isEmpty else { return }
+        guard Date().timeIntervalSince(kept.day) > 86_400, let rates = try? await Self.rates(in: PictureAI.answer(to: URLRequest(url: Self.list))), !rates.isEmpty else { return }
         (kept.rates, kept.day) = (rates, Date())
     }
 
     func learn(_ use: Use?, _ model: PictureAI.Model, _ service: PictureAI.Service) {
-        guard let use else { return }
-        guard use.picture > 0 else { return kept.uses[model.id] = use }
+        guard let use, use.picture > 0 else { return }
         for name in [model.id, service.rawValue] { kept.uses[name] = use }
     }
 
@@ -50,9 +48,7 @@ final class AIPrices: ObservableObject {
         guard let rate = kept.rates[model.id] else { return nil }
         // OpenAI decides for each picture how much work it is, so without any
         // change there is nothing to say.
-        // It only looks: one picture and a page of text.
-        let look = rate.picture == 0 ? Use(words: 500, wordsIn: 3_500) : nil
-        guard let use = kept.uses[model.id] ?? look ?? (service == .openAI ? kept.uses[service.rawValue] : nil) else {
+        guard let use = kept.uses[model.id] ?? (service == .openAI ? kept.uses[service.rawValue] : nil) else {
             return service == .openAI ? nil : model.hasOneSize ? rate.usual : rate.picture * 1680 // the 2K that Captura asks for
         }
         return rate.picture * Double(use.picture) + rate.words * Double(use.words) + rate.pictureIn * Double(use.pictureIn) + rate.wordsIn * Double(use.wordsIn)
@@ -63,8 +59,7 @@ final class AIPrices: ObservableObject {
         cost(of: model, service).map { max($0, 0.01).formatted(.currency(code: "USD").precision(.fractionLength(2))) }
     }
 
-    /// Those that make pictures or look at them, by the name that their service
-    /// has for them.
+    /// Those that make pictures, by the name that their service has for them.
     nonisolated private static func rates(in data: Data) async throws -> [String: Rate] {
         struct Entry: Decodable {
             var numbers: [String: Double] = [:], maker = ""
@@ -87,8 +82,7 @@ final class AIPrices: ObservableObject {
         }
         var rates: [String: Rate] = [:]
         for (name, entry) in try JSONDecoder().decode([String: Entry].self, from: data) {
-            let picture = entry.numbers["output_cost_per_image_token"] ?? 0
-            guard picture > 0 || name.wholeMatch(of: /gemini\/gemini-[\d.]+-flash/) != nil else { continue }
+            guard let picture = entry.numbers["output_cost_per_image_token"], picture > 0 else { continue }
             let words = entry.numbers["input_cost_per_token"] ?? 0
             rates[name.replacingOccurrences(of: "gemini/", with: "")] = Rate(
                 picture: picture, words: entry.numbers["output_cost_per_token"] ?? 0,

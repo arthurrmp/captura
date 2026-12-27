@@ -5,11 +5,13 @@ struct AskPopover: View {
     @ObservedObject var state: EditorState
     @ObservedObject private var key = AIKey.shared
     @ObservedObject private var prices = AIPrices.shared
-    /// Closes this, unless there is something to say first.
     let onAsk: (String) -> Void
     @FocusState private var isWriting: Bool
 
     private var words: String { state.askWords.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// Nobody knows it before somebody has looked at the picture.
+    private var isForPicture: Bool { !words.isEmpty && (key.kept?.service.findsPlaces == false || state.pictureWords == words) }
 
     var body: some View {
         question(key.kept)
@@ -27,27 +29,26 @@ struct AskPopover: View {
                 .focused($isWriting)
                 .onSubmit(send)
                 .inkField()
-            if state.needsService, state.hasMarks, let kept {
+            if isForPicture, state.hasMarks, let kept {
                 Text("\(kept.service.name) does not see your arrows and text.").font(.system(size: 12)).foregroundStyle(Design.quiet)
             }
             HStack(spacing: 8) {
-                if state.needsService, let kept {
+                if isForPicture, let kept {
                     InkMenu(label: "AI model", options: key.options, selection: $key.choice, shown: AIKey.named(kept.model.shortTitle, prices.price(of: kept.model, kept.service)))
-                } else if state.needsReader, let kept, let reader = kept.reader {
-                    Text(AIKey.named(reader.shortTitle, prices.price(of: reader, kept.service))).font(.system(size: 12)).foregroundStyle(Design.quiet)
                 }
                 Spacer(minLength: 0)
                 Button("Change", action: send)
                     .buttonStyle(.ink)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(words.isEmpty || state.isAsked)
+                    .disabled(words.isEmpty)
             }
         }
         .onAppear { isWriting = true }
     }
 
     private func send() {
-        guard !words.isEmpty, !state.isAsked else { return }
+        guard !words.isEmpty else { return }
+        state.askShown = false
         onAsk(words)
     }
 }

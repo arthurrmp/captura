@@ -205,22 +205,19 @@ Never put squarish corners on a one-row glass bar.
 - **The person's own key, or nothing.** `PictureAI` is the only code that sends a picture
   anywhere. Without a key (`AIKey`) it cannot, and a sheet asks for one with where to
   get it and who is paid. The key is in the keychain, never in the settings or in an address.
-- **One question: "What should change?"** No sliders. The popover names a model and its price
-  only when the words need one (`understand`), not while it is empty. For a new picture it
-  always says it first: who presses "Change" sooner than that is known sees it, and presses
-  again. Marks cost next to nothing, so for those one press is enough.
+- **One question: "What should change?"** No sliders, and no model before one is needed: nobody
+  knows that before somebody has looked at the picture.
 - **What is a mark stays a mark** (`MarkWords`). "Put an arrow on each name" needs no new
-  picture: a model says which mark and on what, and Captura draws them. One undo takes all of
-  them away. The model only chooses from the lines that Captura has read: `MarkPlaces` finds
-  the empty side, the same for all, and the edges of a button.
-- **With a Google key, Google's quick model looks where marks go** (`PictureAI.places`), for
-  less than a cent. It gets the picture with its covers, and the lines with their places. The
-  model of macOS is too small for a full page: for "each folder" it finds the word "Folder".
-  It says only if the words are for marks, and without a key it does all of it, for nothing.
-- **What somebody wants to hide does not go out for that.** Covers are found on the Mac,
-  if it has Apple Intelligence. What has a look of its own (emails, phone numbers, prices, dates, links) is found by
-  that and not by the model, which forgets some. When it fails, nothing goes to a service by
-  itself: it may have been "blur the passwords".
+  picture: Google's quick model says which mark and on what (`PictureAI.places`), for less than
+  a cent, and Captura draws them. One undo takes all of them away. It gets the picture with its
+  covers, and the lines that Captura has read, and only chooses from those: `MarkPlaces` finds
+  the empty side, the same for all, and the edges of a button. OpenAI does not do this yet.
+- **A new picture costs cents, so the box says it first**: which model does it, and for how
+  much. It goes out with the next press.
+- **Hiding is not a job for a service.** "Hide private details" and the blur tool do it on the
+  Mac, without sending anything.
+- **Not the model of macOS.** It was tried for the marks, and is too small for a full page: for
+  an arrow on "each folder" it finds the word "Folder". Wrong marks are worse than none.
 - **No model has its name in the code.** They come and go every few months. The list comes from
   the service, again each time somebody is about to see it (`AIKey.look`). "Automatic" is the
   newest of the usual kind, never a small or an expensive one. One that is gone is replaced

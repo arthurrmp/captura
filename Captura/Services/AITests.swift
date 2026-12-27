@@ -65,12 +65,11 @@ enum AITests {
             await form(preferences)
             await inTheWay(preferences)
         case .marks: await marks(preferences)
-        case .wishes: await wishes()
         }
         Line.service = nil
         AIKey.shared.remove()
     }
-    enum Part { case merging, google, openAI, between, marks, wishes }
+    enum Part { case merging, google, openAI, between, marks }
 
     /// Reads no text, which takes a while. `words` is about that.
     private static var blind: OCRService {
@@ -546,12 +545,8 @@ enum AITests {
         AIKey.shared.remove()
     }
 
-    /// "Put an arrow on each name": marks, and no service.
+    /// "Put an arrow on each name": the service says where, and Captura draws.
     private static func marks(_ preferences: Preferences) async {
-        let many = (0..<300).map { "Line \($0) " + String(repeating: "x", count: $0 % 120) }, parts = MarkWords.parts(of: many)
-        check("a long page goes in parts, each line once", parts.count > 1 && parts.flatMap(Array.init) == Array(0..<300) && parts.allSatisfy { $0.reduce(0) { $0 + min(90, many[$1].count) + 6 } <= 4_000 }, "\(parts)")
-        check("no text has no parts", MarkWords.parts(of: []).isEmpty)
-
         func line(_ text: String, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> RecognizedTextBlock { .init(text: text, bounds: CGRect(x: x, y: y, width: width, height: height), confidence: 1) }
         let whole = OCRService.completed(
             [line("Team", 50, 20, 80, 24), line("O romania", 60, 100, 180, 220), line("john@example.com", 340, 170, 140, 16)],
@@ -562,25 +557,6 @@ enum AITests {
         let cost = line("Monthly cost $640.00", 100, 40, 200, 20), price = cost.place(of: cost.text.range(of: "$640.00")!)
         check("a part of a line has its own place", abs(price.maxX - 300) < 0.5 && price.minX > 205 && price.minX < 235 && price.height == 20, "\(price)")
 
-        // What is found by its look.
-        func found(_ thing: MarkWords.Thing, _ text: String) -> [String] { MarkWords.ranges(of: thing, in: text).map { String(text[$0]) } }
-        for (thing, text, wanted) in [
-            (MarkWords.Thing.prices, "Total $141.50, was 1.299,00 \u{20AC} or R$ 20", ["$141.50", "1.299,00 \u{20AC}", "R$ 20"]), (.prices, "NZ$45 and 30 USD", ["NZ$45", "30 USD"]), (.prices, "Room 24, 3 people, version 2.1", []),
-            (.emails, "Write to maria.santos@example.com or john@example.com", ["maria.santos@example.com", "john@example.com"]), (.phones, "Call us: +64 21 555 0199", ["+64 21 555 0199"]),
-            (.dates, "Due on 24 December 2026", ["24 December 2026"]), (.links, "See https://example.com/a or mail a@example.com", ["https://example.com/a"]), (.other, "$20", []),
-        ] { check("\(thing.rawValue) in \"\(text)\"", found(thing, text).map { $0.trimmingCharacters(in: .whitespaces) } == wanted, "\(found(thing, text))") }
-        let table = [line("Maria", 0, 0, 50, 20), line("maria@example.com", 100, 0, 150, 20), line("John", 0, 40, 50, 20), line("jm@example.com", 100, 40, 150, 20), line("Total", 0, 80, 50, 20), line("$30", 100, 80, 40, 20), line("Shipping $5", 0, 120, 90, 20)]
-        let chooses = MarkWords(isReady: { true }, wish: { _ in nil }, choose: { _, texts in texts.indices.filter { texts[$0].contains("John") || texts[$0].hasPrefix("Your") } })
-        func texts(_ words: String, _ kind: MarkWords.Kind, _ thing: MarkWords.Thing, in lines: [RecognizedTextBlock]) async -> [CGFloat] { ((try? await chooses.targets(for: words, .init(kind: kind, thing: thing), in: lines)) ?? []).map(\.lines[0].whole.minY) }
-        for (words, kind, thing, wanted) in [
-            ("blur all the emails", MarkWords.Kind.blur, MarkWords.Thing.emails, [0, 40]), ("blur John's email", .blur, .emails, [40]), ("blur the total price", .blur, .prices, [80, 120]), ("highlight the total price", .highlight, .prices, [80]),
-            ("highlight the prices", .highlight, .prices, [80, 120]), ("arrow to John", .arrow, .people, [40]), ("hide the phone numbers", .blur, .phones, [40]),
-        ] as [(String, MarkWords.Kind, MarkWords.Thing, [CGFloat])] { let got = await texts(words, kind, thing, in: table); check("\"\(words)\" means the right ones", got == wanted, "\(got)") }
-        let boxes = [(0, 0, 90), (100, 0, 60), (0, 40, 80), (100, 40, 75), (0, 80, 70), (100, 80, 50), (0, 120, 60), (300, 300, 40)].map { CGRect(x: $0.0, y: $0.1, width: $0.2, height: 20) }
-        check("columns are found", MarkWords.columns(boxes) == [[0, 2, 4, 6], [1, 3, 5], [7]], "\(MarkWords.columns(boxes))")
-        let people = MarkWords.Wish(kind: .arrow, thing: .people), other = MarkWords.Wish(kind: .arrow, thing: .other)
-        let signed = "Signed in as Priya Nair"
-        check("a name in a sentence is found, and a short one stays whole", MarkWords.name(in: signed).map { signed[$0] } == "Priya Nair" && MarkWords.name(in: "Ana Costa") == nil)
         // Black on white: "one  two" with a wide space, and some room before it.
         let cells = RegressionTests.canvas(400, 60) { context in
             context.setFillColor(CGColor(gray: 1, alpha: 1)); context.fill(CGRect(x: 0, y: 0, width: 400, height: 60))
@@ -588,13 +564,9 @@ enum AITests {
         }
         let halves = MarkPlaces.apart([line("one1 two2", 20, 18, 280, 24)], in: cells)
         check("two cells that were read as one are two again", halves.map(\.text) == ["one1", "two2"] && abs(halves[0].bounds.minX - 40) <= 2 && abs(halves[0].bounds.maxX - 120) <= 2 && abs(halves[1].bounds.minX - 200) <= 2 && abs(halves[1].bounds.maxX - 280) <= 2, "\(halves)")
-        check("a list that stops too early goes on", MarkWords.corrected([1, 2, 3], in: [1, 7, 7], people) == Array(1...7) && MarkWords.corrected([1, 2, 3], in: [1, 7, 7], other) == [1, 2, 3])
-        check("one line of the next column is a mistake", MarkWords.corrected([0, 1, 2, 3, 9], in: [4, 7], other) == [0, 1, 2, 3] && MarkWords.corrected([0, 1, 2, 3, 9], in: [4, 7], .init(kind: .blur, thing: .other)) == [0, 1, 2, 3, 9])
-        check("the name of the column stays out", MarkWords.corrected([1, 2, 3, 5], in: [6], other) == [1, 2, 3, 4, 5])
-        check("names between other lines stay alone", MarkWords.corrected([0, 2, 4], in: [6], people) == [0, 2, 4] && MarkWords.corrected([3], in: [6], other) == [3])
         let sentence = [line("Your payment could not be processed because the card", 100, 100, 400, 20), line("was declined by your bank. Please check the number and", 100, 122, 405, 20), line("the date, or use another card.", 100, 144, 230, 20), line("Pay now", 100, 200, 60, 20)]
-        let one = try? await chooses.targets(for: "box around the error", .init(kind: .box, thing: .other), in: sentence)
-        check("a long sentence is one thing", one?.count == 1 && one?[0].lines.count == 3, "\(one ?? [])")
+        let things = MarkWords.things(in: sentence), all = MarkWords.targets(of: .init(kind: .box, texts: [(0, ""), (0, "bank"), (1, "Pay now")]), in: things, size: .zero)
+        check("a long sentence is one thing", things.count == 2 && all.map(\.lines.count) == [3, 1, 1] && all[1].lines[0].whole.minY == 122 && all[1].lines[0].part != nil && all[2].lines[0].part == nil, "\(all)")
 
         // Three names on a page of 800 x 500 pixels, each with something at its right.
         let page = NSImage(cgImage: RegressionTests.canvas(800, 500) { context in
@@ -614,17 +586,28 @@ enum AITests {
         service.reader = reader
         let editor = EditorWindowController(image: page, ocrService: service, preferences: preferences, copiesOnOpen: false), state = editor.testState, canvas = editor.testCanvas
         editor.window?.layoutIfNeeded()
-        func plan(_ kind: MarkWords.Kind, _ lines: [Int]) { editor.marker = MarkWords(isReady: { true }, wish: { _ in .init(kind: kind, thing: .other) }, choose: { _, _ in lines }) }
-        Line.asked = 0
-        Line.service = { _, _ in .init(status: 500) }
+        await setUp(.google)
+        nonisolated(unsafe) var said: [String: Any] = [:], sent: [String: Any] = [:], refuses = false
+        func looks() {
+            Line.asked = 0
+            Line.service = { _, body in
+                sent = body
+                if refuses, body["generation_config"] != nil { return .init(status: 400, body: json(["error": ["message": "Unknown thinking level"]])) }
+                return .init(body: json(["status": "completed", "steps": [["type": "model_output", "content": [["type": "text", "text": String(decoding: json(said), as: UTF8.self)]]]]]))
+            }
+        }
+        func text(_ line: Int, _ words: String = "") -> [String: Any] { ["line": line, "words": words] }
+        func plan(_ kind: MarkWords.Kind, _ lines: [Int]) { said = ["mark": kind.rawValue, "texts": lines.map { text($0) }, "things": []] }
+        looks()
 
-        plan(.arrow, [0, 1, 2])
+        // Twice the same, and one that is not there.
+        plan(.arrow, [0, 1, 2, 1, 77])
         _ = editor.testKey(toolKey("e", kVK_ANSI_E))
-        check("marks need no key", state.askShown && !state.asksForKey && AIKey.shared.kept == nil)
+        check("the box names no model before somebody has looked", state.askShown && state.pictureWords == nil && AIKey.shared.kept?.reader?.id == "gemini-3-flash")
         state.askShown = false
         state.askWords = "put an arrow on each name"
         editor.ask(state.askWords)
-        check("people see that it works on it", state.toast?.icon == EditorState.Toast.busy && state.toast?.action?.title == "Cancel" && state.isChanging)
+        check("people see that it works on it", state.toast?.message == "Google is looking at the picture\u{2026}" && state.toast?.action?.title == "Cancel" && state.isChanging)
         await wait { !canvas.annotations.isEmpty }
         // From the bottom, as the canvas counts.
         let places = names.map { CGRect(x: $0.minX, y: 500 - $0.maxY, width: $0.width, height: $0.height) }, arrows = canvas.annotations.compactMap { $0 as? ArrowAnnotation }
@@ -635,6 +618,9 @@ enum AITests {
         check("and it is said", state.toast?.message == "3 arrows added" && state.toast?.action?.title == "Undo" && !state.isChanging && state.askWords.isEmpty, state.toast?.message ?? "")
         state.toast?.action?.run()
         check("one undo takes all of them away, and the words are back", canvas.annotations.isEmpty && canvas.undoActions.isEmpty && state.askWords == "put an arrow on each name", state.askWords)
+
+        let ask = (sent["input"] as? [[String: Any]])?.last?["text"] as? String ?? ""
+        check("the service gets the words and what can be read", Line.asked == 1 && ask.contains("put an arrow on each name") && ask.contains("0 (450, 210): Name") && sent["model"] as? String == "gemini-3-flash" && sent["store"] as? Bool == false, String(ask.prefix(700)))
 
         for (kind, message) in [(MarkWords.Kind.box, "2 boxes added"), (.highlight, "2 highlights added"), (.blur, "2 covered. Please check the rest."), (.number, "2 numbers added")] {
             plan(kind, [0, 2])
@@ -659,7 +645,7 @@ enum AITests {
         plan(.arrow, [])
         editor.ask("an arrow on the dog")
         await wait { state.toast?.icon != EditorState.Toast.busy }
-        check("when no text fits, it is said", state.toast?.message == "Found no text for this" && canvas.annotations.count == 4, state.toast?.message ?? "")
+        check("when nothing fits, it is said", state.toast?.message == "Found nothing like this" && canvas.annotations.count == 4, state.toast?.message ?? "")
         for (kind, tool) in [(MarkWords.Kind.arrow, AnnotationTool.arrow), (.box, .rectangle), (.number, .number)] {
             plan(kind, [0, 2])
             for (shade, isSeen) in [(1.0, false), (0, true)] {
@@ -674,154 +660,74 @@ enum AITests {
             }
         }
         preferences.toolStyles = [:]
-        check("nothing went to a service", Line.asked == 0)
+        func clear() { while !canvas.undoActions.isEmpty { canvas.performUndo() } }
+        clear()
 
-        // Not about marks.
-        editor.marker = MarkWords(isReady: { true }, wish: { _ in nil })
-        state.askWords = "remove the car"
-        editor.ask(state.askWords)
-        await wait { state.asksForKey }
-        check("a new picture needs a key", state.asksForKey && state.toast == nil && state.askWords == "remove the car" && Line.asked == 0)
-        state.asksForKey = false
-        await setUp(.google)
-        Line.service = { _, _ in .init(status: 402, body: json(["error": ["status": "payment_required"]])) }
-        Line.asked = 0
-        editor.ask("remove the car")
-        await wait { state.toast?.action?.title == "Set up payment" }
-        check("with a key the service is asked", Line.asked == 1 && state.toast?.message == "Google needs a payment method", state.toast?.message ?? "")
-
-        // The box says who it is for only when it is for somebody.
-        Line.asked = 0
-        editor.marker = MarkWords(isReady: { true }, wish: { $0.hasPrefix("arrow") ? .init(kind: .arrow, thing: .other) : nil }, choose: { _, _ in [0] })
-        state.askWords = ""
-        editor.askForChange()
-        check("an empty box names no model", state.askShown && !state.needsService)
-        state.askWords = "arrow on the name"
-        await wait(1) { state.needsService }
-        check("nor does it for marks", !state.needsService)
-        state.askWords = "remove the car"
-        await wait { state.needsService }
-        check("for a new picture it does", state.needsService)
-        state.askWords = ""
-        check("until the words are gone", !state.needsService)
-        state.askWords = "remove the tree"
-        editor.answer(state.askWords)
-        check("pressed too early, it looks first", state.isAsked && state.askShown)
-        await wait { state.needsService }
-        await wait(0.3) { false }
-        check("then says who it is for, and sends nothing", state.askShown && !state.isAsked && !state.isChanging && Line.asked == 0)
-        editor.answer(state.askWords)
-        await wait { state.toast?.action?.title == "Set up payment" }
-        check("and the next press sends it", !state.askShown && Line.asked == 1, "\(Line.asked)")
-
-        // With a key the service looks where the marks go.
-        nonisolated(unsafe) var said: [String: Any] = [:], sent: [String: Any] = [:], refuses = false
-        Line.service = { _, body in
-            sent = body
-            if refuses, body["generation_config"] != nil { return .init(status: 400, body: json(["error": ["message": "Unknown thinking level"]])) }
-            return .init(body: json(["status": "completed", "usage": ["total_input_tokens": 3000, "total_output_tokens": 90, "total_thought_tokens": 200], "steps": [["type": "model_output", "content": [["type": "text", "text": String(decoding: json(said), as: UTF8.self)]]]]]))
-        }
-        func text(_ line: Int, _ words: String = "") -> [String: Any] { ["line": line, "words": words] }
-        func press(_ words: String) async {
-            canvas.performUndo()
-            for _ in canvas.annotations { canvas.performUndo() }
-            state.askShown = true
-            state.askWords = words
-            editor.answer(words)
-            await wait { !state.askShown && !state.isChanging && state.toast != nil }
-        }
-        Line.asked = 0
-        // Twice the same, and one that is not there.
-        said = ["mark": "arrow", "texts": [text(0), text(1), text(2), text(1), text(77)], "things": []]
-        canvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 440, y: 70, width: 200, height: 50), color: .white))
-        let cover = canvas.annotations.last!
-        state.askShown = true
-        state.askWords = "arrow on each"
-        await wait { state.needsReader }
-        check("the box says who looks", state.needsReader && !state.needsService && AIKey.shared.kept?.reader?.id == "gemini-3-flash")
-        let count = canvas.annotations.count
-        editor.answer(state.askWords)
-        check("one press is enough, and it is said", !state.askShown && state.toast?.message == "Google is looking at the picture\u{2026}", state.toast?.message ?? "")
-        await wait { canvas.annotations.count > count }
-        let new = canvas.annotations.dropFirst(count).compactMap { $0 as? ArrowAnnotation }
-        check("an arrow where the service says", new.count == 3 && zip(new, places).allSatisfy { $1.insetBy(dx: -8, dy: -8).contains($0.endPoint) } && Line.asked == 1 && state.toast?.message == "3 arrows added", "\(new.count) \(state.toast?.message ?? "")")
-        let ask = (sent["input"] as? [[String: Any]])?.last?["text"] as? String ?? "", seen = picture(in: sent)
-        check("it gets the words and what can be read", ask.contains("arrow on each") && ask.contains("0 (450, 210): Name") && sent["model"] as? String == "gemini-3-flash" && sent["store"] as? Bool == false, String(ask.prefix(700)))
-        check("covered goes out covered", canvas.annotations.contains { $0 === cover } && seen.map { color($0, 0.675, 0.81)[0] > 240 && color($0, 0.45, 0.21)[0] < 20 } == true, "\(seen.map { color($0, 0.675, 0.81) } ?? [])")
-        check("it costs less than a cent", AIKey.shared.kept?.reader.flatMap { AIPrices.shared.cost(of: $0, .google) }.map { $0 > 0 && $0 < 0.01 } == true)
-        said = ["mark": "box", "texts": [text(0, "am")], "things": [["box": [100, 100, 300, 200]], ["box": [5, 5]]]]
+        let cover = BlurAnnotation(bounds: CGRect(x: 440, y: 70, width: 200, height: 50), color: .white)
+        canvas.addAnnotation(cover)
         refuses = true
-        await press("arrow, or rather a box")
+        looks()
+        said = ["mark": "box", "texts": [text(0, "am")], "things": [["box": [100, 100, 300, 200]], ["box": [5, 5]]]]
+        editor.ask("a box around some things")
+        await wait { canvas.annotations.count > 1 }
         let framed: [CGRect] = canvas.annotations.compactMap { ($0 as? RectangleAnnotation)?.bounds }
         let hasPart = framed.contains { $0.width < 110 && $0.minX > 300 }, hasThing = framed.contains { abs($0.midX - 120) < 3 && abs($0.midY - 400) < 3 }
-        check("it can choose another mark, a part of a line, and what has no text", framed.count == 2 && hasPart && hasThing, "\(framed)")
-        check("a model that thinks in another way is asked once more", Line.asked == 3 && sent["generation_config"] == nil, "\(Line.asked)")
+        check("it can be a part of a line, and what has no text", framed.count == 2 && hasPart && hasThing, "\(framed)")
+        check("a model that thinks in another way is asked once more", Line.asked == 2 && sent["generation_config"] == nil, "\(Line.asked)")
+        let seen = picture(in: sent)
+        check("covered goes out covered", seen.map { color($0, 0.675, 0.81)[0] > 240 && color($0, 0.45, 0.21)[0] < 20 } == true, "\(seen.map { color($0, 0.675, 0.81) } ?? [])")
         refuses = false
-        said = ["mark": "arrow", "texts": [], "things": []]
-        await press("arrow on the dog")
-        check("nothing is no mark", state.toast?.message == "Found nothing like this", state.toast?.message ?? "")
-        said = ["mark": "none", "texts": [], "things": []]
-        Line.asked = 0
-        state.hideToast()
-        state.askWords = "arrow keys in green"
-        editor.answer(state.askWords)
-        await wait { state.askShown && state.needsService }
-        check("a new picture after all: the box says it first", state.askShown && state.needsService && Line.asked == 1 && state.askWords == "arrow keys in green")
-        state.askShown = false
-        Line.service = { _, _ in .init(status: 429, body: json(["error": ["message": "Rate limit reached", "code": "rate_limit_exceeded"]])) }
-        await press("arrow on each")
-        check("what is wrong at the service is said", state.toast?.message == "Google is busy" && state.toast?.action?.title == "Try again", state.toast?.message ?? "")
-        // To cover something, it would have to go out first.
-        Line.asked = 0
-        editor.marker = MarkWords(isReady: { true }, wish: { _ in .init(kind: .blur, thing: .other) }, choose: { _, _ in [0] })
-        state.askShown = true
-        state.askWords = "hide the name"
-        await wait(1) { state.needsReader }
-        check("nobody looks at what is to be hidden", !state.needsReader && !state.needsService)
-        await press("hide the name")
-        check("it is covered here", canvas.annotations.contains { $0 is BlurAnnotation } && Line.asked == 0 && state.toast?.message == "1 covered. Please check the rest.", state.toast?.message ?? "")
-        for _ in canvas.undoActions { canvas.performUndo() }
-        Line.service = { _, _ in .init(status: 402, body: json(["error": ["status": "payment_required"]])) }
-        Line.asked = 1
+        clear()
 
-        editor.marker = MarkWords(isReady: { true }, wish: { _ in throw URLError(.unknown) })
-        editor.ask("blur the passwords")
-        await wait { state.toast?.action?.title == "Ask Google" }
-        check("when it fails, nothing goes out by itself", state.toast?.message == "This did not work" && Line.asked == 1, "\(Line.asked)")
-        state.toast?.action?.run()
+        // Not about marks: the box says who does it, and only then it is sent.
+        looks()
+        said = ["mark": "none", "texts": [], "things": []]
+        state.hideToast()
+        state.askWords = "remove the car"
+        editor.ask(state.askWords)
+        await wait { state.askShown }
+        try? await Task.sleep(for: .seconds(0.3))
+        check("for a new picture the box says it first", state.askShown && state.pictureWords == "remove the car" && state.askWords == "remove the car" && !state.isChanging && Line.asked == 1, "\(Line.asked)")
+        Line.service = { _, _ in .init(status: 402, body: json(["error": ["status": "payment_required"]])) }
+        state.askShown = false
+        editor.ask(state.askWords)
         await wait { state.toast?.action?.title == "Set up payment" }
-        check("only when somebody says so", Line.asked == 2)
-        AIKey.shared.remove()
-        editor.ask("something")
+        check("and the next press sends it", Line.asked == 2 && state.toast?.message == "Google needs a payment method", state.toast?.message ?? "")
+        looks()
+        plan(.arrow, [0])
+        editor.ask("an arrow on the car")
+        await wait { !canvas.annotations.isEmpty }
+        check("other words are looked at again", canvas.annotations.count == 1 && Line.asked == 1)
+        clear()
+
+        Line.service = { _, _ in .init(status: 429, body: json(["error": ["message": "Rate limit reached", "code": "rate_limit_exceeded"]])) }
+        editor.ask("arrow on each")
         await wait { state.toast?.action?.title == "Try again" }
-        check("when it fails, it is said", state.toast?.message == "This did not work" && !state.isChanging)
-        editor.marker = MarkWords(isReady: { true }, wish: { _ in try await Task.sleep(for: .seconds(30)); return nil })
+        check("what is wrong at the service is said", state.toast?.message == "Google is busy" && canvas.annotations.isEmpty, state.toast?.message ?? "")
+        looks()
+        said = ["mark": 3]
+        editor.ask("arrow on each")
+        await wait { state.toast?.message == "This did not work" }
+        check("an answer that makes no sense is no mark", state.toast?.message == "This did not work" && !state.isChanging && canvas.annotations.isEmpty, state.toast?.message ?? "")
+        Line.service = { _, _ in .init(seconds: 30) }
         editor.ask("something")
         state.toast?.action?.run()
         await wait(0.5) { false }
         check("Cancel stops it", state.toast == nil && !state.isChanging && canvas.annotations.isEmpty)
-        editor.window?.close()
-    }
+        AIKey.shared.remove()
+        editor.ask("something")
+        check("without a key it asks for one", state.asksForKey && !state.isChanging)
+        state.asksForKey = false
 
-    /// The model of macOS itself, where there is one. It may be wrong now and
-    /// then, and a new macOS can bring another one.
-    private static func wishes() async {
-        guard MarkWords().isReady() else { return check("this Mac has no Apple Intelligence, so nothing was tried", true) }
-        let all: [(MarkWords.Kind?, [String])] = [
-            (.arrow, ["put one arrow on each name", "point at John", "arrow to the pay button", "arrows to all dates", "coloca uma seta em cada nome", "une fl\u{E8}che sur chaque nom", "show where to click"]),
-            (.box, ["make a box around the invite button", "circle the title", "frame the photo", "red box around Submit", "faz um quadrado em volta do bot\u{E3}o"]),
-            (.highlight, ["highlight the price", "underline the title", "mark the names in yellow", "destaca o pre\u{E7}o", "markiere die Preise"]),
-            (.blur, ["blur all the emails", "hide the names", "censor the phone numbers", "black out the names", "blur Maria's email", "esconde os emails"]),
-            (.number, ["number the job titles", "numbers on the steps", "put 1 2 3 on the buttons", "numera os passos"]),
-            (nil, ["remove the car", "make the sky pink", "change the button to green", "translate it to German", "add a cat", "remove the background", "replace John with Peter", "tira o carro", "make it darker", "fix the typo"]),
-        ]
-        var wrong: [String] = []
-        for (kind, wishes) in all { for words in wishes {
-            let wish = try? await MarkWords().wish(words)
-            if wish?.kind != kind { wrong.append("\(words): \(wish?.kind.rawValue ?? "change")") }
-        } }
-        check("macOS understands nearly all wishes", wrong.count <= 3, "\(wrong)")
-        print("wishes: \(all.flatMap(\.1).count - wrong.count) of \(all.flatMap(\.1).count) understood. \(wrong)")
+        // Nobody looks for marks at OpenAI yet.
+        await setUp(.openAI)
+        Line.service = { _, _ in .init(status: 429, body: json(["error": ["message": "Rate limit reached", "code": "rate_limit_exceeded"]])) }
+        Line.asked = 0
+        editor.ask("arrow on each")
+        await wait { state.toast?.message == "OpenAI is busy" }
+        check("at OpenAI it is a new picture", Line.asked == 1 && state.toast?.message == "OpenAI is busy", state.toast?.message ?? "")
+        AIKey.shared.remove()
+        editor.window?.close()
     }
 
     /// The key: it is typed, and then the question is there.

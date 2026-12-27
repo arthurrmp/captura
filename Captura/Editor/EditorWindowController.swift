@@ -191,7 +191,6 @@ final class EditorWindowController: NSWindowController {
         state.backgroundPadding = min(128, max(16, preferences.backgroundPadding))
         canvasView.backgroundPadding = CGFloat(state.backgroundPadding)
 
-        state.$askShown.combineLatest(state.$askWords).sink { [weak self] in self?.understand($1, isShown: $0) }.store(in: &cancellables)
         state.onNewKey = { [weak self] in if self?.state.askShown == false { self?.askForChange() } }
         state.makeBackdrop = { [weak self] in self.map { Self.small($0.canvasView.pictureForBackground, side: 480, quality: .high) } }
         state.glow = Self.glow(canvasView.image)
@@ -260,7 +259,7 @@ final class EditorWindowController: NSWindowController {
             hideDetails: { [weak self] in self?.hideDetails() },
             translate: { [weak self] in self?.translateCapture() },
             ask: { [weak self] in self?.askForChange() },
-            performAsk: { [weak self] in self?.answer($0) },
+            performAsk: { [weak self] in self?.ask($0) },
             performTranslate: { [weak self] source, target in
                 self?.performTranslate(source: source, target: target)
             }
@@ -890,11 +889,6 @@ final class EditorWindowController: NSWindowController {
         init(_ image: NSImage, _ words: String) { (self.image, self.words) = (image, words) }
     }
     private var goingOn: Change?
-    /// Tests put their own in.
-    var marker = MarkWords.usual { didSet { understood = nil } }
-    /// What the words in the box are for. No wish: a new picture.
-    private var understood: (words: String, wish: MarkWords.Wish?)?
-    private var understanding: Task<Void, Never>?
     /// The disk was full before the change, so there is nothing to keep of it.
     private var lacksOriginal = false
 
@@ -903,13 +897,13 @@ final class EditorWindowController: NSWindowController {
 
     func askForChange() {
         guard goingOn == nil else { return }
-        guard AIKey.shared.kept != nil || marker.isReady() else { return state.asksForKey = true }
+        guard let kept = AIKey.shared.kept else { return state.asksForKey = true }
         state.hasMarks = canvasView.annotations.contains { !($0 is BlurAnnotation) }
         state.askShown.toggle()
         guard state.askShown else { return }
         Task { await AIKey.shared.look() }
         // Reading takes a second or two, and so does writing.
-        if marker.isReady() { _ = readForMarks() }
+        if kept.service.findsPlaces { _ = readForMarks() }
     }
 
     /// What can be read in the picture now, as people see it: nothing is marked
@@ -934,115 +928,55 @@ final class EditorWindowController: NSWindowController {
         return pageReading
     }
 
-    /// While people write, as soon as they stop for a moment.
-    private func understand(_ typed: String, isShown: Bool) {
-        understanding?.cancel()
-        state.isAsked = false
-        let words = typed.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isShown, !words.isEmpty, marker.isReady() else { return (state.needsService, state.needsReader) = (isShown && !words.isEmpty, false) }
-        if let understood, understood.words == words { return showWho(for: understood.wish) }
-        // "Put a" can still become anything.
-        let isShort = words.split(separator: " ").count < 3
-        understanding = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(isShort ? 1_500 : 500))
-            guard !Task.isCancelled else { return }
-            await self?.understand(words)
-        }
-    }
-
-    private func understand(_ words: String) async {
-        let answer: MarkWords.Wish??
-        do { answer = .some(try await marker.wish(words)) } catch { answer = nil }
-        guard !Task.isCancelled else { return }
-        understood = answer.map { (words, $0) }
-        if let answer { showWho(for: answer) } else { (state.needsService, state.needsReader) = (false, false) }
-    }
-
-    private func showWho(for wish: MarkWords.Wish?) { (state.needsService, state.needsReader) = (wish == nil, wish.map { $0.kind != .blur } ?? false) }
-
-    /// "Change" in the box. No picture is changed by a service before the box has
-    /// said which one, and what it costs: then it stays open for that.
-    func answer(_ words: String) {
-        func go() {
-            state.askShown = false
-            ask(words)
-        }
-        guard marker.isReady(), !state.needsService, understood?.words != words else { return go() }
-        understanding?.cancel()
-        state.isAsked = true
-        understanding = Task { [weak self] in
-            await self?.understand(words)
-            guard let self, !Task.isCancelled else { return }
-            state.isAsked = false
-            if !state.needsService || AIKey.shared.kept == nil { go() }
-        }
-    }
-
-    private enum Answer: Sendable {
-        case marks(MarkWords.Kind, [MarkWords.Target])
-        /// Not about marks: a new picture. `isNews` when the box said marks.
-        case picture(isNews: Bool)
-    }
-
-    /// Marks are drawn here. With a key the service looks where they go, and
-    /// without one the model of macOS does. Everything else is a new picture.
+    /// The service looks at the picture and says where the marks go, for less
+    /// than a cent, and they are drawn here. When the picture itself should
+    /// change, that costs more: then the box says first who does it, and for how
+    /// much.
     func ask(_ words: String) {
         guard goingOn == nil else { return }
-        let marker = marker, isReady = marker.isReady(), kept = AIKey.shared.kept, reader = kept?.reader
-        guard isReady || reader != nil else { return change(words) }
-        let known = understood.flatMap { $0.words == words ? $0 : nil }, staysHere = reader == nil || known?.wish?.kind == .blur
+        guard let kept = AIKey.shared.kept else { return state.asksForKey = true }
+        guard kept.service.findsPlaces, state.pictureWords != words else { return change(words) }
         // What it finds a moment later would go out without a cover.
-        guard staysHere || detailSearch == nil else { return state.showToast(icon: "eye.slash", "Private details are still being hidden", seconds: 5) }
+        guard detailSearch == nil else { return state.showToast(icon: "eye.slash", "Private details are still being hidden", seconds: 5) }
         canvasView.commitTextEditing()
         takeOpenCrop()
-        guard let reading = readForMarks() else { return change(words) }
-        let request = Change(canvasView.image, words)
+        guard let reading = readForMarks() else { return }
+        let request = Change(canvasView.image, words), picture = reading.page.picture
         // It may have failed, and then the next one reads again.
         pageReading = nil
         goingOn = request
         state.isChanging = true
-        let looks = kept.flatMap { staysHere || known?.wish == nil ? nil : "\($0.service.name) is looking at the picture\u{2026}" }
-        state.showToast(icon: EditorState.Toast.busy, looks ?? "Working on it\u{2026}", stays: true, action: .init(title: "Cancel") { [weak self] in
+        state.showToast(icon: EditorState.Toast.busy, "\(kept.service.name) is looking at the picture\u{2026}", stays: true, action: .init(title: "Cancel") { [weak self] in
             guard self?.stopChange() == true else { return }
             self?.state.hideToast()
         })
         request.message = state.toast
         showWhatGoesOn()
         request.task = Task { [weak self] in
-            let work = Task.detached(priority: .userInitiated) { () -> (Answer, AIPrices.Use?) in
-                let wish = known == nil && isReady ? try await marker.wish(words) : known?.wish
-                if isReady, wish == nil { return (.picture(isNews: false), nil) }
-                let lines = try await reading.lines.value
-                if let wish, reader == nil || wish.kind == .blur { return (.marks(wish.kind, try await marker.targets(for: words, wish, in: lines)), nil) }
-                guard let reader else { return (.picture(isNews: false), nil) }
-                let picture = reading.page.picture, things = MarkWords.things(in: lines)
-                let (places, use) = try await PictureAI.places(for: words, on: picture, lines: things.map(\.all), model: reader.id, key: AIKey.shared.read())
-                guard let kind = places.kind else { return (.picture(isNews: isReady), use) }
-                return (.marks(kind, MarkWords.targets(of: places, in: things, size: CGSize(width: picture.width, height: picture.height))), use)
+            let work = Task.detached(priority: .userInitiated) { () -> (kind: MarkWords.Kind, targets: [MarkWords.Target])? in
+                let key = try await AIKey.shared.read(), known = kept.reader
+                // The list that was kept can be from before Captura looked for this one.
+                let new = known == nil ? try await PictureAI.models(of: kept.service, key: key).reader : nil
+                guard let model = (known ?? new)?.id else { throw PictureAI.Problem.noModel }
+                let things = MarkWords.things(in: try await reading.lines.value)
+                let places = try await PictureAI.places(for: words, on: picture, lines: things.map(\.all), model: model, key: key)
+                return places.kind.map { ($0, MarkWords.targets(of: places, in: things, size: CGSize(width: picture.width, height: picture.height))) }
             }
             let answer = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
             guard let self, goingOn === request else { return }
             stopChange()
             state.hideToast()
-            if let kept, let reader, case .success((_, let use)) = answer { AIPrices.shared.learn(use, reader, kept.service) }
             switch answer {
-            case .success((.marks(let kind, let targets), _)): draw(kind, on: targets, of: reading.page.picture, words)
-            // For a new picture people pay, so the box says it first.
-            case .success((.picture(let isNews), _)):
-                guard kept != nil else { return state.asksForKey = true }
-                guard isNews else { return change(words) }
-                understood = (words, nil)
+            case .success(let found?): draw(found.kind, on: found.targets, of: picture, words)
+            case .success(nil):
+                state.pictureWords = words
                 if !state.askShown { askForChange() }
             case .failure(let error):
-                if let kept, let problem = error as? PictureAI.Problem, problem != .other("") {
-                    guard problem == .modelGone else { return changeFailed(problem, kept.service) }
-                    Task { await AIKey.shared.look(again: true) }
-                }
-                // It may have been "blur the passwords", so nothing goes out by itself.
-                let asks = error is PictureAI.Problem ? nil : kept
-                state.showToast(icon: "exclamationmark.triangle", "This did not work", seconds: 12, action: .init(title: asks.map { "Ask \($0.service.name)" } ?? "Try again") { [weak self] in
-                    guard let self else { return }
-                    if asks != nil { change(words) } else if !state.askShown { askForChange() }
+                let problem = error as? PictureAI.Problem ?? .other("")
+                if problem == .modelGone { Task { await AIKey.shared.look(again: true) } }
+                guard problem == .other("") || problem == .modelGone else { return changeFailed(problem, kept.service) }
+                state.showToast(icon: "exclamationmark.triangle", "This did not work", seconds: 12, action: .init(title: "Try again") { [weak self] in
+                    if self?.state.askShown == false { self?.askForChange() }
                 })
             }
         }
@@ -1050,7 +984,7 @@ final class EditorWindowController: NSWindowController {
 
     private func draw(_ kind: MarkWords.Kind, on targets: [MarkWords.Target], of picture: CGImage, _ words: String) {
         guard !targets.isEmpty else {
-            return state.showToast(icon: "text.magnifyingglass", AIKey.shared.kept?.reader == nil || kind == .blur ? "Found no text for this" : "Found nothing like this", seconds: 6, action: .init(title: "Try again") { [weak self] in
+            return state.showToast(icon: "text.magnifyingglass", "Found nothing like this", seconds: 6, action: .init(title: "Try again") { [weak self] in
                 if self?.state.askShown == false { self?.askForChange() }
             })
         }

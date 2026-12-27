@@ -465,8 +465,19 @@ enum Gallery {
         framed.window?.close()
     }
 
-    /// Marks that somebody asked for with words. The model of macOS chooses, if
-    /// this Mac has it.
+    /// The service of `AITests` chooses the lines that fit, out of the question
+    /// that it gets.
+    private static func answers(_ kind: MarkWords.Kind?, _ fits: @escaping @Sendable (String) -> Bool = { _ in false }) {
+        AITests.Line.service = { _, body in
+            let ask = (body["input"] as? [[String: Any]])?.last?["text"] as? String ?? ""
+            let lines = ask.split(separator: "\n").compactMap { $0.firstMatch(of: /^(\d+) \(\d+, \d+\): (.*)$/) }.filter { fits(String($0.output.2)) }
+            let said: [String: Any] = ["mark": kind?.rawValue ?? "none", "texts": lines.map { ["line": Int($0.output.1)!, "words": ""] }, "things": []]
+            let text = String(decoding: try! JSONSerialization.data(withJSONObject: said), as: UTF8.self)
+            return .init(body: try! JSONSerialization.data(withJSONObject: ["steps": [["type": "model_output", "content": [["type": "text", "text": text]]]]]), seconds: 0.5)
+        }
+    }
+
+    /// Marks that somebody asked for with words.
     private static func words(_ state: AppState) async {
         let size = NSSize(width: 960, height: 560)
         let people = [("Maria Santos", "maria.santos@example.com", "Designer"), ("John Miller", "john@example.com", "Developer"), ("Aiko Tanaka", "aiko.t@example.com", "Product manager"), ("Tom Becker", "tom@example.com", "Support")]
@@ -498,41 +509,36 @@ enum Gallery {
         editor.showWindow(nil)
         guard let window = editor.window else { return }
         await wait(0.6)
-        let real = MarkWords()
+        await AITests.setUp(.google)
         let wishes: [(name: String, words: String, kind: MarkWords.Kind, fits: @Sendable (String) -> Bool)] = [
             ("arrow", "put one arrow on each name", .arrow, { line in people.contains { line.contains($0.0) } }), ("blur", "blur all the emails", .blur, { $0.contains("@") }),
             ("number", "number the names", .number, { line in people.contains { line.contains($0.0) } }), ("highlight", "highlight the price", .highlight, { $0.contains("$") }),
             ("box", "put a box around the invite button", .box, { $0.contains("Invite") }), ("roles", "point at the job titles", .arrow, { line in people.contains { $0.2 == line } }),
         ]
         for wish in wishes {
-            // As it should be, when macOS has no model on this Mac.
-            editor.marker = real.isReady() ? real : MarkWords(isReady: { true }, wish: { _ in .init(kind: wish.kind, thing: .other) }, choose: { _, texts in texts.indices.filter { wish.fits(texts[$0]) } })
+            answers(wish.kind, wish.fits)
             if wish.name == "arrow" {
                 editor.askForChange()
                 look.askWords = wish.words
                 await wait(0.7)
                 await picture("words-0-question", around: window.frame.insetBy(dx: -40, dy: -40))
-                // With a key: only this one is for the service.
-                await AITests.setUp(.google)
-                for (name, words) in [("empty", ""), ("mark", wish.words), ("change", "remove the invite button")] {
-                    look.askWords = words
-                    await wait(2.2)
-                    await picture("words-0-key-\(name)", around: window.frame.insetBy(dx: -40, dy: -40))
-                }
-                AIKey.shared.remove()
+                look.askWords = "remove the invite button"
+                look.pictureWords = look.askWords
+                await wait(0.4)
+                await picture("words-0-picture", around: window.frame.insetBy(dx: -40, dy: -40))
                 look.askShown = false
                 await wait(0.4)
             }
-            let start = Date()
             editor.ask(wish.words)
             for _ in 0..<400 where look.toast?.icon == EditorState.Toast.busy { await wait(0.05) }
-            print("words: \(wish.words): \(look.toast?.message ?? "nothing said"), \(String(format: "%.1f", Date().timeIntervalSince(start))) s, \(real.isReady() ? "macOS" : "made up")")
+            print("words: \(wish.words): \(look.toast?.message ?? "nothing said")")
             await wait(0.5)
             await picture("words-\(wish.name)", around: window.frame.insetBy(dx: -40, dy: -40))
             editor.testCanvas.performUndo()
         }
         window.close()
         await crowded(state)
+        AIKey.shared.remove()
     }
 
     /// Little room, a long sentence, and buttons of every shape.
@@ -566,12 +572,16 @@ enum Gallery {
         let editor = EditorWindowController(image: page, ocrService: OCRService(), preferences: state.preferences, copiesOnOpen: false), look = editor.testState
         editor.window?.setContentSize(NSSize(width: 1160, height: 860))
         editor.showWindow(nil)
-        let real = MarkWords()
-        guard let window = editor.window, real.isReady() else { return }
+        guard let window = editor.window else { return }
         await wait(0.6)
-        for (index, wishes) in [["arrow on each name", "box around the payment error", "box around the continue button", "box around new project", "highlight the total price"], ["number the names", "arrow to the payment error", "arrow to continue", "blur the prices", "highlight the date"], ["arrow on each name", "number the names", "blur Maria's email"]].enumerated() {
-            for words in wishes {
-                editor.marker = real
+        let isName: @Sendable (String) -> Bool = { people.contains($0) }
+        let all: [[(String, MarkWords.Kind, @Sendable (String) -> Bool)]] = [
+            [("arrow on each name", .arrow, isName), ("box around the payment error", .box, { $0.hasPrefix("Your payment") }), ("box around the continue button", .box, { $0 == "Continue" }), ("box around new project", .box, { $0.contains("New project") }), ("highlight the total price", .highlight, { $0.hasPrefix("Total") })],
+            [("number the names", .number, isName), ("arrow to the payment error", .arrow, { $0.hasPrefix("Your payment") }), ("arrow to continue", .arrow, { $0 == "Continue" }), ("blur the prices", .blur, { $0.contains("$") })],
+        ]
+        for (index, wishes) in all.enumerated() {
+            for (words, kind, fits) in wishes {
+                answers(kind, fits)
                 editor.ask(words)
                 for _ in 0..<400 where look.toast?.icon == EditorState.Toast.busy { await wait(0.05) }
                 print("words: crowded: \(words): \(look.toast?.message ?? "nothing said")")
