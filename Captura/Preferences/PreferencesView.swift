@@ -471,7 +471,7 @@ struct ShortcutAction: Identifiable {
 
     /// The one that leads to everything.
     static let main = ShortcutAction(
-        title: "Take a screenshot", icon: "camera",
+        title: "Capture", icon: "camera",
         detail: "Drag over an area or click a window. Press it again for the whole screen. Video, Scroll and Text are in the bar at the bottom.", path: \.areaHotkey
     )
     /// The same as the main one. Only for who has keys for it from before.

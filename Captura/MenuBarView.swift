@@ -26,7 +26,7 @@ struct MenuBarView: View {
             }
 
             VStack(spacing: 8) {
-                BigRow(title: "Take a screenshot", detail: "Area, window, video or text", shortcut: keys(\.areaHotkey), icon: "camera.fill") { capture(appState.startPhoto) }
+                BigRow(title: "Capture", detail: "Screenshot, video or text", shortcut: keys(\.areaHotkey), icon: "camera.fill") { capture(appState.startPhoto) }
                 record
             }
 
