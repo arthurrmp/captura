@@ -205,8 +205,10 @@ Never put squarish corners on a one-row glass bar.
 - **The person's own key, or nothing.** `PictureAI` is the only code that sends a picture
   anywhere. Without a key (`AIKey`) it cannot, and a sheet asks for one with where to
   get it and who is paid. The key is in the keychain, never in the settings or in an address.
-- **One question: "What should change?"** No sliders. The popover says every time where the
-  picture goes, and which model does it.
+- **One question: "What should change?"** No sliders. The popover names a model and its price
+  only when the words need one (`understand`): not while it is empty, and not for marks. But
+  always before a picture goes out. Who presses "Change" sooner than that is known sees it
+  first, and presses again.
 - **What is a mark stays a mark** (`MarkWords`). "Put an arrow on each name" needs no new
   picture: the model of macOS says which mark and which lines, and Captura draws them. No key,
   no price, nothing leaves the Mac, and one undo takes all of them away. It never gets to say

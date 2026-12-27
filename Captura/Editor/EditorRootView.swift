@@ -129,6 +129,11 @@ final class EditorState: ObservableObject {
     /// The words stay until the change is there.
     @Published var askShown = false
     @Published var askWords = ""
+    /// The words are for the service, not for marks: only then does the box say
+    /// which model it is, and what it costs.
+    @Published var needsService = false
+    /// "Change" was pressed before that was known.
+    @Published var isAsked = false
     @Published var asksForKey = false
     var onNewKey: () -> Void = {}
     /// The service does not see these.

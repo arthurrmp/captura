@@ -5,6 +5,7 @@ struct AskPopover: View {
     @ObservedObject var state: EditorState
     @ObservedObject private var key = AIKey.shared
     @ObservedObject private var prices = AIPrices.shared
+    /// Closes this, unless there is something to say first.
     let onAsk: (String) -> Void
     @FocusState private var isWriting: Bool
 
@@ -26,26 +27,25 @@ struct AskPopover: View {
                 .focused($isWriting)
                 .onSubmit(send)
                 .inkField()
-            if state.hasMarks, let kept {
+            if state.needsService, state.hasMarks, let kept {
                 Text("\(kept.service.name) does not see your arrows and text.").font(.system(size: 12)).foregroundStyle(Design.quiet)
             }
             HStack(spacing: 8) {
-                if let kept {
+                if state.needsService, let kept {
                     InkMenu(label: "AI model", options: key.options, selection: $key.choice, shown: AIKey.named(kept.model.shortTitle, prices.price(of: kept.model, kept.service)))
                 }
                 Spacer(minLength: 0)
                 Button("Change", action: send)
                     .buttonStyle(.ink)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(words.isEmpty)
+                    .disabled(words.isEmpty || state.isAsked)
             }
         }
         .onAppear { isWriting = true }
     }
 
     private func send() {
-        guard !words.isEmpty else { return }
-        state.askShown = false
+        guard !words.isEmpty, !state.isAsked else { return }
         onAsk(words)
     }
 }

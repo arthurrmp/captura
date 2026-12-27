@@ -512,6 +512,14 @@ enum Gallery {
                 look.askWords = wish.words
                 await wait(0.7)
                 await picture("words-0-question", around: window.frame.insetBy(dx: -40, dy: -40))
+                // With a key: only this one is for the service.
+                await AITests.setUp(.google)
+                for (name, words) in [("empty", ""), ("mark", wish.words), ("change", "remove the invite button")] {
+                    look.askWords = words
+                    await wait(2.2)
+                    await picture("words-0-key-\(name)", around: window.frame.insetBy(dx: -40, dy: -40))
+                }
+                AIKey.shared.remove()
                 look.askShown = false
                 await wait(0.4)
             }

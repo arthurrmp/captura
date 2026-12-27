@@ -690,6 +690,37 @@ enum AITests {
         await wait { state.toast?.action?.title == "Set up payment" }
         check("with a key the service is asked", Line.asked == 1 && state.toast?.message == "Google needs a payment method", state.toast?.message ?? "")
 
+        // The box says who it is for only when it is for somebody.
+        Line.asked = 0
+        editor.marker = MarkWords(isReady: { true }, wish: { $0.hasPrefix("arrow") ? .init(kind: .arrow, thing: .other) : nil }, choose: { _, _ in [0] })
+        state.askWords = ""
+        editor.askForChange()
+        check("an empty box names no model", state.askShown && !state.needsService)
+        state.askWords = "arrow on the name"
+        await wait(1) { state.needsService }
+        check("nor does it for marks", !state.needsService)
+        state.askWords = "remove the car"
+        await wait { state.needsService }
+        check("for a new picture it does", state.needsService)
+        state.askWords = ""
+        check("until the words are gone", !state.needsService)
+        state.askWords = "remove the tree"
+        editor.answer(state.askWords)
+        check("pressed too early, it looks first", state.isAsked && state.askShown)
+        await wait { state.needsService }
+        await wait(0.3) { false }
+        check("then says who it is for, and sends nothing", state.askShown && !state.isAsked && !state.isChanging && Line.asked == 0)
+        editor.answer(state.askWords)
+        await wait { state.toast?.action?.title == "Set up payment" }
+        check("and the next press sends it", !state.askShown && Line.asked == 1, "\(Line.asked)")
+        let before = canvas.annotations.count
+        state.askShown = true
+        state.askWords = "arrow on the name"
+        editor.answer(state.askWords)
+        await wait { canvas.annotations.count > before }
+        check("marks need only one press", !state.askShown && canvas.annotations.count == before + 1 && Line.asked == 1)
+        canvas.performUndo()
+
         editor.marker = MarkWords(isReady: { true }, wish: { _ in throw URLError(.unknown) })
         editor.ask("blur the passwords")
         await wait { state.toast?.action?.title == "Ask Google" }

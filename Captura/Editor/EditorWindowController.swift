@@ -191,6 +191,7 @@ final class EditorWindowController: NSWindowController {
         state.backgroundPadding = min(128, max(16, preferences.backgroundPadding))
         canvasView.backgroundPadding = CGFloat(state.backgroundPadding)
 
+        state.$askShown.combineLatest(state.$askWords).sink { [weak self] in self?.understand($1, isShown: $0) }.store(in: &cancellables)
         state.onNewKey = { [weak self] in if self?.state.askShown == false { self?.askForChange() } }
         state.makeBackdrop = { [weak self] in self.map { Self.small($0.canvasView.pictureForBackground, side: 480, quality: .high) } }
         state.glow = Self.glow(canvasView.image)
@@ -259,7 +260,7 @@ final class EditorWindowController: NSWindowController {
             hideDetails: { [weak self] in self?.hideDetails() },
             translate: { [weak self] in self?.translateCapture() },
             ask: { [weak self] in self?.askForChange() },
-            performAsk: { [weak self] in self?.ask($0) },
+            performAsk: { [weak self] in self?.answer($0) },
             performTranslate: { [weak self] source, target in
                 self?.performTranslate(source: source, target: target)
             }
@@ -890,7 +891,10 @@ final class EditorWindowController: NSWindowController {
     }
     private var goingOn: Change?
     /// Tests put their own in.
-    var marker = MarkWords.usual
+    var marker = MarkWords.usual { didSet { understood = nil } }
+    /// What the words in the box are for. No wish: a new picture.
+    private var understood: (words: String, wish: MarkWords.Wish?)?
+    private var understanding: Task<Void, Never>?
     /// The disk was full before the change, so there is nothing to keep of it.
     private var lacksOriginal = false
 
@@ -930,6 +934,48 @@ final class EditorWindowController: NSWindowController {
         return pageReading
     }
 
+    /// While people write, as soon as they stop for a moment.
+    private func understand(_ typed: String, isShown: Bool) {
+        understanding?.cancel()
+        state.isAsked = false
+        let words = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isShown, !words.isEmpty, marker.isReady() else { return state.needsService = isShown && !words.isEmpty }
+        if let understood, understood.words == words { return state.needsService = understood.wish == nil }
+        // "Put a" can still become anything.
+        let isShort = words.split(separator: " ").count < 3
+        understanding = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(isShort ? 1_500 : 500))
+            guard !Task.isCancelled else { return }
+            await self?.understand(words)
+        }
+    }
+
+    private func understand(_ words: String) async {
+        let answer: MarkWords.Wish??
+        do { answer = .some(try await marker.wish(words)) } catch { answer = nil }
+        guard !Task.isCancelled else { return }
+        understood = answer.map { (words, $0) }
+        state.needsService = answer.map { $0 == nil } ?? false
+    }
+
+    /// "Change" in the box. Nothing goes to a service before the box has said
+    /// which one, and what it costs: then it stays open for that.
+    func answer(_ words: String) {
+        func go() {
+            state.askShown = false
+            ask(words)
+        }
+        guard marker.isReady(), !state.needsService, understood?.words != words else { return go() }
+        understanding?.cancel()
+        state.isAsked = true
+        understanding = Task { [weak self] in
+            await self?.understand(words)
+            guard let self, !Task.isCancelled else { return }
+            state.isAsked = false
+            if !state.needsService || AIKey.shared.kept == nil { go() }
+        }
+    }
+
     /// Marks on text are drawn here, for nothing. Everything else is for the
     /// service of the person.
     func ask(_ words: String) {
@@ -938,7 +984,7 @@ final class EditorWindowController: NSWindowController {
         canvasView.commitTextEditing()
         takeOpenCrop()
         guard let reading = readForMarks() else { return change(words) }
-        let request = Change(canvasView.image, words), marker = marker
+        let request = Change(canvasView.image, words), marker = marker, known = understood.flatMap { $0.words == words ? $0 : nil }
         // It may have failed, and then the next one reads again.
         pageReading = nil
         goingOn = request
@@ -951,7 +997,7 @@ final class EditorWindowController: NSWindowController {
         showWhatGoesOn()
         request.task = Task { [weak self] in
             let work = Task.detached(priority: .userInitiated) { () -> (kind: MarkWords.Kind, targets: [MarkWords.Target])? in
-                guard let wish = try await marker.wish(words) else { return nil }
+                guard let wish = known == nil ? try await marker.wish(words) : known?.wish else { return nil }
                 return (wish.kind, try await marker.targets(for: words, wish, in: try await reading.lines.value))
             }
             let answer = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
