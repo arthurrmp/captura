@@ -1154,7 +1154,7 @@ enum RegressionTests {
     private static func toolbar(_ editor: EditorWindowController, beside other: EditorWindowController) async {
         func buttons(_ editor: EditorWindowController) -> [EditorToolButton] { editor.window?.toolbar?.items.compactMap { $0.view as? EditorToolButton } ?? [] }
         func button(_ name: String) -> EditorToolButton? { buttons(editor).first { $0.name == name } }
-        let all = ["Undo", "Redo", "Copy text", "Remove background", "Edit with AI", "Hide private details", "Translate", "Open QR code", "Save", "Share"], state = editor.testState
+        let all = ["Undo", "Redo", "Copy text", "Remove background", "Hide private details", "Translate", "Open QR code", "Save", "Share"], state = editor.testState
         check("the toolbar has its buttons, and one for the code", buttons(editor).map(\.name) == all && buttons(editor).allSatisfy { $0.hint.text == $0.name || $0.name == "Remove background" }, "\(buttons(editor).map(\.name))")
         check("but not in another window", buttons(other).map(\.name) == all.filter { $0 != "Open QR code" })
         let isRight = button("Undo")?.isEnabled == false && button("Redo")?.isEnabled == true
@@ -1171,6 +1171,14 @@ enum RegressionTests {
         state.isSubjectLifted = false
         state.qrPayload = nil
         check("the code is gone, and so is its button", buttons(editor).map(\.name) == all.filter { $0 != "Open QR code" } && button("Translate")?.isLast == true)
+        // Without a key there is nothing to press.
+        let count = editor.window?.toolbar?.items.count ?? 0
+        await AITests.setUp(.google)
+        let new = ["Undo", "Redo", "Edit with AI"] + all.dropFirst(2).filter { $0 != "Open QR code" }, items = editor.window?.toolbar?.items ?? []
+        let place = items.firstIndex { ($0.view as? EditorToolButton)?.name == "Edit with AI" } ?? 0
+        check("with a key the button for AI is there, the first and alone, in every window", buttons(editor).map(\.name) == new && buttons(other).map(\.name) == new && items.count == count + 2 && items[place + 1].itemIdentifier == .space, "\(items.map(\.itemIdentifier.rawValue))")
+        AIKey.shared.remove()
+        check("and gone with the key", buttons(editor).map(\.name) == all.filter { $0 != "Open QR code" } && editor.window?.toolbar?.items.count == count)
     }
 
     private static func covers(_ preferences: Preferences) async {

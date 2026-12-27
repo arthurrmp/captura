@@ -25,7 +25,7 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSPopoverDelegate {
     private lazy var redo = EditorToolButton("Redo", "arrow.uturn.forward", "\u{21E7}\u{2318}Z", isLast: true) { [actions] _ in actions.redo() }
     private lazy var text = EditorToolButton("Copy text", "text.viewfinder", "\u{2318}R", isFirst: true) { [actions] _ in actions.ocr() }
     private lazy var lift = EditorToolButton("Remove background", "person.and.background.dotted", "\u{2318}U") { [actions] _ in actions.liftSubject() }
-    private lazy var ask = EditorToolButton("Edit with AI", "sparkles", "\u{2318}E") { [actions] _ in actions.ask() }
+    private lazy var ask = EditorToolButton("Edit with AI", "sparkles", "\u{2318}E", isFirst: true, isLast: true) { [actions] _ in actions.ask() }
     private lazy var hide = EditorToolButton("Hide private details", "eye.slash", "\u{2318}F") { [actions] _ in actions.hideDetails() }
     private lazy var translate = EditorToolButton("Translate", "translate", "\u{2318}T", isLast: true) { [actions] _ in actions.translate() }
     private lazy var code = EditorToolButton("Open QR code", "qrcode", "\u{2318}O", isLast: true) { [actions] _ in actions.openQR() }
@@ -51,6 +51,7 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSPopoverDelegate {
             self?.lift.isEnabled = canLift || isLifted
             self?.lift.hint.text = isLifted ? "Restore background" : canLift ? "Remove background" : "No person or thing to cut out"
         }.store(in: &cancellables)
+        AIKey.shared.$kept.map { $0 != nil }.removeDuplicates().sink { [weak self] in self?.show(ask: $0) }.store(in: &cancellables)
         state.$isChanging.removeDuplicates().sink { [weak self] in self?.ask.isEnabled = !$0 }.store(in: &cancellables)
         state.$qrPayload.map { $0 != nil }.removeDuplicates().sink { [weak self] in self?.show(code: $0) }.store(in: &cancellables)
         state.$translationPickerShown.removeDuplicates().sink { [weak self] in self?.show(languages: $0) }.store(in: &cancellables)
@@ -63,6 +64,20 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSPopoverDelegate {
         translate.isLast = !isThere
         if let old { toolbar.removeItem(at: old) } else if let place = toolbar.items.firstIndex(where: { $0.view === translate }) {
             toolbar.insertItem(withItemIdentifier: .init(code.name), at: place + 1)
+        }
+    }
+
+    /// Only for people who have a key. The others can add one in Settings.
+    private func show(ask isThere: Bool) {
+        let old = toolbar.items.firstIndex { $0.view === ask }
+        guard isThere != (old != nil) else { return }
+        if let old {
+            if state.askShown { state.askShown = false }
+            // With the space behind it.
+            for _ in 0..<2 { toolbar.removeItem(at: old) }
+        } else if let place = toolbar.items.firstIndex(where: { $0.view === text }) {
+            toolbar.insertItem(withItemIdentifier: .space, at: place)
+            toolbar.insertItem(withItemIdentifier: .init(ask.name), at: place)
         }
     }
 
@@ -113,15 +128,15 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSPopoverDelegate {
 
     // MARK: - What macOS asks for
 
-    private var groups: [[EditorToolButton]] { [[undo, redo], [text, lift, ask, hide, translate], [save, share]] }
+    private var groups: [[EditorToolButton]] { [[undo, redo], [text, lift, hide, translate], [save, share]] }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         let names = groups.map { $0.map { NSToolbarItem.Identifier($0.name) } }
-        return names[0] + [.flexibleSpace] + names[1] + [.space] + names[2] + [.space, Self.copy]
+        return names[0] + [.flexibleSpace] + (AIKey.shared.kept == nil ? [] : [.init(ask.name), .space]) + names[1] + [.space] + names[2] + [.space, Self.copy]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar) + [.init(code.name)]
+        toolbarDefaultItemIdentifiers(toolbar) + [.init(code.name), .init(ask.name)]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
@@ -133,7 +148,7 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSPopoverDelegate {
             item.style = .prominent
             item.backgroundTintColor = NSColor(Design.ink)
             item.view = CopyHost(rootView: CopyButton(hint: "Copy the picture", action: actions.copy))
-        } else if let button = (groups.joined() + [code]).first(where: { $0.name == identifier.rawValue }) {
+        } else if let button = (groups.joined() + [code, ask]).first(where: { $0.name == identifier.rawValue }) {
             item.label = button.name
             item.isNavigational = button === undo || button === redo
             item.view = button

@@ -205,6 +205,8 @@ Never put squarish corners on a one-row glass bar.
 - **The person's own key, or nothing.** `PictureAI` is the only code that sends a picture
   anywhere. Without a key (`AIKey`) it cannot, and a sheet asks for one with where to
   get it and who is paid. The key is in the keychain, never in the settings or in an address.
+- **Its button is only there with a key**, the first of the tools and in a group of its own.
+  Without one, a key is added in Settings, and ⌘E asks for it, too.
 - **One question: "What should change?"** No sliders, and no model before one is needed: nobody
   knows that before somebody has looked at the picture.
 - **What is a mark stays a mark** (`MarkWords`). "Put an arrow on each name" needs no new
