@@ -11,8 +11,16 @@ final class AIKey: ObservableObject {
         let service: PictureAI.Service
         /// The last four letters, so that people know which one it is.
         let ending: String
+        /// What the service had when it was asked last.
         var models: [PictureAI.Model]
-        var model: String
+        /// Nil: always the newest.
+        fileprivate(set) var choice: PictureAI.Model?
+        /// The person typed the name, so it does not have to be in the list.
+        fileprivate(set) var isTyped = false
+
+        var model: PictureAI.Model { choice ?? PictureAI.newest(models) ?? .init(id: "", title: "") }
+
+        fileprivate mutating func choose(_ model: PictureAI.Model?, isTyped: Bool = false) { (choice, self.isTyped) = (model, isTyped) }
     }
 
     /// Nil without a key.
@@ -20,9 +28,45 @@ final class AIKey: ObservableObject {
         didSet { UserDefaults.captura.set(kept.flatMap { try? JSONEncoder().encode($0) }, forKey: "aiKey") }
     }
 
-    var model: String {
-        get { kept?.model ?? "" }
-        set { kept?.model = newValue }
+    /// The id of what somebody chose. Nil: always the newest.
+    var choice: String? {
+        get { kept?.choice?.id }
+        set { kept?.choose(kept?.models.first { $0.id == newValue }) }
+    }
+
+    /// For one that is not in the list.
+    func choose(named typed: String) {
+        let id = Self.clean(typed).replacingOccurrences(of: "models/", with: "")
+        guard !id.isEmpty, kept != nil else { return }
+        if kept?.models.contains(where: { $0.id == id }) == true { choice = id } else { kept?.choose(.init(id: id, title: PictureAI.title(id)), isTyped: true) }
+    }
+
+    // MARK: - Which models there are
+
+    private var lastLook = Date.distantPast
+    /// The service still had them in its list, but not any more when asked.
+    private var gone = Set<String>()
+
+    /// Asks the service again, whenever somebody is about to see the list. When
+    /// that does not work, the last one is still there.
+    func look(again: Bool = false) async {
+        guard let old = kept, again || Date().timeIntervalSince(lastLook) > 300 else { return }
+        lastLook = Date()
+        guard let key = try? await read(), let models = try? await PictureAI.models(of: old.service, key: key).filter({ !gone.contains($0.id) }), !models.isEmpty else { return lastLook = .distantPast }
+        // Another key by now.
+        guard var now = kept, now.service == old.service, now.ending == old.ending else { return }
+        now.models = models
+        if let choice = now.choice, !now.isTyped { now.choice = models.first { $0.id == choice.id } }
+        if now != kept { kept = now }
+    }
+
+    /// The service does not have it any more, so the newest takes its place.
+    func drop(_ model: PictureAI.Model) async {
+        gone.insert(model.id)
+        if kept?.choice?.id == model.id { kept?.choose(nil) }
+        await look(again: true)
+        guard let left = kept?.models.filter({ $0.id != model.id }), !left.isEmpty else { return }
+        kept?.models = left
     }
 
     private init() { kept = UserDefaults.captura.data(forKey: "aiKey").flatMap { try? JSONDecoder().decode(Kept.self, from: $0) } }
@@ -36,8 +80,8 @@ final class AIKey: ObservableObject {
     func use(_ typed: String, of service: PictureAI.Service) async throws {
         let key = Self.clean(typed), models = try await PictureAI.models(of: service, key: key)
         guard await Task.detached(operation: { KeyBox.keep(key) }).value else { throw Refusal.notKept }
-        let model = kept.flatMap { old in models.contains { $0.id == old.model } ? old.model : nil } ?? service.usual.first { id in models.contains { $0.id == id } } ?? models.first?.id ?? ""
-        kept = Kept(service: service, ending: String(key.suffix(4)), models: models, model: model)
+        kept = Kept(service: service, ending: String(key.suffix(4)), models: models, choice: models.first { $0.id == kept?.choice?.id })
+        (lastLook, gone) = (Date(), [])
     }
 
     func remove() {

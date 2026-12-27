@@ -205,6 +205,8 @@ struct InkMenu<Value: Hashable>: View {
     let label: String
     let options: [(value: Value, title: String)]
     @Binding var selection: Value
+    /// On the button, when the words of the option are too long for it.
+    var shown: String?
 
     var body: some View {
         Menu {
@@ -215,7 +217,7 @@ struct InkMenu<Value: Hashable>: View {
             .labelsHidden()
         } label: {
             HStack(spacing: 7) {
-                Text(options.first { $0.value == selection }?.title ?? "")
+                Text(shown ?? options.first { $0.value == selection }?.title ?? "")
                 Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .bold))
             }
         }

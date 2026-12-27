@@ -223,6 +223,9 @@ private struct GeneralPage: View {
     @ObservedObject private var key = AIKey.shared
     @State private var asksForKey = false
     @State private var removesKey = false
+    @State private var asksForModel = false
+    @State private var modelName = ""
+    private static let otherModel = "\u{2026}"
 
     private static let languages = [
         ("auto", "The language of this Mac"), ("en", "English"), ("pt-BR", "Portugu\u{00EA}s (Brasil)"),
@@ -277,9 +280,18 @@ private struct GeneralPage: View {
                                 Button("Cancel", role: .cancel) {}
                             } message: { Text("To edit with AI again, you need to paste a key again.") }
                     }
-                    SettingsRow(title: "AI model", detail: "Each has its own quality and price. Not sure? Leave it.") {
-                        InkMenu(label: "AI model", options: kept.models.map { ($0.id, $0.title) }, selection: $key.model)
+                    SettingsRow(title: "AI model", detail: "Automatic takes the newest one from \(kept.service.name). Each has its own quality and price.") {
+                        InkMenu(label: "AI model", options: key.options + [(Self.otherModel, "Another one\u{2026}")], selection: Binding { key.choice } set: { id in
+                            guard id == Self.otherModel else { return key.choice = id }
+                            (modelName, asksForModel) = ("", true)
+                        })
+                        .alert("Which model?", isPresented: $asksForModel) {
+                            TextField("Name of the model", text: $modelName)
+                            Button("Use it") { key.choose(named: modelName) }
+                            Button("Cancel", role: .cancel) {}
+                        } message: { Text("Only for a model that is not in the list. Write its name as \(kept.service.name) writes it for developers.") }
                     }
+                    .task { await key.look() }
                 } else {
                     SettingsRow(title: "Your own key", detail: "For changing pictures with your words. Without a key, no picture leaves this Mac.") {
                         Button("Add a key\u{2026}") { asksForKey = true }

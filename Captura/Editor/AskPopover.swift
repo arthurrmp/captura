@@ -17,7 +17,7 @@ struct AskPopover: View {
             }
         }
         .padding(16)
-        .frame(width: 320)
+        .frame(width: 340)
     }
 
     private func question(_ kept: AIKey.Kept) -> some View {
@@ -38,11 +38,14 @@ struct AskPopover: View {
             .font(.system(size: 12))
             .foregroundStyle(Design.quiet)
             .fixedSize(horizontal: false, vertical: true)
-            Button("Change", action: send)
-                .buttonStyle(.ink)
-                .keyboardShortcut(.defaultAction)
-                .disabled(words.isEmpty)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            HStack(spacing: 8) {
+                InkMenu(label: "AI model", options: key.options, selection: $key.choice, shown: kept.model.shortTitle)
+                Spacer(minLength: 0)
+                Button("Change", action: send)
+                    .buttonStyle(.ink)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(words.isEmpty)
+            }
         }
         .onAppear { isWriting = true }
     }
@@ -152,9 +155,20 @@ struct AIKeyForm: View {
         case .wrongKey: "\(service.name) does not accept this key. Is all of it there?"
         case .offline: "Could not reach \(service.name). Please check your internet connection."
         case .busy, .slow: "\(service.name) is busy. Please try again in a minute."
-        case .other(let words) where !words.isEmpty: "\(service.name) says: \(words.prefix(160))"
+        case .noList: "This key may not see which models there are. Please allow \u{201C}Models\u{201D} for it at \(service.name)."
+        case .noModel: "This key has no model that can change pictures."
+        case .other(let words) where !words.isEmpty, .unfit(let words) where !words.isEmpty: "\(service.name) says: \(words.prefix(160))"
         default: error is AIKey.Refusal ? "The keychain of this Mac did not take the key." : "This did not work. Please try again."
         }
+    }
+}
+
+extension AIKey {
+    /// For a menu. The newest is always the first.
+    var options: [(value: String?, title: String)] {
+        guard let kept else { return [] }
+        let typed = kept.isTyped ? kept.choice.map { [$0] } ?? [] : []
+        return [(nil, "Automatic (\(PictureAI.newest(kept.models)?.title ?? "the newest"))")] + (kept.models + typed).map { ($0.id, $0.title) }
     }
 }
 

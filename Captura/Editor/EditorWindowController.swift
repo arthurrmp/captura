@@ -899,6 +899,7 @@ final class EditorWindowController: NSWindowController {
         state.asksForKey = AIKey.shared.kept == nil
         (state.hasCovers, state.hasMarks) = (!canvasView.coveredAreas.isEmpty, canvasView.annotations.contains { !($0 is BlurAnnotation) })
         state.askShown.toggle()
+        if state.askShown { Task { await AIKey.shared.look() } }
     }
 
     /// Sends the picture with its covers to the service of the person, and puts
@@ -913,7 +914,8 @@ final class EditorWindowController: NSWindowController {
         // Without its background there is no window any more whose shape counts.
         let hasShadow = canvasView.shadowMargin > 0 && !state.isSubjectLifted
         guard let picture = image.cgImage(forProposedRect: nil, context: nil, hints: nil), let covered = canvasView.coveredImage().cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
-        guard let frame = PictureAI.Frame(for: CGSize(width: covered.width, height: covered.height), kept.service, model: kept.model) else { return changeFailed(.tooLong, kept.service) }
+        let size = CGSize(width: covered.width, height: covered.height), model = kept.model
+        guard let frame = PictureAI.Frame(for: size, kept.service) else { return changeFailed(.tooLong, kept.service) }
         let change = Change(image, words)
         goingOn = change
         state.isChanging = true
@@ -927,9 +929,18 @@ final class EditorWindowController: NSWindowController {
             do {
                 let key = try await AIKey.shared.read()
                 let work = Task.detached(priority: .userInitiated) { () -> (merge: PictureMerge, picture: CGImage?) in
-                    let sent = try PictureAI.Sent(covered, frame: frame, edge: edge)
-                    try Task.checkCancellation()
-                    let answer = try await PictureAI.change(sent, words: words, service: kept.service, model: kept.model, key: key)
+                    func ask(_ frame: PictureAI.Frame) async throws -> (CGImage, PictureAI.Sent) {
+                        let sent = try PictureAI.Sent(covered, frame: frame, edge: edge)
+                        try Task.checkCancellation()
+                        return (try await PictureAI.change(sent, words: words, service: kept.service, model: model.id, key: key), sent)
+                    }
+                    let answer: CGImage, sent: PictureAI.Sent
+                    do { (answer, sent) = try await ask(frame) } catch PictureAI.Problem.unfit(let words) {
+                        // This model does not take every shape and size.
+                        guard let plain = PictureAI.Frame(for: size, kept.service, isPlain: true) else { throw PictureAI.Problem.unfit(words) }
+                        (answer, sent) = try await ask(plain)
+                    }
+                    let frame = sent.frame
                     let place = CGRect(x: frame.place.minX / CGFloat(frame.width), y: frame.place.minY / CGFloat(frame.height), width: frame.place.width / CGFloat(frame.width), height: frame.place.height / CGFloat(frame.height))
                     guard let merge = PictureMerge(answer, over: picture, seen: sent.picture, place: place, keepsShape: hasShadow) else { throw PictureAI.Problem.noPicture }
                     async let before = Self.lines(in: merge.before, reader), after = Self.lines(in: merge.after, reader)
@@ -953,6 +964,7 @@ final class EditorWindowController: NSWindowController {
                 guard let self, goingOn === change else { return }
                 stopChange()
                 guard !(error is CancellationError) else { return state.hideToast() }
+                if error as? PictureAI.Problem == .modelGone { return await replace(model, of: kept.service) }
                 changeFailed(error as? PictureAI.Problem ?? .other(""), kept.service)
             }
         }
@@ -1004,6 +1016,15 @@ final class EditorWindowController: NSWindowController {
     }
     private static let stopped = "The change with AI was stopped"
 
+    private func replace(_ model: PictureAI.Model, of service: PictureAI.Service) async {
+        state.showToast(icon: EditorState.Toast.busy, "\(service.name) does not have \(model.shortTitle) any more\u{2026}", stays: true)
+        await AIKey.shared.drop(model)
+        guard let new = AIKey.shared.kept?.model, new != model else { return changeFailed(.noModel, service) }
+        state.showToast(icon: "sparkles", "\(service.name) does not have \(model.shortTitle) any more. Now it is \(new.shortTitle)", seconds: 12, action: .init(title: "Try again") { [weak self] in
+            if self?.state.askShown == false { self?.askForChange() }
+        })
+    }
+
     private func changeFailed(_ problem: PictureAI.Problem, _ service: PictureAI.Service) {
         let name = service.name
         func say(_ message: String, _ title: String? = nil, _ run: @escaping @MainActor () -> Void = {}) {
@@ -1022,9 +1043,9 @@ final class EditorWindowController: NSWindowController {
         case .notVerified: say("\(name) wants to know who you are first", "Open \(name)") { NSWorkspace.shared.open(service.verifyPage) }
         case .refused: again("\(name) refused this change. Please try other words")
         case .noPicture: again("\(name) sent no picture back. Please try other words")
-        case .modelGone: say("\(name) does not have this model any more. Please choose another one in Settings")
+        case .modelGone, .noModel, .noList: say("\(name) has no model for this now. Please look in Settings")
         case .tooLong: say("This picture is too long. Please crop it first")
-        case .other(let words): again(words.isEmpty ? "The picture could not be changed" : "\(name) says: \(words.prefix(110))")
+        case .other(let words), .unfit(let words): again(words.isEmpty ? "The picture could not be changed" : "\(name) says: \(words.prefix(110))")
         }
     }
 

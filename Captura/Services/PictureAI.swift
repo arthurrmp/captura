@@ -17,8 +17,6 @@ enum PictureAI {
         var accountPage: URL { URL(string: self == .google ? "https://aistudio.google.com/billing" : "https://platform.openai.com/settings/organization/billing/overview")! }
         /// Where people say who they are.
         var verifyPage: URL { self == .google ? keyPage : URL(string: "https://platform.openai.com/settings/organization/general")! }
-        /// The one to start with, and what to take when it is gone.
-        var usual: [String] { self == .google ? ["gemini-nano-banana-3", "gemini-3.1-flash-image"] : ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare"] }
 
         /// Whose key this is. Nil when it does not say.
         init?(key: String) {
@@ -28,42 +26,73 @@ enum PictureAI {
         fileprivate var address: URL { URL(string: self == .google ? "https://generativelanguage.googleapis.com/v1beta/" : "https://api.openai.com/v1/")! }
     }
 
-    struct Model: Codable, Hashable, Sendable { let id: String, title: String }
+    struct Model: Codable, Hashable, Sendable {
+        let id: String, title: String
+
+        /// "Nano Banana 2" of "Gemini 3.1 Flash Image (Nano Banana 2)", for
+        /// where there is little room.
+        var shortTitle: String {
+            let name = title.firstMatch(of: /\((.+)\)$/).map { String($0.output.1) } ?? title
+            return name.count > 24 ? name.prefix(23) + "\u{2026}" : name
+        }
+
+        /// The last number in "Gemini 3.1 Flash Image (Nano Banana 2)".
+        var version: [Int] {
+            title.matches(of: /\d+(\.\d+)*/).last.map { $0.output.0.split(separator: ".").compactMap { Int($0) } } ?? []
+        }
+        var isSpecial: Bool {
+            let words = (id + " " + title).lowercased().split { !$0.isLetter }
+            return ["lite", "mini", "pro", "ultra", "max", "preview", "experimental", "exp"].contains { words.contains($0) }
+        }
+    }
 
     enum Problem: Error, Equatable {
-        case offline, slow, busy, wrongKey, noKey, noCredit, refused, notVerified, modelGone, tooLong, noPicture
+        case offline, slow, busy, wrongKey, noKey, noCredit, refused, notVerified, modelGone, noModel, noList, tooLong, noPicture
+        /// It did not take the request, so it made nothing and costs nothing.
+        case unfit(String)
         /// What the service says about it.
         case other(String)
     }
 
     // MARK: - Asking
 
-    /// The models that can change pictures. Costs nothing, so it is also how a
-    /// key is checked.
+    /// The models that can change pictures, the newest first. No name of one is
+    /// in this app: they come and go every few months. Costs nothing, so it is
+    /// also how a key is checked.
     static func models(of service: Service, key: String) async throws -> [Model] {
         let data: Data
         do {
             data = try await answer(to: request(service, service == .google ? "models?pageSize=1000" : "models", key: key))
-        } catch Problem.other(let words) where service == .openAI && words.contains("api.model.read") {
-            // A key that may make pictures, but not look at the list.
-            return service.usual.map { Model(id: $0, title: title($0)) }
+        } catch Problem.unfit(let words) where words.contains("api.model.read") {
+            throw Problem.noList
         }
-        let list = try? JSONDecoder().decode(ModelList.self, from: data)
+        let list = try? JSONDecoder().decode(ModelList.self, from: data), today = Date().formatted(.iso8601.year().month().day())
         let found: [Model] = service == .google
-            ? (list?.models ?? []).map { model in
+            ? (list?.models ?? []).filter(\.makesPictures).map { model in
                 let id = model.name.replacingOccurrences(of: "models/", with: "")
                 return Model(id: id, title: model.displayName ?? title(id))
-            }.filter { $0.id.contains("nano-banana") || $0.id.hasPrefix("gemini") && $0.id.contains("-image") }
-            : (list?.data ?? []).sorted { ($0.created ?? 0) > ($1.created ?? 0) }.map { Model(id: $0.id, title: title($0.id)) }
+            }
+            : (list?.data ?? []).sorted { ($0.created ?? 0) > ($1.created ?? 0) }
+                .filter { $0.id.contains("image") && ($0.shutdown_date ?? "9999") > today }.map { Model(id: $0.id, title: title($0.id)) }
                 // The same ones are there again with a date.
-                .filter { $0.id.hasPrefix("gpt-image") && $0.id.range(of: "-\\d{4}-\\d{2}-\\d{2}$", options: .regularExpression) == nil }
-        guard !found.isEmpty else { return service.usual.map { Model(id: $0, title: title($0)) } }
-        return found
+                .filter { $0.id.range(of: "-\\d{4}-\\d{2}-\\d{2}$", options: .regularExpression) == nil }
+        // Some are there under two names. The one that stays is not a trial.
+        var titles = Set<String>()
+        let all = (found.filter { !$0.id.contains("preview") } + found.filter { $0.id.contains("preview") }).filter { titles.insert($0.title).inserted }
+        guard !all.isEmpty else { throw Problem.noModel }
+        return all.enumerated().sorted { one, other in
+            let (a, b) = (one.element.version, other.element.version)
+            return a == b ? one.offset < other.offset : b.lexicographicallyPrecedes(a)
+        }.map(\.element)
     }
+
+    /// The newest of the usual kind. The small ones do worse and the large ones
+    /// cost much more, so nobody gets one of those without choosing it.
+    static func newest(_ models: [Model]) -> Model? { models.first { !$0.isSpecial } ?? models.first }
 
     /// "gpt-image-2.6-flare" is "GPT Image 2.6 Flare" for people.
     static func title(_ id: String) -> String {
-        id.split(separator: "-").map { $0 == "gpt" ? "GPT" : $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+        id.split(separator: "-").map { $0 == "gpt" ? "GPT" : $0 == "chatgpt" ? "ChatGPT" : $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
     }
 
     /// The picture as the service changed it, on the same canvas as `sent`.
@@ -76,7 +105,7 @@ enum PictureAI {
         let body: [String: Any] = service == .google ? [
             "model": model, "store": false,
             "input": [["type": "image", "mime_type": sent.kind, "data": picture], ["type": "text", "text": ask]],
-            "response_format": ["type": "image", "mime_type": "image/png", "aspect_ratio": sent.frame.ratio ?? "1:1", "image_size": model.contains("lite") ? "1K" : "2K"],
+            "response_format": ["type": "image", "mime_type": "image/png", "aspect_ratio": sent.frame.ratio ?? "1:1"].merging(sent.frame.isPlain ? [:] : ["image_size": "2K"]) { $1 },
         ] : [
             "model": model, "store": false, "prompt": ask, "images": [["image_url": "data:\(sent.kind);base64,\(picture)"]],
             "size": "\(sent.frame.width)x\(sent.frame.height)", "output_format": "png",
@@ -98,8 +127,18 @@ enum PictureAI {
     }
 
     private struct ModelList: Decodable {
-        struct Google: Decodable { let name: String, displayName: String? }
-        struct OpenAI: Decodable { let id: String, created: Double? }
+        struct Google: Decodable {
+            let name: String, displayName: String?, description: String?, supportedGenerationMethods: [String]?
+
+            /// Google does not say it in a field, only in its words.
+            var makesPictures: Bool {
+                // Another way of asking, for films and for finding things.
+                if let methods = supportedGenerationMethods, !methods.isEmpty, methods.allSatisfy({ $0.hasPrefix("predict") || $0.contains("embed") }) { return false }
+                let names = "\(name) \(displayName ?? "")".lowercased(), words = (description ?? "").lowercased()
+                return names.contains("image") || names.contains("banana") || ["image generation", "image editing", "generate and edit images"].contains(where: words.contains)
+            }
+        }
+        struct OpenAI: Decodable { let id: String, created: Double?, shutdown_date: String? }
         let models: [Google]?, data: [OpenAI]?
     }
     private struct Interaction: Decodable {
@@ -178,7 +217,7 @@ enum PictureAI {
         if status == 404 || says("model_not_found") { return .modelGone }
         if says("rate_limit", "quota_exceeded", "resource_exhausted", "unavailable", "overloaded") || [429, 500, 502, 503, 529].contains(status) { return .busy }
         if status == 408 || status == 504 { return .slow }
-        return .other(message)
+        return (400..<500).contains(status) ? .unfit(message) : .other(message)
     }
 }
 
@@ -194,24 +233,35 @@ extension PictureAI {
         /// How Google calls the shape.
         var ratio: String?
 
+        /// Only what every model takes.
+        let isPlain: Bool
+
         /// Nil when the picture is so long that most of it would be margin.
-        init?(for picture: CGSize, _ service: Service, model: String) {
+        ///
+        /// Which shapes and sizes a model takes is not said anywhere either. So
+        /// the first try has the best one, and `isPlain` is for the second, when
+        /// the model did not take that.
+        init?(for picture: CGSize, _ service: Service, isPlain: Bool = false) {
             guard picture.width >= 1, picture.height >= 1 else { return nil }
+            self.isPlain = isPlain
             let shape = picture.width / picture.height
             var ratio: String?, wanted = min(max(shape, 1 / 2.95), 2.95)
+            /// The one with the smallest margin.
+            func best(_ all: [(Int, Int)]) -> (Int, Int) { all.min { abs(log(CGFloat($0.0) / CGFloat($0.1) / shape)) < abs(log(CGFloat($1.0) / CGFloat($1.1) / shape)) }! }
             if service == .google {
-                var all = [(1, 1), (2, 3), (3, 2), (3, 4), (4, 3), (4, 5), (5, 4), (9, 16), (16, 9), (21, 9)]
-                if !model.contains("-pro"), !model.contains("2.5") { all += [(1, 4), (4, 1), (1, 8), (8, 1)] }
-                // The one with the smallest margin.
-                let best = all.min { abs(log(CGFloat($0.0) / CGFloat($0.1) / shape)) < abs(log(CGFloat($1.0) / CGFloat($1.1) / shape)) }!
-                (ratio, wanted) = ("\(best.0):\(best.1)", CGFloat(best.0) / CGFloat(best.1))
+                let usual = [(1, 1), (2, 3), (3, 2), (3, 4), (4, 3), (4, 5), (5, 4), (9, 16), (16, 9), (21, 9)], one = best(isPlain ? usual : usual + [(1, 4), (4, 1), (1, 8), (8, 1)])
+                (ratio, wanted) = ("\(one.0):\(one.1)", CGFloat(one.0) / CGFloat(one.1))
+            } else if isPlain {
+                let one = best([(1024, 1024), (1536, 1024), (1024, 1536)])
+                wanted = CGFloat(one.0) / CGFloat(one.1)
             }
-            guard max(wanted / shape, shape / wanted) < 1.6 else { return nil }
+            guard max(wanted / shape, shape / wanted) < (isPlain ? 2.4 : 1.6) else { return nil }
             let whole = wanted > shape ? CGSize(width: picture.height * wanted, height: picture.height) : CGSize(width: picture.width, height: picture.width / wanted)
             // Small ones are blown up: with few pixels the services do badly.
-            let area = whole.width * whole.height, most: CGFloat = service == .google ? 4_194_304 : 2_400_000
-            let scale = (min(max(area, 1_048_576), most) / area).squareRoot()
-            func side(_ length: CGFloat) -> Int { service == .google ? max(1, Int((length * scale).rounded())) : Int((length * scale / 16).rounded(.up)) * 16 }
+            let area = whole.width * whole.height, most: CGFloat = isPlain ? 1_572_864 : service == .google ? 4_194_304 : 2_400_000
+            // The plain sizes of OpenAI are exactly these: 1024 on the short side.
+            let scale = service == .openAI && isPlain ? 1024 / min(whole.width, whole.height) : (min(max(area, 1_048_576), most) / area).squareRoot()
+            func side(_ length: CGFloat) -> Int { service == .google ? max(1, Int((length * scale).rounded())) : Int((length * scale / 16 - 0.001).rounded(.up)) * 16 }
             (width, height) = (side(whole.width), side(whole.height))
             let size = CGSize(width: picture.width * scale, height: picture.height * scale)
             place = CGRect(x: (CGFloat(width) - size.width) / 2, y: (CGFloat(height) - size.height) / 2, width: size.width, height: size.height)

@@ -74,7 +74,7 @@ enum AITests {
     private static func frames() {
         for service in PictureAI.Service.allCases {
             for (width, height) in [(3456, 2234), (1600, 1000), (240, 160), (900, 2000), (1179, 2556), (6016, 3384), (500, 500), (2400, 900), (90, 60)] {
-                guard let frame = PictureAI.Frame(for: CGSize(width: width, height: height), service, model: "gemini-nano-banana-3") else { check("\(service) takes \(width) x \(height)", false); continue }
+                guard let frame = PictureAI.Frame(for: CGSize(width: width, height: height), service) else { check("\(service) takes \(width) x \(height)", false); continue }
                 let canvas = CGRect(x: 0, y: 0, width: frame.width, height: frame.height), area = frame.width * frame.height
                 var isRight = canvas.insetBy(dx: -0.6, dy: -0.6).contains(frame.place) && abs(frame.place.width / frame.place.height - CGFloat(width) / CGFloat(height)) < 0.01
                     && (frame.place.width > canvas.width - 17 || frame.place.height > canvas.height - 17) && area >= 1_000_000 && area <= 4_300_000
@@ -87,7 +87,11 @@ enum AITests {
                 check("\(service) takes \(width) x \(height)", isRight, "\(frame)")
             }
         }
-        check("a very long page is too long", PictureAI.Frame(for: CGSize(width: 1000, height: 14_000), .google, model: "gemini-nano-banana-3") == nil && PictureAI.Frame(for: CGSize(width: 1000, height: 6_000), .openAI, model: "") == nil)
+        for (width, height) in [(3456, 2234), (1600, 1000), (900, 1900), (90, 60)] {
+            let plain = PictureAI.Frame(for: CGSize(width: width, height: height), .openAI, isPlain: true)
+            check("the second try has a size that every model makes: \(width) x \(height)", plain.map { ["1024x1024", "1536x1024", "1024x1536"].contains("\($0.width)x\($0.height)") && CGRect(x: 0, y: 0, width: $0.width, height: $0.height).insetBy(dx: -0.6, dy: -0.6).contains($0.place) } == true, "\(String(describing: plain))")
+        }
+        check("a very long page is too long", PictureAI.Frame(for: CGSize(width: 1000, height: 14_000), .google) == nil && PictureAI.Frame(for: CGSize(width: 1000, height: 6_000), .openAI) == nil)
     }
 
     private static func problems() {
@@ -102,17 +106,29 @@ enum AITests {
             ("an account to verify", 403, json(["error": ["message": "Your organization must be verified to use the model"]]), .notVerified),
             ("a model that is gone", 404, json(["error": ["message": "Model not found", "status": "NOT_FOUND"]]), .modelGone),
             ("a page that is no answer", 502, Data("<html>".utf8), .busy),
-            ("something new", 400, json(["error": ["message": "Size must be smaller"]]), .other("Size must be smaller")),
+            ("something new", 400, json(["error": ["message": "Size must be smaller"]]), .unfit("Size must be smaller")),
+            ("a mistake over there", 505, json(["error": ["message": "Strange"]]), .other("Strange")),
         ]
         for (name, status, body, problem) in all { check("\(name) is understood", PictureAI.problem(status, body) == problem, "\(PictureAI.problem(status, body))") }
     }
 
     private static let googleKey = "AIzaTestTestTestTestTestTestTestTest1a2B", openAIKey = "sk-test-0123456789abcdefXyZ9"
 
-    private static func models(_ service: PictureAI.Service) -> Data {
+    /// As they answer: also with models that cannot change pictures.
+    private static func models(_ service: PictureAI.Service, adding more: [[String: Any]] = [], without gone: String? = nil) -> Data {
         service == .google
-            ? json(["models": [["name": "models/gemini-3-flash", "displayName": "Gemini 3 Flash"], ["name": "models/gemini-nano-banana-3", "displayName": "Nano Banana 3"], ["name": "models/gemini-3-pro-image", "displayName": "Nano Banana Pro"]]])
-            : json(["data": [["id": "gpt-6", "created": 9], ["id": "gpt-image-2.5-flare", "created": 1], ["id": "gpt-image-2.6-sunburst", "created": 3], ["id": "gpt-image-2.6-sunburst-2026-10-01", "created": 3]]])
+            ? json(["models": ([
+                ["name": "models/gemini-3-flash", "displayName": "Gemini 3 Flash", "description": "Reads text and images", "supportedGenerationMethods": ["generateContent"]],
+                ["name": "models/imagen-9", "displayName": "Imagen 9", "supportedGenerationMethods": ["predict"]],
+                ["name": "models/gemini-2.5-flash-image", "displayName": "Nano Banana"],
+                ["name": "models/gemini-3-pro-image-preview", "displayName": "Nano Banana Pro"], ["name": "models/gemini-3-pro-image", "displayName": "Nano Banana Pro"],
+                ["name": "models/gemini-3.1-flash-image", "displayName": "Gemini 3.1 Flash Image (Nano Banana 2)"],
+                ["name": "models/gemini-nano-banana-3", "displayName": "Nano Banana 3"],
+            ] + more).filter { $0["name"] as? String != gone }])
+            : json(["data": ([
+                ["id": "gpt-6", "created": 9], ["id": "gpt-image-1", "created": 0, "shutdown_date": "2026-10-23"], ["id": "gpt-image-2.5-flare", "created": 1],
+                ["id": "gpt-image-2.6-sunburst", "created": 3], ["id": "gpt-image-2.6-sunburst-2026-10-01", "created": 3], ["id": "gpt-image-2.6-mini", "created": 4],
+            ] + more).filter { $0["id"] as? String != gone }])
     }
 
     private static func keys() async {
@@ -127,21 +143,58 @@ enum AITests {
         Line.service = { request, _ in seen = request; return .init(body: models(.google)) }
         try? await key.use("  \(googleKey)\n", of: .google)
         let read = try? await key.read()
-        check("a good key is kept", read == googleKey && key.kept?.ending == "1a2B" && key.kept?.models.map(\.title) == ["Nano Banana 3", "Nano Banana Pro"] && key.model == "gemini-nano-banana-3", "\(String(describing: key.kept))")
+        check("a good key is kept", read == googleKey && key.kept?.ending == "1a2B" && key.kept?.models.map(\.id) == ["gemini-nano-banana-3", "gemini-3.1-flash-image", "gemini-2.5-flash-image", "gemini-3-pro-image"] && key.kept?.model.id == "gemini-nano-banana-3" && key.choice == nil, "\(String(describing: key.kept))")
         check("the key is in a header, and never in the address", seen?.value(forHTTPHeaderField: "x-goog-api-key") == googleKey && seen?.url?.absoluteString.contains("AIza") == false)
         check("the settings do not have the key", UserDefaults.captura.data(forKey: "aiKey").map { !String(decoding: $0, as: UTF8.self).contains("AIzaTest") } == true)
-        key.model = "gemini-3-pro-image"
+        key.choice = "gemini-3-pro-image"
         Line.service = { _, _ in .init(status: 400, body: json([["error": ["details": [["reason": "API_KEY_INVALID"]]]]])) }
         problem = nil
         do { try await key.use("AIzaWrongWrongWrongWrongWrongWrongWrong", of: .google) } catch { problem = error as? PictureAI.Problem }
         let still = try? await key.read()
-        check("a wrong key does not replace a good one", problem == .wrongKey && still == googleKey && key.model == "gemini-3-pro-image")
+        check("a wrong key does not replace a good one", problem == .wrongKey && still == googleKey && key.kept?.model.id == "gemini-3-pro-image")
         Line.service = { _, _ in .init(body: models(.openAI)) }
         try? await key.use(openAIKey, of: .openAI)
-        check("a key from the other service takes its place", key.kept?.service == .openAI && key.kept?.models.map(\.id) == ["gpt-image-2.6-sunburst", "gpt-image-2.5-flare"] && key.model == "gpt-image-2.6-sunburst", "\(String(describing: key.kept))")
+        check("a key from the other service takes its place", key.kept?.service == .openAI && key.kept?.models.map(\.id) == ["gpt-image-2.6-mini", "gpt-image-2.6-sunburst", "gpt-image-2.5-flare"] && key.kept?.model.id == "gpt-image-2.6-sunburst" && key.choice == nil, "\(String(describing: key.kept))")
+        await newModels()
         key.remove()
         let gone = try? await key.read()
         check("a removed key is gone", key.kept == nil && gone == nil)
+    }
+
+    /// They come and go, and Captura knows none of them by name.
+    private static func newModels() async {
+        let key = AIKey.shared
+        let next: [String: Any] = ["name": "models/gemini-9-mango", "displayName": "Mango 9", "description": "Our newest model for image generation and editing."]
+        Line.service = { _, _ in .init(body: models(.google)) }
+        try? await key.use(googleKey, of: .google)
+        Line.service = { _, _ in .init(body: models(.google, adding: [next])) }
+        let asked = Line.asked
+        await key.look()
+        check("the list was just there, so it is not asked for again", Line.asked == asked && key.kept?.model.title == "Nano Banana 3")
+        await key.look(again: true)
+        check("a long name fits beside the button", PictureAI.Model(id: "", title: "Gemini 3.1 Flash Image (Nano Banana 2)").shortTitle == "Nano Banana 2" && PictureAI.Model(id: "", title: "A name that goes on and on and on").shortTitle.count == 24)
+        check("a new model is used by itself", key.kept?.model.id == "gemini-9-mango" && key.options.first?.title == "Automatic (Mango 9)", "\(key.options.map(\.title))")
+        key.choice = "gemini-3-pro-image"
+        await key.look(again: true)
+        check("a chosen one stays the chosen one", key.kept?.model.id == "gemini-3-pro-image")
+        Line.service = nil
+        await key.look(again: true)
+        check("without internet the last list is there", key.kept?.models.count == 5 && key.kept?.model.id == "gemini-3-pro-image")
+        Line.service = { _, _ in .init(body: models(.google, adding: [next], without: "models/gemini-3-pro-image")) }
+        await key.look(again: true)
+        check("when the chosen one is gone, the newest takes its place", key.choice == nil && key.kept?.model.id == "gemini-9-mango", "\(String(describing: key.kept?.model))")
+        key.choose(named: " models/gemini-secret-1 ")
+        await key.look(again: true)
+        check("a name can be typed, too", key.kept?.model.id == "gemini-secret-1" && key.options.last?.title == "Gemini Secret 1", "\(key.options.map(\.title))")
+        key.choice = nil
+        check("and back to the newest", key.kept?.model.id == "gemini-9-mango" && key.options.count == 6, "\(key.options.map(\.title))")
+        Line.service = { _, _ in .init(status: 403, body: json(["error": ["message": "Missing scopes: api.model.read"]])) }
+        var problem: PictureAI.Problem?
+        do { try await key.use(openAIKey, of: .openAI) } catch { problem = error as? PictureAI.Problem }
+        check("a key that may not see the list is told so", problem == .noList && key.kept?.service == .google)
+        Line.service = { _, _ in .init(body: json(["data": [["id": "gpt-6"]]])) }
+        do { try await key.use(openAIKey, of: .openAI) } catch { problem = error as? PictureAI.Problem }
+        check("and one without any for pictures, too", problem == .noModel)
     }
 
     // MARK: - What comes back
@@ -475,6 +528,43 @@ enum AITests {
         check("an answer without a picture is said", said.hasPrefix("Google sent no picture back"), said)
         said = await ask(200, json(["status": "failed", "errors": [["code": "image_safety", "message": "No"]]]))
         check("a refusal is said", said.hasPrefix("Google refused"), said)
+
+        // The model is gone since the list was asked for.
+        nonisolated(unsafe) var tried: [String] = []
+        Line.service = { request, body in
+            guard request.httpMethod == "POST" else { return .init(body: models(.google)) }
+            tried.append(body["model"] as? String ?? "")
+            return .init(status: 404, body: json(["error": ["message": "Not found", "status": "NOT_FOUND"]]))
+        }
+        state.hideToast()
+        editor.change("Something")
+        await wait { state.toast?.action?.title == "Try again" }
+        check("a model that is gone is replaced", tried == ["gemini-nano-banana-3"] && AIKey.shared.kept?.model.id == "gemini-3.1-flash-image" && state.toast?.message == "Google does not have Nano Banana 3 any more. Now it is Nano Banana 2", "\(tried) \(state.toast?.message ?? "")")
+        await setUp(.google)
+
+        // A model that does not take everything gets what all of them take.
+        for service in PictureAI.Service.allCases {
+            await setUp(service)
+            nonisolated(unsafe) var sizes: [String] = []
+            Line.service = { _, body in
+                let format = body["response_format"] as? [String: Any]
+                sizes.append(format?["image_size"] as? String ?? body["size"] as? String ?? "none")
+                guard sizes.count > 1 else { return .init(status: 400, body: json(["error": ["message": "This size is not supported", "status": "INVALID_ARGUMENT"]])) }
+                return .init(body: picture(in: body).map { answer(painted($0, CGRect(x: 0.1, y: 0.7, width: 0.1, height: 0.1))) } ?? Data())
+            }
+            let before = editor.testCanvas.image
+            editor.change("Something")
+            await wait { state.toast?.icon != EditorState.Toast.busy }
+            check("\(service): what a model does not take is asked again in a plain size", sizes.count == 2 && sizes.last == (service == .google ? "none" : "1536x1024") && editor.testCanvas.image !== before, "\(sizes) \(state.toast?.message ?? "")")
+            editor.testCanvas.performUndo()
+            sizes = []
+            Line.service = { _, _ in sizes.append(""); return .init(status: 400, body: json(["error": ["message": "Never"]])) }
+            editor.change("Something")
+            await wait { state.toast?.icon != EditorState.Toast.busy }
+            check("\(service): but only once", sizes.count == 2 && state.toast?.message == "\(service.name) says: Never", "\(sizes.count) \(state.toast?.message ?? "")")
+        }
+        await setUp(.google)
+
         Line.service = nil
         state.hideToast()
         editor.change("Something")

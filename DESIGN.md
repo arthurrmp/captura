@@ -205,8 +205,13 @@ Never put squarish corners on a one-row glass bar.
 - **The person's own key, or nothing.** `PictureAI` is the only code that sends a picture
   anywhere. Without a key (`AIKey`) it cannot, and the popover asks for one with where to
   get it and who is paid. The key is in the keychain, never in the settings or in an address.
-- **One question: "What should change?"** No sliders and no list of models there. The model
-  is in Settings. The popover says every time where the picture goes.
+- **One question: "What should change?"** No sliders. The popover says every time where the
+  picture goes, and which model does it.
+- **No model has its name in the code.** They come and go every few months. The list comes from
+  the service, again each time somebody is about to see it (`AIKey.look`). "Automatic" is the
+  newest of the usual kind, never a small or an expensive one. One that is gone is replaced
+  and the message says so. A name can also be typed. What a model does not take (a shape, a
+  size) is asked once more in the plainest way (`Frame.isPlain`), and that costs nothing.
 - **It goes out covered, and without the marks.** Arrows and text stay here and stay marks, and
   the popover says that the service does not see them. An open crop box counts, and nothing
   goes out while private details are still being looked for.
