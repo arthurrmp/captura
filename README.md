@@ -54,7 +54,7 @@ Arrows that bend, a pen, a marker, text, shapes and numbers. Everything can be m
 
 There is more when you need it: cut out a person, put the picture on a background, translate a page in place, copy text out of a picture, or join two pictures into one.
 
-You can also say in your own words what should change, like "Remove the car". Google or OpenAI does that part, with your own key. You pay them directly, some cents for each change.
+You can also say what you want in your own words. "Put an arrow on each name" draws real arrows, which you can still move. That happens on your Mac and is free, if it has Apple Intelligence. When the picture itself should change, like "Remove the car", Google or OpenAI does it, with your own key. You pay them directly, some cents for each change.
 
 ## Hide what is private
 

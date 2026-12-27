@@ -2848,7 +2848,7 @@ final class EditorCanvasView: NSView {
     }
 
     /// Counted from what is there, so it is right after undo, too.
-    private var nextNumber: Int { (annotations.compactMap { ($0 as? NumberAnnotation)?.number }.max() ?? 0) + 1 }
+    var nextNumber: Int { (annotations.compactMap { ($0 as? NumberAnnotation)?.number }.max() ?? 0) + 1 }
 
     /// Replaces the annotation set with restored ones (from a saved document),
     /// as the editor's clean baseline, without an undo entry.

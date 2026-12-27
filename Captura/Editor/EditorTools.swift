@@ -186,12 +186,16 @@ final class EditorTools {
         let wasShowing = isShowingSelection
         isShowingSelection = true
         defer { isShowingSelection = wasShowing }
-        let style = style(of: styledTool), scale = canvas.markScale
-        if styledTool != .blur {
-            show(Color(nsColor: style.color.map(AnnotationStore.color) ?? (styledTool == .highlight ? .systemYellow : .systemRed)), \.color)
-        }
-        show(min(12, max(1, style.strokeWidth ?? 3)) * Double(scale), \.strokeWidth)
-        show(18 * Double(scale), \.arrowHeadLength)
+        let look = look(of: styledTool)
+        if styledTool != .blur { show(Color(nsColor: look.color), \.color) }
+        show(Double(look.width), \.strokeWidth)
+        show(18 * Double(canvas.markScale), \.arrowHeadLength)
+    }
+
+    /// How the tool was used last. Not for covers: `chosenCover`.
+    func look(of tool: AnnotationTool) -> (color: NSColor, width: CGFloat) {
+        let style = style(of: tool)
+        return (style.color.map(AnnotationStore.color) ?? (tool == .highlight ? .systemYellow : .systemRed), CGFloat(min(12, max(1, style.strokeWidth ?? 3))) * canvas.markScale)
     }
 
     /// Only what is new: every value that is set draws the bar again.

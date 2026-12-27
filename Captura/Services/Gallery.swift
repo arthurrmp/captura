@@ -61,6 +61,7 @@ enum Gallery {
         if wants("covers") { await covers(state) }
         if wants("lift") { await lift(state) }
         if wants("ask") { await ask(state) }
+        if wants("words") { await words(state) }
         if wants("marks") { await marks(state) }
         if wants("look") { await look(state) }
         if wants("scrolling") { await scrolling(state) }
@@ -462,6 +463,116 @@ enum Gallery {
             try? ImageEncoder.losslessPNG(for: image, pointSize: file.size)?.write(to: folder.appendingPathComponent("window-file.png"))
         }
         framed.window?.close()
+    }
+
+    /// Marks that somebody asked for with words. The model of macOS chooses, if
+    /// this Mac has it.
+    private static func words(_ state: AppState) async {
+        let size = NSSize(width: 960, height: 560)
+        let people = [("Maria Santos", "maria.santos@example.com", "Designer"), ("John Miller", "john@example.com", "Developer"), ("Aiko Tanaka", "aiko.t@example.com", "Product manager"), ("Tom Becker", "tom@example.com", "Support")]
+        let page = SamplePicture.draw(size) { _ in
+            NSColor.white.setFill()
+            NSRect(origin: .zero, size: size).fill()
+            func text(_ string: String, _ x: CGFloat, _ y: CGFloat, _ size: CGFloat, _ weight: NSFont.Weight = .regular, _ value: Int = 0x1B2A30) {
+                (string as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: Design.hex(value)])
+            }
+            text("Team", 56, 470, 30, .bold)
+            Design.hex(0x15404F).setFill()
+            NSBezierPath(roundedRect: NSRect(x: 740, y: 468, width: 164, height: 38), xRadius: 10, yRadius: 10).fill()
+            text("Invite somebody", 762, 478, 15, .semibold, 0xFFFFFF)
+            for (index, person) in people.enumerated() {
+                let y = CGFloat(384 - index * 72)
+                Design.hex(0xE3E7E9).setFill()
+                NSRect(x: 56, y: y + 50, width: 848, height: 1).fill()
+                Design.hex([0xE98A7B, 0x8FC3D6, 0x7FAE9A, 0xF3C98B][index]).setFill()
+                NSBezierPath(ovalIn: NSRect(x: 56, y: y - 6, width: 36, height: 36)).fill()
+                text(person.0, 108, y, 16, .semibold)
+                text(person.1, 340, y, 15, .regular, 0x60707A)
+                text(person.2, 700, y, 15, .regular, 0x32434B)
+            }
+            text("Monthly cost", 56, 84, 15, .regular, 0x60707A)
+            text("$640.00", 160, 80, 20, .semibold)
+        }
+        let editor = EditorWindowController(image: page, ocrService: OCRService(), preferences: state.preferences, copiesOnOpen: false), look = editor.testState
+        editor.window?.setContentSize(NSSize(width: 1120, height: 760))
+        editor.showWindow(nil)
+        guard let window = editor.window else { return }
+        await wait(0.6)
+        let real = MarkWords()
+        let wishes: [(name: String, words: String, kind: MarkWords.Kind, fits: @Sendable (String) -> Bool)] = [
+            ("arrow", "put one arrow on each name", .arrow, { line in people.contains { line.contains($0.0) } }), ("blur", "blur all the emails", .blur, { $0.contains("@") }),
+            ("number", "number the names", .number, { line in people.contains { line.contains($0.0) } }), ("highlight", "highlight the price", .highlight, { $0.contains("$") }),
+            ("box", "put a box around the invite button", .box, { $0.contains("Invite") }), ("roles", "point at the job titles", .arrow, { line in people.contains { $0.2 == line } }),
+        ]
+        for wish in wishes {
+            // As it should be, when macOS has no model on this Mac.
+            editor.marker = real.isReady() ? real : MarkWords(isReady: { true }, wish: { _ in .init(kind: wish.kind, thing: .other) }, choose: { _, texts in texts.indices.filter { wish.fits(texts[$0]) } })
+            if wish.name == "arrow" {
+                editor.askForChange()
+                look.askWords = wish.words
+                await wait(0.7)
+                await picture("words-0-question", around: window.frame.insetBy(dx: -40, dy: -40))
+                look.askShown = false
+                await wait(0.4)
+            }
+            let start = Date()
+            editor.ask(wish.words)
+            for _ in 0..<400 where look.toast?.icon == EditorState.Toast.busy { await wait(0.05) }
+            print("words: \(wish.words): \(look.toast?.message ?? "nothing said"), \(String(format: "%.1f", Date().timeIntervalSince(start))) s, \(real.isReady() ? "macOS" : "made up")")
+            await wait(0.5)
+            await picture("words-\(wish.name)", around: window.frame.insetBy(dx: -40, dy: -40))
+            editor.testCanvas.performUndo()
+        }
+        window.close()
+        await crowded(state)
+    }
+
+    /// Little room, a long sentence, and buttons of every shape.
+    private static func crowded(_ state: AppState) async {
+        let size = NSSize(width: 1040, height: 700)
+        let people = ["Maria Santos", "John Miller", "Aiko Tanaka", "Tom Becker", "Priya Nair", "Leo Rossi", "Ana Costa"]
+        let page = SamplePicture.draw(size) { _ in
+            NSColor.white.setFill()
+            NSRect(origin: .zero, size: size).fill()
+            func text(_ string: String, _ x: CGFloat, _ y: CGFloat, _ value: Int = 0x1B2A30) {
+                (string as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: Design.hex(value)])
+            }
+            for (index, name) in people.enumerated() {
+                let y = CGFloat(650 - index * 26)
+                Design.hex(0xE3E7E9).setFill()
+                NSRect(x: 20, y: y - 5, width: 520, height: 1).fill()
+                text("\(10_042 + index * 100)", 20, y); text(name, 74, y); text("\(name.split(separator: " ")[0].lowercased())@example.com", 168, y); text("$1,\(240 + index * 13).00", 420, y); text("Active", 500, y)
+            }
+            for (index, line) in ["Your payment could not be processed because the card", "was declined by your bank. Please check the number and", "the date, or use another card. We will try again in three", "days, and then the account will be closed."].enumerated() { text(line, 590, CGFloat(640 - index * 20)) }
+            Design.hex(0x1C1E20).setFill()
+            NSRect(x: 0, y: 0, width: 1040, height: 420).fill()
+            Design.hex(0x1C8CF0).setFill()
+            NSBezierPath(roundedRect: NSRect(x: 40, y: 340, width: 150, height: 36), xRadius: 18, yRadius: 18).fill()
+            NSBezierPath(roundedRect: NSRect(x: 230, y: 340, width: 150, height: 36), xRadius: 8, yRadius: 8).fill()
+            text("Continue", 86, 350, 0xFFFFFF); text("New project", 272, 350, 0xFFFFFF)
+            NSColor.white.setFill()
+            NSBezierPath(ovalIn: NSRect(x: 246, y: 350, width: 16, height: 16)).fill()
+            text("Total $1,640.00", 40, 280, 0xFFFFFF); text("Due on December 24, 2026", 40, 250, 0xB9C2C7)
+            for (index, step) in ["Download the file", "Open it", "Start the app"].enumerated() { text(step, 420, CGFloat(360 - index * 34), 0xFFFFFF) }
+        }
+        let editor = EditorWindowController(image: page, ocrService: OCRService(), preferences: state.preferences, copiesOnOpen: false), look = editor.testState
+        editor.window?.setContentSize(NSSize(width: 1160, height: 860))
+        editor.showWindow(nil)
+        let real = MarkWords()
+        guard let window = editor.window, real.isReady() else { return }
+        await wait(0.6)
+        for (index, wishes) in [["arrow on each name", "box around the payment error", "box around the continue button", "box around new project", "highlight the total price"], ["number the names", "arrow to the payment error", "arrow to continue", "blur the prices", "highlight the date"], ["arrow on each name", "number the names", "blur Maria's email"]].enumerated() {
+            for words in wishes {
+                editor.marker = real
+                editor.ask(words)
+                for _ in 0..<400 where look.toast?.icon == EditorState.Toast.busy { await wait(0.05) }
+                print("words: crowded: \(words): \(look.toast?.message ?? "nothing said")")
+            }
+            await wait(0.4)
+            await picture("words-crowded-\(index + 1)", around: window.frame.insetBy(dx: -10, dy: -10))
+            for _ in wishes { editor.testCanvas.performUndo() }
+        }
+        window.close()
     }
 
     /// Changing a picture with words: the key, the question, waiting, the

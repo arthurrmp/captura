@@ -5,6 +5,15 @@ struct RecognizedTextBlock: Codable {
     let text: String
     let bounds: CGRect
     let confidence: Float
+
+    /// Where some of its text is. Measured with the letters of macOS, which is
+    /// right to a letter or so.
+    func place(of range: Range<String.Index>) -> CGRect {
+        func width(_ part: Substring) -> CGFloat { (String(part) as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 20)]).width }
+        let whole = max(width(text[...]), 1)
+        let start = width(text[..<range.lowerBound]) / whole, end = width(text[..<range.upperBound]) / whole
+        return CGRect(x: bounds.minX + bounds.width * start, y: bounds.minY, width: bounds.width * (end - start), height: bounds.height)
+    }
 }
 
 /// A QR code, and where it is: from 0 to 1, with the origin at the bottom left.
@@ -255,6 +264,17 @@ final class OCRService {
             }
         }
         return all
+    }
+
+    /// The careful reading makes one nonsense word of a list with round photos in
+    /// it, or leaves lines out there. The quick one finds those lines.
+    static func completed(_ careful: [RecognizedTextBlock], with quick: [RecognizedTextBlock]) -> [RecognizedTextBlock] {
+        let sound = careful.filter { line in
+            // Much taller than what is written in it.
+            let inside = quick.map(\.bounds).filter { line.bounds.contains(CGPoint(x: $0.midX, y: $0.midY)) && $0.height < line.bounds.height * 0.55 }
+            return (inside.map(\.width).max() ?? 0) < line.bounds.width * 0.4
+        }
+        return joined([sound, quick.filter { $0.text.count > 1 }])
     }
 
     private static func recognize(_ image: CGImage, level: VNRequestTextRecognitionLevel) throws -> [RecognizedTextBlock] {

@@ -92,12 +92,19 @@ enum PrivateDetails {
             found += matches(knownKey, in: line)
             found += matches(uuid, in: line)
             found += keys(in: line)
-            return found.sorted { $0.lowerBound < $1.lowerBound }.reduce(into: []) { all, next in
-                if let last = all.last, next.lowerBound < last.upperBound {
-                    all[all.count - 1] = last.lowerBound..<max(last.upperBound, next.upperBound)
-                } else {
-                    all.append(next)
-                }
+            return merged(found)
+        }
+    }
+
+    static func emails(in line: String) -> [Range<String.Index>] { merged(matches(email, in: line) + matches(cutEmail, in: line)) }
+    static func phoneNumbers(in line: String) -> [Range<String.Index>] { merged(phones(in: line)) }
+
+    private static func merged(_ found: [Range<String.Index>]) -> [Range<String.Index>] {
+        found.sorted { $0.lowerBound < $1.lowerBound }.reduce(into: []) { all, next in
+            if let last = all.last, next.lowerBound < last.upperBound {
+                all[all.count - 1] = last.lowerBound..<max(last.upperBound, next.upperBound)
+            } else {
+                all.append(next)
             }
         }
     }

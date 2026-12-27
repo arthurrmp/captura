@@ -11,15 +11,13 @@ struct AskPopover: View {
     private var words: String { state.askWords.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        Group { if let kept = key.kept { question(kept) } }
+        question(key.kept)
             .padding(16)
             .frame(width: 340)
             .onExitCommand { state.askShown = false }
-            // It was removed in Settings.
-            .onChange(of: key.kept == nil) { _, isGone in if isGone { state.askShown = false } }
     }
 
-    private func question(_ kept: AIKey.Kept) -> some View {
+    private func question(_ kept: AIKey.Kept?) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             TextField("What should change?", text: $state.askWords, prompt: Text("What should change?"), axis: .vertical)
                 .textFieldStyle(.plain)
@@ -28,11 +26,13 @@ struct AskPopover: View {
                 .focused($isWriting)
                 .onSubmit(send)
                 .inkField()
-            if state.hasMarks {
+            if state.hasMarks, let kept {
                 Text("\(kept.service.name) does not see your arrows and text.").font(.system(size: 12)).foregroundStyle(Design.quiet)
             }
             HStack(spacing: 8) {
-                InkMenu(label: "AI model", options: key.options, selection: $key.choice, shown: AIKey.named(kept.model.shortTitle, prices.price(of: kept.model, kept.service)))
+                if let kept {
+                    InkMenu(label: "AI model", options: key.options, selection: $key.choice, shown: AIKey.named(kept.model.shortTitle, prices.price(of: kept.model, kept.service)))
+                }
                 Spacer(minLength: 0)
                 Button("Change", action: send)
                     .buttonStyle(.ink)

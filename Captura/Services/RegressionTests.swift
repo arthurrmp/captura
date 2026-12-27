@@ -51,6 +51,8 @@ enum RegressionTests {
             ("ai-google", { await AITests.run(.google, preferences) }),
             ("ai-openai", { await AITests.run(.openAI, preferences) }),
             ("ai-between", { await AITests.run(.between, preferences) }),
+            ("ai-marks", { await AITests.run(.marks, preferences) }),
+            ("ai-wishes", { await AITests.run(.wishes, preferences) }),
             ("marks", {
                 await marks(preferences)
                 await joining(preferences)

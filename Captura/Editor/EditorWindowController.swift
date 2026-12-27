@@ -259,7 +259,7 @@ final class EditorWindowController: NSWindowController {
             hideDetails: { [weak self] in self?.hideDetails() },
             translate: { [weak self] in self?.translateCapture() },
             ask: { [weak self] in self?.askForChange() },
-            performAsk: { [weak self] in self?.change($0) },
+            performAsk: { [weak self] in self?.ask($0) },
             performTranslate: { [weak self] source, target in
                 self?.performTranslate(source: source, target: target)
             }
@@ -889,6 +889,8 @@ final class EditorWindowController: NSWindowController {
         init(_ image: NSImage, _ words: String) { (self.image, self.words) = (image, words) }
     }
     private var goingOn: Change?
+    /// Tests put their own in.
+    var marker = MarkWords.usual
     /// The disk was full before the change, so there is nothing to keep of it.
     private var lacksOriginal = false
 
@@ -897,10 +899,136 @@ final class EditorWindowController: NSWindowController {
 
     func askForChange() {
         guard goingOn == nil else { return }
-        guard AIKey.shared.kept != nil else { return state.asksForKey = true }
+        guard AIKey.shared.kept != nil || marker.isReady() else { return state.asksForKey = true }
         state.hasMarks = canvasView.annotations.contains { !($0 is BlurAnnotation) }
         state.askShown.toggle()
-        if state.askShown { Task { await AIKey.shared.look() } }
+        guard state.askShown else { return }
+        Task { await AIKey.shared.look() }
+        // Reading takes a second or two, and so does writing.
+        if marker.isReady() { _ = readForMarks() }
+    }
+
+    /// What can be read in the picture now, as people see it: nothing is marked
+    /// under a cover.
+    private final class PageReading {
+        let image: NSImage, covers: [CGRect], page: TextPage
+        let lines: Task<[RecognizedTextBlock], Error>
+        init(_ image: NSImage, _ covers: [CGRect], _ page: TextPage, _ reader: TextReader) {
+            (self.image, self.covers, self.page) = (image, covers, page)
+            lines = Task.detached(priority: .userInitiated) {
+                async let quick = Task.detached(priority: .userInitiated) { (try? reader.fast?(page)) ?? [] }.value
+                return MarkPlaces.apart(OCRService.completed(try await reader.accurate(page), with: await quick), in: page.picture)
+            }
+        }
+    }
+    private var pageReading: PageReading?
+
+    private func readForMarks() -> PageReading? {
+        let image = canvasView.image, covers = canvasView.annotations.filter { $0 is BlurAnnotation || $0 is TranslationPatchAnnotation }.map(\.bounds)
+        if let pageReading, pageReading.image === image, pageReading.covers == covers { return pageReading }
+        pageReading = TextPage(canvasView.coveredImage(translated: true)).map { PageReading(image, covers, $0, ocrService.reader) }
+        return pageReading
+    }
+
+    /// Marks on text are drawn here, for nothing. Everything else is for the
+    /// service of the person.
+    func ask(_ words: String) {
+        guard goingOn == nil else { return }
+        guard marker.isReady() else { return change(words) }
+        canvasView.commitTextEditing()
+        takeOpenCrop()
+        guard let reading = readForMarks() else { return change(words) }
+        let request = Change(canvasView.image, words), marker = marker
+        // It may have failed, and then the next one reads again.
+        pageReading = nil
+        goingOn = request
+        state.isChanging = true
+        state.showToast(icon: EditorState.Toast.busy, "Working on it\u{2026}", stays: true, action: .init(title: "Cancel") { [weak self] in
+            guard self?.stopChange() == true else { return }
+            self?.state.hideToast()
+        })
+        request.message = state.toast
+        showWhatGoesOn()
+        request.task = Task { [weak self] in
+            let work = Task.detached(priority: .userInitiated) { () -> (kind: MarkWords.Kind, targets: [MarkWords.Target])? in
+                guard let wish = try await marker.wish(words) else { return nil }
+                return (wish.kind, try await marker.targets(for: words, wish, in: try await reading.lines.value))
+            }
+            let answer = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
+            guard let self, goingOn === request else { return }
+            stopChange()
+            state.hideToast()
+            let kept = AIKey.shared.kept
+            switch answer {
+            case .success(let found?): draw(found.kind, on: found.targets, of: reading.page.picture, words)
+            // Not about marks: a new picture, for which people pay.
+            case .success(nil): if kept == nil { state.asksForKey = true } else { change(words) }
+            // It may have been "blur the passwords", so nothing goes out by itself.
+            case .failure:
+                state.showToast(icon: "exclamationmark.triangle", "This did not work", seconds: 12, action: .init(title: kept.map { "Ask \($0.service.name)" } ?? "Try again") { [weak self] in
+                    guard let self else { return }
+                    if kept != nil { change(words) } else if !state.askShown { askForChange() }
+                })
+            }
+        }
+    }
+
+    private func draw(_ kind: MarkWords.Kind, on targets: [MarkWords.Target], of picture: CGImage, _ words: String) {
+        guard !targets.isEmpty else {
+            return state.showToast(icon: "text.magnifyingglass", "Found no text for this", seconds: 6, action: .init(title: "Try again") { [weak self] in
+                if self?.state.askShown == false { self?.askForChange() }
+            })
+        }
+        let size = canvasView.image.size, scale = canvasView.markScale, whole = CGRect(origin: .zero, size: size)
+        let taken = canvasView.annotations.filter { !($0 is BlurAnnotation || $0 is HighlightAnnotation || $0 is TranslationPatchAnnotation) }.map(\.inkBounds)
+        let places = MarkPlaces(picture, size: size, scale: scale, taken: taken)
+        /// The picture counts its pixels from the top.
+        func points(_ area: CGRect) -> CGRect {
+            let x = size.width / CGFloat(picture.width), y = size.height / CGFloat(picture.height)
+            return CGRect(x: area.minX * x, y: size.height - area.maxY * y, width: area.width * x, height: area.height * y)
+        }
+        let texts: [[CGRect]] = targets.map { target in
+            target.lines.map { line in line.part.map { places.words(points($0), of: points(line.whole)) } ?? points(line.whole) }
+        }
+        let lines = places.evened(texts.flatMap { $0 })
+        // Numbers go the way people read: row after row.
+        let things = places.things(at: texts.map { $0.dropFirst().reduce($0[0]) { $0.union($1) } }.sorted { one, other in
+            let isSameRow = abs(one.midY - other.midY) <= min(one.height, other.height) / 2
+            return isSameRow ? one.minX < other.minX : one.midY > other.midY
+        })
+        func room(_ area: CGRect, _ side: CGFloat, _ top: CGFloat) -> CGRect { area.insetBy(dx: -side * scale, dy: -top * scale).intersection(whole) }
+        let marks: [Annotation]
+        switch kind {
+        case .arrow:
+            let look = tools.look(of: .arrow)
+            marks = places.arrows(to: things.map(\.area)).map { ArrowAnnotation(start: $0.start, end: $0.end, color: look.color, strokeWidth: look.width, headLength: 18 * scale) }
+        case .box:
+            let look = tools.look(of: .rectangle)
+            marks = things.map { RectangleAnnotation(bounds: $0.isButton ? room($0.area, 4, 4) : room($0.area, 7, 5), color: look.color, strokeWidth: look.width) }
+        case .highlight:
+            let look = tools.look(of: .highlight)
+            marks = lines.map { HighlightAnnotation(bounds: room($0, 3, 1), color: look.color) }
+        case .blur:
+            marks = lines.map { BlurAnnotation(bounds: room($0, 3, 2), color: EditorTools.cover(tools.chosenCover)) }
+        case .number:
+            let look = tools.look(of: .number), first = canvasView.nextNumber
+            marks = places.badges(on: things.map(\.area)).enumerated().map { NumberAnnotation(target: $1.target, badgeCenter: $1.center, number: first + $0, color: look.color, size: $1.size) }
+        }
+        state.askWords = ""
+        canvasView.addAnnotations(marks)
+        Haptics.tap()
+        let count = targets.count, message = switch kind {
+        case .arrow: count == 1 ? "1 arrow added" : "\(count) arrows added"
+        case .box: count == 1 ? "1 box added" : "\(count) boxes added"
+        case .highlight: count == 1 ? "1 highlight added" : "\(count) highlights added"
+        case .number: count == 1 ? "1 number added" : "\(count) numbers added"
+        case .blur: "\(count) covered. Please check the rest."
+        }
+        state.showToast(icon: "sparkles", message, seconds: 8, action: .init(title: Self.undo) { [weak self] in
+            self?.canvasView.performUndo()
+            // To say it in another way.
+            self?.state.askWords = words
+        })
     }
 
     /// Sends the picture with its covers to the service of the person, and puts

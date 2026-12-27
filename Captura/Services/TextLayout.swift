@@ -34,6 +34,15 @@ enum TextLayout {
     private struct Piece { var text: String; var lines: [Line] }
 
     static func text(_ blocks: [RecognizedTextBlock]) -> String {
+        table(pieces(blocks)).sorted { $0.lines[0].order < $1.lines[0].order }.map(\.text).joined(separator: "\n")
+    }
+
+    /// Every paragraph, with the places of its lines in `blocks`.
+    static func paragraphs(_ blocks: [RecognizedTextBlock]) -> [(text: String, lines: [Int])] {
+        pieces(blocks).sorted { $0.lines[0].order < $1.lines[0].order }.map { ($0.text, $0.lines.map(\.order)) }
+    }
+
+    private static func pieces(_ blocks: [RecognizedTextBlock]) -> [Piece] {
         var lines = blocks.enumerated().compactMap { index, block -> Line? in
             let text = block.text.trimmingCharacters(in: .whitespacesAndNewlines)
             return text.isEmpty ? nil : Line(text: text, box: block.bounds, order: index)
@@ -46,8 +55,7 @@ enum TextLayout {
                 return line
             }
         }
-        let pieces = runs(lines).flatMap(joined)
-        return table(pieces).sorted { $0.lines[0].order < $1.lines[0].order }.map(\.text).joined(separator: "\n")
+        return runs(lines).flatMap(joined)
     }
 
     // MARK: - Paragraphs
