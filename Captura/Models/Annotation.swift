@@ -1229,6 +1229,11 @@ final class NumberAnnotation: Annotation {
         tailPoint.map { badgeBounds.union(CGRect(origin: $0, size: .zero)) } ?? badgeBounds
     }
 
+    func grow(by factor: CGFloat) {
+        let more = badgeBounds.width * (factor - 1) / 2
+        badgeBounds = badgeBounds.insetBy(dx: -more, dy: -more)
+    }
+
     /// The badge circle in canvas coordinates (for placement collision checks).
     var badgeRect: CGRect { badgeBounds }
 

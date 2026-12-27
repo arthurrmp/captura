@@ -10,7 +10,7 @@ struct MarkPlaces {
     /// Everything in points of the canvas, which counts from the bottom.
     private let room: CGRect, scale: CGFloat, gray: Gray?
     /// Marks that are there already.
-    private let taken: [CGRect]
+    var taken: [CGRect]
 
     init(_ picture: CGImage, size: CGSize, scale: CGFloat, taken: [CGRect] = []) {
         (room, self.scale, self.taken, gray) = (CGRect(origin: .zero, size: size), scale, taken, Gray(picture, size: size))
@@ -52,9 +52,30 @@ struct MarkPlaces {
 
     func arrows(to lines: [CGRect]) -> [(start: CGPoint, end: CGPoint)] {
         let gap = 5 * scale, kinds = [76, 56, 40, 26].map { (length: $0 * scale, thickness: 20 * scale) }
-        return best(for: lines, kinds, sides: [.right, .left, .below, .above]).map { line, way in
+        return best(for: lines, Way.all(kinds, [.right, .left, .below, .above])).map { line, way in
             (point(way.side, of: line, gap + way.length), point(way.side, of: line, gap))
         }
+    }
+
+    /// Where words go that belong to a line, and how much is in the way there:
+    /// from 0 on, for the worst of them.
+    func notes(_ size: CGSize, gap: CGFloat, beside lines: [CGRect]) -> (places: [CGRect], cost: CGFloat) {
+        let gap = gap * scale
+        // `cost` looks a little further than an arrow is long.
+        let all = [Side.right, .left, .below, .above].map { side in
+            side == .left || side == .right ? Way(side: side, length: size.width + gap - 4 * scale, thickness: size.height) : Way(side: side, length: size.height + gap - 4 * scale, thickness: size.width)
+        }
+        let chosen = best(for: lines, all, staysTogether: true), places = chosen.map { line, way in
+            let near = point(way.side, of: line, gap)
+            return switch way.side {
+            case .right: CGRect(x: near.x, y: near.y - size.height / 2, width: size.width, height: size.height)
+            case .left: CGRect(x: near.x - size.width, y: near.y - size.height / 2, width: size.width, height: size.height)
+            // Starts where the line starts, like the next row of it.
+            case .below: CGRect(x: line.minX, y: line.minY - gap / 2 - size.height, width: size.width, height: size.height)
+            case .above: CGRect(x: line.minX, y: line.maxY + gap / 2, width: size.width, height: size.height)
+            }
+        }
+        return (places, chosen.map(\.1.cost).max() ?? 0)
     }
 
     /// Wide enough that its line goes past the corners. Around a line of text
@@ -68,11 +89,29 @@ struct MarkPlaces {
     /// close to the text, or on its corner.
     func badges(on lines: [CGRect]) -> [(center: CGPoint, target: CGPoint, size: CGFloat)] {
         let gap = 3 * scale, kinds: [(length: CGFloat, thickness: CGFloat)] = [(48 * scale, 28 * scale), (28 * scale, 28 * scale), (20 * scale, 20 * scale)]
-        let all = best(for: lines, kinds, sides: [.left, .right, .above, .below]), isCrowded = all.filter { $0.1.cost >= 0.3 }.count > max(1, lines.count / 5)
+        let all = best(for: lines, Way.all(kinds, [.left, .right, .above, .below])), isCrowded = all.filter { $0.1.cost >= 0.3 }.count > max(1, lines.count / 5)
         return all.map { line, way in
             guard !isCrowded, way.cost < 0.3 else { return (CGPoint(x: line.minX - gap, y: line.maxY + gap), CGPoint(x: line.minX, y: line.maxY), 20 * scale) }
             return (point(way.side, of: line, gap + way.length - way.thickness / 2), point(way.side, of: line, gap), way.thickness)
         }
+    }
+
+    /// Where the letters stand. Reading gives a box that is sometimes lower.
+    func foot(of line: CGRect) -> CGFloat? { gray?.foot(of: line) }
+
+    /// Each side goes to the closest place where it cuts through nothing.
+    func clean(_ part: CGRect) -> CGRect {
+        guard let gray else { return part }
+        func best(_ place: CGFloat, _ limit: CGFloat, _ isPlain: (CGFloat) -> Bool) -> CGFloat {
+            guard abs(place - limit) > 1 else { return place }
+            let steps = stride(from: 0, through: 24 * scale, by: scale / 2)
+            return steps.lazy.flatMap { [place - $0, place + $0] }.first(where: isPlain) ?? place
+        }
+        let low = best(part.minY, room.minY) { gray.isPlain(from: CGPoint(x: part.minX, y: $0), to: CGPoint(x: part.maxX, y: $0)) }
+        let high = best(part.maxY, room.maxY) { gray.isPlain(from: CGPoint(x: part.minX, y: $0), to: CGPoint(x: part.maxX, y: $0)) }
+        let left = best(part.minX, room.minX) { gray.isPlain(from: CGPoint(x: $0, y: low), to: CGPoint(x: $0, y: high)) }
+        let right = best(part.maxX, room.maxX) { gray.isPlain(from: CGPoint(x: $0, y: low), to: CGPoint(x: $0, y: high)) }
+        return right - left > 4 && high - low > 4 ? CGRect(x: left, y: low, width: right - left, height: high - low).intersection(room) : part
     }
 
     /// Red in place of a white, gray or black that is lost on what is behind
@@ -93,26 +132,38 @@ struct MarkPlaces {
 
     // MARK: - Which side
 
-    private struct Way { let side: Side, length: CGFloat, thickness: CGFloat; var cost: CGFloat = 0 }
+    private struct Way {
+        let side: Side, length: CGFloat, thickness: CGFloat
+        var cost: CGFloat = 0
+
+        /// The best first.
+        static func all(_ kinds: [(length: CGFloat, thickness: CGFloat)], _ sides: [Side]) -> [Way] {
+            kinds.flatMap { kind in sides.map { Way(side: $0, length: kind.length, thickness: kind.thickness) } }
+        }
+    }
 
     /// In columns if there is room for that.
-    private func best(for lines: [CGRect], _ kinds: [(length: CGFloat, thickness: CGFloat)], sides: [Side]) -> [(CGRect, Way)] {
-        let even = columns(lines), own = ways(to: lines, kinds, sides: sides), inColumns = ways(to: even, kinds, sides: sides)
+    private func best(for lines: [CGRect], _ all: [Way], staysTogether: Bool = false) -> [(CGRect, Way)] {
+        // What has a circle or a box around it ends where that ends.
+        let lines = lines.map { line in taken.filter { $0.contains(line) && $0.width < line.width * 3 && $0.height < line.height * 4 }.reduce(line) { $0.union($1) } }
+        let even = columns(lines), own = ways(to: lines, all, staysTogether), inColumns = ways(to: even, all, staysTogether)
         func total(_ ways: [Way]) -> CGFloat { ways.reduce(0) { $0 + $1.cost } }
         return total(inColumns) <= total(own) + 0.1 * CGFloat(lines.count) ? Array(zip(even, inColumns)) : Array(zip(lines, own))
     }
 
-    private func ways(to lines: [CGRect], _ kinds: [(length: CGFloat, thickness: CGFloat)], sides: [Side]) -> [Way] {
-        let all = kinds.flatMap { kind in sides.map { Way(side: $0, length: kind.length, thickness: kind.thickness) } }
+    /// With `staysTogether` all of them are on one side, the one where the worst
+    /// of them is best: one sign above and six beside look like a mistake.
+    private func ways(to lines: [CGRect], _ all: [Way], _ staysTogether: Bool) -> [Way] {
         /// Lower is better. A longer one is nicer, but not on top of something.
         let costs = lines.map { line in
             all.enumerated().map { index, way in cost(of: way, to: line, among: lines) + 0.01 * CGFloat(index) }
         }
-        guard let common = all.indices.min(by: { a, b in costs.reduce(0) { $0 + $1[a] } < costs.reduce(0) { $0 + $1[b] } }) else { return [] }
+        func price(_ way: Int) -> CGFloat { costs.reduce(0) { $0 + $1[way] } + (staysTogether ? costs.map { $0[way] }.max() ?? 0 : 0) * CGFloat(lines.count) }
+        guard let common = all.indices.min(by: { price($0) < price($1) }) else { return [] }
         let owns = costs.map { cost in all.indices.min { cost[$0] < cost[$1] }! }
         // One or two that have no room there go to another side. In a crowded
         // table that would be a mess, so there all of them stay on one side.
-        let misfits = zip(costs, owns).filter { $0[common] > $0[$1] + 0.3 }.count, isCrowded = misfits * 3 > lines.count
+        let misfits = zip(costs, owns).filter { $0[common] > $0[$1] + 0.3 }.count, isCrowded = staysTogether || misfits * 3 > lines.count
         return zip(costs, owns).map { cost, own in
             let chosen = !isCrowded && cost[common] > cost[own] + 0.3 ? own : common
             var way = all[chosen]
@@ -188,6 +239,31 @@ struct MarkPlaces {
         private func value(_ x: CGFloat, _ y: CGFloat) -> Int? {
             let column = Int((x * CGFloat(width) / size.width).rounded(.down)), row = Int(((size.height - y) * CGFloat(height) / size.height).rounded(.down))
             return column >= 0 && column < width && row >= 0 && row < height ? Int(bytes[row * width + column]) : nil
+        }
+
+        /// Along a level or an upright line there is only one color.
+        func isPlain(from start: CGPoint, to end: CGPoint) -> Bool {
+            let step = size.width / CGFloat(width), count = Int(max(abs(end.x - start.x), abs(end.y - start.y)) / step)
+            guard count > 0 else { return false }
+            var own: Int?
+            for index in 0...count {
+                let way = CGFloat(index) / CGFloat(count)
+                guard let next = value(start.x + (end.x - start.x) * way, start.y + (end.y - start.y) * way) else { continue }
+                if let own, abs(next - own) > 8 { return false }
+                own = own ?? next
+            }
+            return own != nil
+        }
+
+        /// Few letters go below the line that all of them stand on.
+        func foot(of line: CGRect) -> CGFloat? {
+            let step = size.width / CGFloat(width)
+            guard line.height > 6 * step, let own = value(line.minX - step, line.midY) ?? value(line.maxX + step, line.midY) else { return nil }
+            let rows = stride(from: line.minY - 2 * step, through: line.midY, by: step).map { y in
+                (y: y, ink: stride(from: line.minX, through: line.maxX, by: step).reduce(0) { count, x in count + (value(x, y).map { abs($0 - own) > 40 } == true ? 1 : 0) })
+            }
+            guard let most = rows.map(\.ink).max(), most > 0 else { return nil }
+            return rows.first { $0.ink * 2 >= most }.map { $0.y - step / 2 }
         }
 
         /// Everywhere in the line where nothing is written.

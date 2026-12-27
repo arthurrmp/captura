@@ -65,11 +65,12 @@ enum AITests {
             await form(preferences)
             await inTheWay(preferences)
         case .marks: await marks(preferences)
+        case .tools: await tools(preferences)
         }
         Line.service = nil
         AIKey.shared.remove()
     }
-    enum Part { case merging, google, openAI, between, marks }
+    enum Part { case merging, google, openAI, between, marks, tools }
 
     /// Reads no text, which takes a while. `words` is about that.
     private static var blind: OCRService {
@@ -568,7 +569,7 @@ enum AITests {
         let halves = MarkPlaces.apart([line("one1 two2", 20, 18, 280, 24)], in: cells)
         check("two cells that were read as one are two again", halves.map(\.text) == ["one1", "two2"] && abs(halves[0].bounds.minX - 40) <= 2 && abs(halves[0].bounds.maxX - 120) <= 2 && abs(halves[1].bounds.minX - 200) <= 2 && abs(halves[1].bounds.maxX - 280) <= 2, "\(halves)")
         let sentence = [line("Your payment could not be processed because the card", 100, 100, 400, 20), line("was declined by your bank. Please check the number and", 100, 122, 405, 20), line("the date, or use another card.", 100, 144, 230, 20), line("Pay now", 100, 200, 60, 20)]
-        let things = MarkWords.things(in: sentence), all = MarkWords.targets(of: .init(kind: .box, texts: [(0, ""), (0, "bank"), (1, "Pay now")]), in: things, size: .zero)
+        let things = MarkWords.things(in: sentence), all = MarkWords.targets(of: .init(kind: .box, texts: [.init(line: 0, words: ""), .init(line: 0, words: "bank"), .init(line: 1, words: "Pay now")]), in: things, size: .zero)
         check("a long sentence is one thing", things.count == 2 && all.map(\.lines.count) == [3, 1, 1] && all[1].lines[0].whole.minY == 122 && all[1].lines[0].part != nil && all[2].lines[0].part == nil, "\(all)")
 
         // Three names on a page of 800 x 500 pixels, each with something at its right.
@@ -599,8 +600,7 @@ enum AITests {
                 return .init(body: json(["status": "completed", "steps": [["type": "model_output", "content": [["type": "text", "text": String(decoding: json(said), as: UTF8.self)]]]]]))
             }
         }
-        func text(_ line: Int, _ words: String = "") -> [String: Any] { ["line": line, "words": words] }
-        func plan(_ kind: MarkWords.Kind, _ lines: [Int]) { said = ["mark": kind.rawValue, "texts": lines.map { text($0) }, "things": []] }
+        func plan(_ kind: MarkWords.Kind, _ lines: [Int]) { said = ["steps": [step(kind, lines)]] }
         looks()
 
         // Twice the same, and one that is not there.
@@ -676,7 +676,7 @@ enum AITests {
         canvas.addAnnotation(cover)
         refuses = true
         looks()
-        said = ["mark": "box", "texts": [text(0, "am")], "things": [["box": [100, 100, 300, 200]], ["box": [5, 5]]]]
+        said = ["steps": [step(.box, ["texts": [["line": 0, "words": "am"]], "things": [["box": [100, 100, 300, 200]], ["box": [5, 5]]]])]]
         editor.ask("a box around some things")
         await wait { canvas.annotations.count > 1 }
         let framed: [CGRect] = canvas.annotations.compactMap { ($0 as? RectangleAnnotation)?.bounds }
@@ -690,7 +690,7 @@ enum AITests {
 
         // Not about marks: the box says who does it, and only then it is sent.
         looks()
-        said = ["mark": "none", "texts": [], "things": []]
+        plan(.picture, [])
         state.hideToast()
         state.askWords = "remove the car"
         editor.ask(state.askWords)
@@ -714,7 +714,7 @@ enum AITests {
         await wait { state.toast?.action?.title == "Try again" }
         check("what is wrong at the service is said", state.toast?.message == "Google is busy" && canvas.annotations.isEmpty, state.toast?.message ?? "")
         looks()
-        said = ["mark": 3]
+        said = ["steps": 3]
         editor.ask("arrow on each")
         await wait { state.toast?.message == "This did not work" }
         check("an answer that makes no sense is no mark", state.toast?.message == "This did not work" && !state.isChanging && canvas.annotations.isEmpty, state.toast?.message ?? "")
@@ -738,7 +738,7 @@ enum AITests {
             return .init(body: json(["status": "completed", "output": [["type": "reasoning", "content": []], ["type": "message", "content": [part]]]]))
         }
         func says(_ what: [String: Any]) { part = ["type": "output_text", "text": String(decoding: json(what), as: UTF8.self)] }
-        says(["mark": "arrow", "texts": [text(0), text(1), text(2)], "things": []])
+        says(["steps": [step(.arrow, [0, 1, 2])]])
         canvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 440, y: 70, width: 200, height: 50), color: .white))
         editor.ask("arrow on each")
         check("OpenAI looks, too", state.toast?.message == "OpenAI is looking at the picture\u{2026}", state.toast?.message ?? "")
@@ -755,13 +755,173 @@ enum AITests {
         editor.ask("arrow on each")
         await wait { state.toast?.action?.title == "Try again" }
         check("a refusal is said", state.toast?.message == "OpenAI refused this change", state.toast?.message ?? "")
-        says(["mark": "none", "texts": [], "things": []])
+        says(["steps": [step(.picture)]])
         state.hideToast()
         state.askWords = "make it blue"
         editor.ask(state.askWords)
         await wait { state.askShown }
         check("and for a new picture the box says who does it", state.askShown && state.pictureWords == "make it blue" && !state.isChanging)
         state.askShown = false
+        AIKey.shared.remove()
+        editor.window?.close()
+    }
+
+    /// What a service answers for one tool, with all that it does not need.
+    nonisolated static func step(_ kind: MarkWords.Kind, _ lines: [Int] = [], _ more: [String: Any] = [:]) -> [String: Any] {
+        let all: [String: Any] = ["tool": kind.rawValue, "texts": lines.map { ["line": $0, "words": ""] }, "things": [], "path": [], "marks": [], "color": "usual", "size": "usual", "say": ""]
+        return all.merging(more) { $1 }
+    }
+    nonisolated static func step(_ kind: MarkWords.Kind, _ more: [String: Any]) -> [String: Any] { step(kind, [], more) }
+
+    /// Every tool that people have can be asked for with words.
+    private static func tools(_ preferences: Preferences) async {
+        preferences.toolStyles = [:]
+        // The bars and the words must not drift apart.
+        let known: [AnnotationTool: MarkWords.Kind] = [.arrow: .arrow, .line: .line, .rectangle: .box, .ellipse: .circle, .pen: .pen, .text: .text, .blur: .blur, .highlight: .highlight, .number: .number]
+        check("every tool of the bar has a word", AnnotationTool.allCases.allSatisfy { known[$0] != nil })
+        check("and is explained to the service", MarkWords.Kind.allCases.allSatisfy { PictureAI.question(for: "", [], .zero).contains("\n\($0.rawValue): ") })
+
+        let names = [90, 240, 390].map { CGRect(x: 300, y: $0, width: 120, height: 30) }
+        let page = NSImage(cgImage: RegressionTests.canvas(800, 500) { context in
+            context.setFillColor(CGColor(gray: 1, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 800, height: 500))
+            context.setFillColor(CGColor(gray: 0, alpha: 1))
+            for y in [80, 230, 380] { context.fill(CGRect(x: 300, y: y, width: 120, height: 30)) }
+        }, size: NSSize(width: 800, height: 500))
+        let service = OCRService()
+        var reader = TextReader.usual
+        reader.accurate = { _ in names.enumerated().map { RecognizedTextBlock(text: "Name \($0)", bounds: $1, confidence: 1) } }
+        reader.fast = nil
+        service.reader = reader
+        let editor = EditorWindowController(image: page, ocrService: service, preferences: preferences, copiesOnOpen: false), state = editor.testState, canvas = editor.testCanvas
+        editor.window?.layoutIfNeeded()
+        await setUp(.google)
+        nonisolated(unsafe) var sent: [String: Any] = [:]
+        /// From the bottom, as the canvas counts.
+        let places = names.map { CGRect(x: $0.minX, y: 500 - $0.maxY, width: $0.width, height: $0.height) }
+        func run(_ steps: [String: Any]...) async -> [Annotation] {
+            let before = Set(canvas.annotations.map(\.id)), answer = json(["steps": [["type": "model_output", "content": [["type": "text", "text": String(decoding: json(["steps": steps]), as: UTF8.self)]]]]])
+            Line.service = { _, body in
+                sent = body
+                return .init(body: answer)
+            }
+            state.askWords = "do it"
+            editor.ask("do it")
+            await wait { state.toast?.icon != EditorState.Toast.busy && !state.isChanging }
+            return canvas.annotations.filter { !before.contains($0.id) }
+        }
+        func undo() { state.toast?.action?.run() }
+        func points(_ all: (Int, Int)...) -> [String: Any] { ["path": all.map { ["x": $0.0, "y": $0.1] }] }
+        func isRed(_ color: NSColor) -> Bool { AnnotationStore.rgba(color) == AnnotationStore.rgba(.systemRed) }
+        var said: String { state.toast?.message ?? "" }
+
+        var new = await run(step(.line, points((100, 200), (900, 200))))
+        let line = new.first as? LineAnnotation
+        check("a line from one place to another", new.count == 1 && line?.startPoint == CGPoint(x: 80, y: 400) && line?.endPoint == CGPoint(x: 720, y: 400) && said == "1 line added", said)
+        new = await run(step(.arrow, points((100, 500), (300, 800)).merging(["color": "blue", "size": "large"]) { $1 }))
+        let arrow = new.first as? ArrowAnnotation
+        check("an arrow, too, in the color and size that somebody said", arrow?.startPoint == CGPoint(x: 80, y: 250) && arrow.map { AnnotationStore.rgba($0.color) == AnnotationStore.rgba(.systemBlue) && $0.strokeWidth > 5 && $0.headLength > 20 } == true, "\(String(describing: arrow?.startPoint))")
+        new = await run(step(.arrow, points((450, 210), (450, 810))))
+        let between = new.first as? ArrowAnnotation
+        check("from one name to another it stays out of both", between.map { $0.startPoint.y < places[0].minY && $0.endPoint.y > places[2].maxY && $0.startPoint.x == 360 } == true, "\(String(describing: between.map { ($0.startPoint, $0.endPoint) }))")
+        undo()
+        check("and the tool keeps its own", preferences.toolStyles["arrow"] == nil)
+        new = await run(step(.cross, [1]))
+        check("cross out goes through the text", (new.first as? LineAnnotation).map { places[1].insetBy(dx: -1, dy: 8).contains(CGPoint(x: $0.bounds.midX, y: $0.startPoint.y)) && $0.bounds.width == 120 } == true && said == "1 line added", said)
+        undo()
+        new = await run(step(.cross, ["things": [["box": [0, 0, 100, 100]]]]))
+        check("without text it is two lines", new.count == 2 && new.allSatisfy { $0 is LineAnnotation }, said)
+        undo()
+        new = await run(step(.cross, points((100, 100), (900, 300))), step(.cross, points((900, 100), (100, 300))))
+        check("and two strokes are only two", new.count == 2 && said == "2 lines added", said)
+        undo()
+        new = await run(step(.pen, points((100, 100), (150, 200), (250, 50))))
+        check("a free drawing", (new.first as? PenAnnotation)?.points.count == 3 && said == "1 drawing added", said)
+        undo()
+        new = await run(step(.pen, points((100, 100), (150, 200))), step(.pen, points((200, 100), (250, 200))))
+        check("with several strokes it is still one", new.count == 2 && said == "1 drawing added", said)
+        undo()
+        new = await run(step(.text, [0, 1], ["say": "Look here"]))
+        let texts = new.compactMap { $0 as? TextAnnotation }
+        check("words beside what is meant", texts.count == 2 && zip(texts, places).allSatisfy { text, place in text.text == "Look here" && !text.bounds.intersects(place) && text.bounds.insetBy(dx: -14, dy: -14).intersects(place) } && said == "2 texts added", "\(texts.map(\.bounds)) \(said)")
+        undo()
+        new = await run(step(.text, points((980, 20)).merging(["say": "Draft"]) { $1 }))
+        check("or in a free place, but not over the edge", (new.first as? TextAnnotation).map { CGRect(x: 0, y: 0, width: 800, height: 500).contains($0.bounds) && $0.bounds.maxX > 750 } == true, "\(new.map(\.bounds))")
+        undo()
+        new = await run(step(.text, [0]))
+        check("a text without words is none", new.isEmpty && said == "Found nothing like this", said)
+        new = await run(step(.blur, [2], ["color": "black"]))
+        check("a cover can be solid", (new.first as? BlurAnnotation)?.isSolid == true && said == "1 covered. Please check the rest.", said)
+        undo()
+
+        let count = canvas.annotations.count
+        new = await run(step(.arrow, [0, 1, 2]), step(.circle, [1], ["color": "green"]), step(.highlight, [2]))
+        check("several tools at once", new.count == 5 && new.filter { $0 is ArrowAnnotation }.count == 3 && new.contains { $0 is EllipseAnnotation } && said == "1 circle, 3 arrows and 1 highlight added", said)
+        let circle = new.first { $0 is EllipseAnnotation }, ends = new.compactMap { ($0 as? ArrowAnnotation)?.endPoint }
+        check("the arrow ends at the circle, not in it", circle.map { circle in !ends.contains(where: circle.bounds.contains) } == true, "\(ends)")
+        undo()
+        check("and one undo for all of them", canvas.annotations.count == count && state.askWords == "do it")
+
+        // The line and the blue arrow are still there.
+        let told = ((sent["input"] as? [[String: Any]])?.last?["text"] as? String) ?? ""
+        check("it hears which marks are there", told.contains("0 line, red, at (500, 200)") && told.contains("1 arrow, blue, at ("), told.components(separatedBy: "you do not see them:").last.map { String($0.prefix(200)) } ?? "")
+        _ = await run(step(.restyle, ["marks": [0, 1, 9], "color": "green", "size": "large"]))
+        let green = AnnotationStore.rgba(.systemGreen)
+        check("marks get another color and size", canvas.annotations.allSatisfy { AnnotationStore.rgba($0.color) == green } && canvas.annotations[0].strokeWidth > 5 && said == "2 marks changed", said)
+        undo()
+        check("undo knows the old ones", isRed(canvas.annotations[0].color) && canvas.annotations[0].strokeWidth == 3 && canvas.annotations.count == 2)
+        new = await run(step(.delete, ["marks": [0]]), step(.box, [0]))
+        check("one is taken away, another one comes", canvas.annotations.count == 2 && new.first is RectangleAnnotation && said == "1 mark removed. 1 box added", said)
+        undo()
+        check("and both are undone", canvas.annotations.count == 2 && canvas.annotations.contains { $0 is LineAnnotation })
+
+        _ = await run(step(.crop, ["things": [["box": [100, 250, 700, 750]]]]))
+        check("a crop", canvas.image.size == NSSize(width: 416, height: 316) && said == "Cropped" && state.tool != .crop, "\(canvas.image.size) \(said)")
+        undo()
+        check("comes back with undo", canvas.image.size == NSSize(width: 800, height: 500))
+        _ = await run(step(.crop, ["things": [["box": [0, 0, 1000, 1000]]]]))
+        check("a crop to everything is none", canvas.image.size == NSSize(width: 800, height: 500) && said == "Found nothing like this", said)
+        // Its upper side would go through the first name. All of that is closer than none of it.
+        _ = await run(step(.crop, ["things": [["box": [220, 250, 700, 750]]]]))
+        check("a crop cuts through nothing", (268...270).contains(canvas.image.size.height), "\(canvas.image.size)")
+        undo()
+        let border = state.backgroundPadding, liked = preferences.backgroundPadding
+        _ = await run(step(.background, ["say": "ocean", "size": "large"]))
+        check("a background", state.background.id == "Ocean" && state.backgroundPadding == 96 && said == "Background changed", said)
+        undo()
+        try? await Task.sleep(for: .seconds(0.7))
+        check("goes away with undo, and the usual border stays", state.background == .none && state.backgroundPadding == border && preferences.backgroundPadding == liked)
+        state.background = CaptureBackground.presets[1]
+        _ = await run(step(.cutout))
+        check("without anything to cut out it is the border that goes", state.background == .none && said == "Background removed", said)
+        _ = await run(step(.copy, [1]))
+        check("copies what is written there", Clipboard.pasteboard.string(forType: .string) == "Name 1" && said == "Copied 6 characters" && state.toast?.action == nil, said)
+        _ = await run(step(.copy))
+        check("or all of it", Clipboard.pasteboard.string(forType: .string) == "Name 0\nName 1\nName 2")
+
+        new = await run(step(.arrow, [0]), step(.picture, ["say": "remove the car"]))
+        await wait { state.askShown }
+        check("only the rest is for a new picture", new.count == 1 && state.askShown && state.askWords == "remove the car" && state.pictureWords == "remove the car" && said == "1 arrow added", state.askWords)
+        state.askShown = false
+        _ = await run(step(.arrow, [1]), step(.box))
+        check("what is not found is said", said == "1 arrow added. Not everything was found", said)
+
+        // These work on this Mac, with messages of their own.
+        _ = await run(step(.hide))
+        await wait { state.toast?.message.contains("Please check") == true }
+        check("private details are looked for here", said.hasPrefix("Nothing"), said)
+        _ = await run(step(.background, ["say": "none"]))
+        await wait(20) { state.toast?.message.hasPrefix("Looking") == false && state.toast != nil }
+        check("the background is taken away here", said == "No person or thing to cut out" || state.isSubjectLifted, said)
+        if state.isSubjectLifted {
+            _ = await run(step(.cutout))
+            check("asking twice does not bring it back", state.isSubjectLifted && said == "The background is gone already", said)
+        }
+        _ = await run(step(.translate, ["say": "pt-BR"]))
+        await wait { !state.translationTexts.isEmpty }
+        check("and a translation starts in the right language", state.translationConfig?.target?.languageCode == "pt", "\(String(describing: state.translationConfig?.target))")
+        check("many kinds are only counted", MarkWords.said([(.arrow, 2), (.box, 1), (.line, 1), (.text, 3)]) == ["7 marks added"])
+        check("a long text gets rows", MarkMaker.wrapped("This is a rather long sentence that would not fit into one row of a picture").split(separator: "\n").count == 2)
         AIKey.shared.remove()
         editor.window?.close()
     }

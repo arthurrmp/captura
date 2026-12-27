@@ -3033,6 +3033,39 @@ final class EditorCanvasView: NSView {
         needsDisplay = true
     }
 
+    /// Another color or size for marks that somebody named in words. One undo.
+    func restyle(_ marks: [Annotation], color: NSColor?, by factor: CGFloat) -> Bool {
+        guard !marks.isEmpty, color != nil || factor != 1 else { return false }
+        func looks() -> [() -> Void] {
+            marks.map { mark in
+                let color = mark.color, geometry = mark.captureGeometry()
+                return { mark.color = color; geometry() }
+            }
+        }
+        let before = looks()
+        for mark in marks {
+            if let color { mark.color = color }
+            guard factor != 1 else { continue }
+            switch mark {
+            case let text as TextAnnotation:
+                let top = text.bounds.maxY
+                text.fontSize *= factor
+                text.updateSize()
+                text.bounds.origin.y = top - text.bounds.height
+            case let badge as NumberAnnotation: badge.grow(by: factor)
+            case is BlurAnnotation, is HighlightAnnotation: break
+            default:
+                mark.strokeWidth = min(strokeWidths.upperBound, max(strokeWidths.lowerBound, mark.strokeWidth * factor))
+                if let arrow = mark as? ArrowAnnotation { arrow.headLength *= factor > 1 ? 1.4 : 0.75 }
+            }
+        }
+        let after = looks()
+        recordUndo(.edit(revert: { before.forEach { $0() } }, reapply: { after.forEach { $0() } }))
+        onAnnotationsChanged?()
+        needsDisplay = true
+        return true
+    }
+
     func applyColorToSelection(_ color: NSColor) {
         if let typedText {
             typedText.color = color

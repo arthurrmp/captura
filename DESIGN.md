@@ -209,11 +209,17 @@ Never put squarish corners on a one-row glass bar.
   Without one, a key is added in Settings, and ⌘E asks for it, too.
 - **One question: "What should change?"** No sliders, and no model before one is needed: nobody
   knows that before somebody has looked at the picture.
-- **What is a mark stays a mark** (`MarkWords`). "Put an arrow on each name" needs no new
-  picture: a quick model of the service says which mark and on what (`PictureAI.places`), for
-  less than a cent, and Captura draws them. One undo takes all of them away. It gets the picture with its
-  covers, and the lines that Captura has read, and only chooses from those: `MarkPlaces` finds
-  the empty side, the same for all, and the edges of a button.
+- **Every tool can be asked for with words** (`MarkWords.Kind`). A quick model of the service
+  says which tools and on what (`PictureAI.steps`), for less than a cent, and Captura does it
+  with its own tools (`MarkMaker`). A new tool in the editor also gets a word there: what is
+  missing is replaced by the wrong one, as an underline once was by a highlight. Only what
+  no tool can do is a new picture. Several tools in one sentence are one message and one Undo.
+- **It only chooses.** It gets the picture with its covers, and the lines that Captura has
+  read. `MarkPlaces` finds the empty side, the same for all, the edges of a button, where the
+  letters stand, and a crop that cuts through nothing. It hears the kind, color and place of
+  the marks that are there, never what a text on the picture says.
+- **Words never switch something back.** ⌘U and ⌘F do that when pressed twice. "Remove the
+  background" said twice does not bring it back.
 - **A new picture costs cents, so the box says it first**: which model does it, and for how
   much. It goes out with the next press.
 - **Hiding is not a job for a service.** "Hide private details" and the blur tool do it on the

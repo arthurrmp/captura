@@ -928,8 +928,8 @@ final class EditorWindowController: NSWindowController {
         return pageReading
     }
 
-    /// The service looks at the picture and says where the marks go, for less
-    /// than a cent, and they are drawn here. When the picture itself should
+    /// The service looks at the picture and says which tools and where, for less
+    /// than a cent, and all of it is done here. When the picture itself should
     /// change, that costs more: then the box says first who does it, and for how
     /// much.
     func ask(_ words: String) {
@@ -941,7 +941,12 @@ final class EditorWindowController: NSWindowController {
         canvasView.commitTextEditing()
         takeOpenCrop()
         guard let reading = readForMarks() else { return }
-        let request = Change(canvasView.image, words), picture = reading.page.picture
+        let request = Change(canvasView.image, words), picture = reading.page.picture, whole = canvasView.image.size
+        let marks = canvasView.reachable.filter { !($0 is TranslationPatchAnnotation) }, names = marks.map { mark in
+            let isBlur = (mark as? BlurAnnotation)?.isSolid == false
+            return PictureAI.mark(isBlur ? "blur" : mark is BlurAnnotation ? "cover" : mark.tool?.rawValue ?? "mark", isBlur ? nil : .init(closestTo: mark.color),
+                                  at: CGPoint(x: mark.bounds.midX / whole.width, y: 1 - mark.bounds.midY / whole.height), isSelected: mark.isSelected)
+        }
         // It may have failed, and then the next one reads again.
         pageReading = nil
         goingOn = request
@@ -954,16 +959,16 @@ final class EditorWindowController: NSWindowController {
         showWhatGoesOn()
         request.task = Task { [weak self] in
             var model: PictureAI.Model?
-            let answer: Result<(kind: MarkWords.Kind, targets: [MarkWords.Target])?, Error>
+            let answer: Result<[MarkWords.Job], Error>
             do {
                 model = try await AIKey.shared.reader()
                 let key = try await AIKey.shared.read(), id = model?.id
-                let work = Task.detached(priority: .userInitiated) { () -> (kind: MarkWords.Kind, targets: [MarkWords.Target])? in
+                let work = Task.detached(priority: .userInitiated) { () -> [MarkWords.Job] in
                     // Then only the model for pictures is left.
-                    guard let id else { return nil }
-                    let things = MarkWords.things(in: try await reading.lines.value)
-                    let places = try await PictureAI.places(for: words, on: picture, lines: things.map(\.all), service: kept.service, model: id, key: key)
-                    return places.kind.map { ($0, MarkWords.targets(of: places, in: things, size: CGSize(width: picture.width, height: picture.height))) }
+                    guard let id else { return [.init(step: .init(kind: .picture), targets: [], words: "")] }
+                    let things = MarkWords.things(in: try await reading.lines.value), size = CGSize(width: picture.width, height: picture.height)
+                    return try await PictureAI.steps(for: words, on: picture, lines: things.map(\.all), marks: names, service: kept.service, model: id, key: key)
+                        .map { MarkWords.job($0, in: things, size: size) }
                 }
                 answer = .success(try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() })
             } catch { answer = .failure(error) }
@@ -971,10 +976,7 @@ final class EditorWindowController: NSWindowController {
             stopChange()
             state.hideToast()
             switch answer {
-            case .success(let found?): draw(found.kind, on: found.targets, of: picture, words)
-            case .success(nil):
-                state.pictureWords = words
-                if !state.askShown { askForChange() }
+            case .success(let jobs): carryOut(jobs, on: picture, marks, words)
             case .failure(let error):
                 let problem = error as? PictureAI.Problem ?? .other("")
                 if problem == .modelGone, let model { Task { await AIKey.shared.drop(model) } }
@@ -986,83 +988,123 @@ final class EditorWindowController: NSWindowController {
         }
     }
 
-    private func draw(_ kind: MarkWords.Kind, on targets: [MarkWords.Target], of picture: CGImage, _ words: String) {
-        guard !targets.isEmpty else {
+    /// `old` are the marks that the service was told about.
+    private func carryOut(_ jobs: [MarkWords.Job], on picture: CGImage, _ old: [Annotation], _ words: String) {
+        let wishes = jobs.filter { $0.step.kind == .picture }
+        guard wishes.isEmpty || wishes.count < jobs.count else { return offerPicture(words) }
+        var maker = MarkMaker(picture, canvas: canvasView, tools: tools)
+        var undos = 0, said: [String] = [], part: CGRect?, later: [MarkWords.Step] = [], isComplete = true
+        let background = state.background, padding = state.backgroundPadding
+        // First what is about the marks that are there: a new one is not meant.
+        for step in jobs.map(\.step) where step.kind == .delete || step.kind == .restyle {
+            let marks = Set(step.marks).filter(old.indices.contains).map { old[$0] }.filter { mark in canvasView.annotations.contains { $0 === mark } }
+            let isDone = step.kind == .delete ? !canvasView.removeAnnotations(ids: Set(marks.map(\.id))).isEmpty : canvasView.restyle(marks, color: step.shade.color, by: step.size.factor)
+            guard isDone else { isComplete = false; continue }
+            undos += 1
+            said.append("\(marks.count) \(marks.count == 1 ? "mark" : "marks") \(step.kind == .delete ? "removed" : "changed")")
+        }
+        // What goes around something comes first: the rest stays out of it.
+        func isAround(_ job: MarkWords.Job) -> Bool { job.step.kind == .box || job.step.kind == .circle }
+        for job in jobs.filter(isAround) + jobs.filter({ !isAround($0) }) {
+            switch job.step.kind {
+            case .delete, .restyle, .picture: break
+            // "Remove the background" can be both, and only one of them is there.
+            case .cutout where background != .none && !state.canLift: show(.none, padding: padding)
+            case .background where job.step.say.lowercased() == CaptureBackground.none.id && background == .none: later.append(.init(kind: .cutout))
+            case .cutout, .hide, .translate: later.append(job.step)
+            case .crop:
+                part = maker.crop(to: job.targets)
+                if part == nil { isComplete = false }
+            case .background: show(background: job.step)
+            case .copy:
+                guard !job.words.isEmpty else { isComplete = false; continue }
+                Clipboard.copy(job.words)
+                said.append("Copied \(job.words.count) characters")
+            default: if !maker.add(job) { isComplete = false }
+            }
+        }
+        if !maker.marks.isEmpty {
+            canvasView.madeWithWords.formUnion(maker.marks.map(\.id))
+            canvasView.addAnnotations(maker.marks)
+            undos += 1
+        }
+        // The marks move with it.
+        if let part {
+            let tool = state.tool
+            canvasView.setCropSelection(part)
+            applyCrop()
+            if tool != .crop { state.tool = tool }
+            undos += 1
+            said.append("Cropped")
+        }
+        let hasNewBackground = state.background != background || state.backgroundPadding != padding
+        if hasNewBackground { said.append(state.background == .none ? "Background removed" : "Background changed") }
+        said += MarkWords.said(maker.added)
+        guard !said.isEmpty || !later.isEmpty || !wishes.isEmpty else {
             return state.showToast(icon: "text.magnifyingglass", "Found nothing like this", seconds: 6, action: .init(title: "Try again") { [weak self] in
                 if self?.state.askShown == false { self?.askForChange() }
             })
         }
-        let size = canvasView.image.size, scale = canvasView.markScale, whole = CGRect(origin: .zero, size: size)
-        let taken = canvasView.annotations.filter { !($0 is BlurAnnotation || $0 is HighlightAnnotation || $0 is TranslationPatchAnnotation) }.map(\.inkBounds)
-        let places = MarkPlaces(picture, size: size, scale: scale, taken: taken)
-        /// The picture counts its pixels from the top.
-        func points(_ area: CGRect) -> CGRect {
-            let x = size.width / CGFloat(picture.width), y = size.height / CGFloat(picture.height)
-            return CGRect(x: area.minX * x, y: size.height - area.maxY * y, width: area.width * x, height: area.height * y)
-        }
-        let texts: [[CGRect]] = targets.map { target in
-            target.lines.map { line in line.part.map { places.words(points($0), of: points(line.whole)) } ?? points(line.whole) }
-        }
-        let lines = places.evened(texts.flatMap { $0 })
-        // Numbers go the way people read: row after row.
-        let things = places.things(at: texts.map { $0.dropFirst().reduce($0[0]) { $0.union($1) } }.sorted { one, other in
-            let isSameRow = abs(one.midY - other.midY) <= min(one.height, other.height) / 2
-            return isSameRow ? one.minX < other.minX : one.midY > other.midY
-        })
-        func room(_ area: CGRect, _ side: CGFloat, _ top: CGFloat) -> CGRect { area.insetBy(dx: -side * scale, dy: -top * scale).intersection(whole) }
-        let marks: [Annotation]
-        switch kind {
-        case .arrow:
-            let look = tools.look(of: .arrow), arrows = places.arrows(to: things.map(\.area))
-            let color = places.seen(look.color, at: arrows.map { CGRect(x: min($0.start.x, $0.end.x), y: min($0.start.y, $0.end.y), width: abs($0.end.x - $0.start.x), height: abs($0.end.y - $0.start.y)).insetBy(dx: -2 * scale, dy: -2 * scale) })
-            marks = arrows.map { ArrowAnnotation(start: $0.start, end: $0.end, color: color, strokeWidth: look.width, headLength: 18 * scale) }
-        case .box:
-            let look = tools.look(of: .rectangle), boxes = things.map { $0.isButton ? room($0.area, 4, 4) : room($0.area, 7, 5) }
-            // What is behind the lines, not what is in the box.
-            let color = places.seen(look.color, at: boxes.flatMap { box in [CGRectEdge.minXEdge, .maxXEdge, .minYEdge, .maxYEdge].map { box.divided(atDistance: 2 * scale, from: $0).slice } })
-            marks = boxes.map { RectangleAnnotation(bounds: $0, color: color, strokeWidth: look.width) }
-        case .circle:
-            let look = tools.look(of: .ellipse), circles = things.map { places.circle(around: $0.area) }
-            let color = places.seen(look.color, at: circles.flatMap { circle in [CGRectEdge.minXEdge, .maxXEdge, .minYEdge, .maxYEdge].map { edge in
-                // Only where the line is: the corners are empty.
-                let side = circle.divided(atDistance: 2 * scale, from: edge).slice
-                return edge == .minXEdge || edge == .maxXEdge ? side.insetBy(dx: 0, dy: side.height / 3) : side.insetBy(dx: side.width / 3, dy: 0)
-            } })
-            marks = circles.map { EllipseAnnotation(bounds: $0, color: color, strokeWidth: look.width) }
-        case .underline:
-            let look = tools.look(of: .line), unders = lines.map { line in
-                CGRect(x: line.minX, y: max(0, line.minY - look.width), width: line.width, height: look.width)
-            }
-            let color = places.seen(look.color, at: unders)
-            marks = unders.map { LineAnnotation(start: CGPoint(x: $0.minX, y: $0.midY), end: CGPoint(x: $0.maxX, y: $0.midY), color: color, strokeWidth: look.width) }
-        case .highlight:
-            let look = tools.look(of: .highlight)
-            marks = lines.map { HighlightAnnotation(bounds: room($0, 3, 1), color: look.color) }
-        case .blur:
-            marks = lines.map { BlurAnnotation(bounds: room($0, 3, 2), color: EditorTools.cover(tools.chosenCover)) }
-        case .number:
-            let first = canvasView.nextNumber, badges = places.badges(on: things.map(\.area))
-            let color = places.seen(tools.look(of: .number).color, at: badges.map { CGRect(x: $0.center.x, y: $0.center.y, width: 0, height: 0).insetBy(dx: -$0.size / 2, dy: -$0.size / 2) })
-            marks = badges.enumerated().map { NumberAnnotation(target: $1.target, badgeCenter: $1.center, number: first + $0, color: color, size: $1.size) }
-        }
+        if !isComplete { said.append("Not everything was found") }
         state.askWords = ""
-        canvasView.madeWithWords.formUnion(marks.map(\.id))
-        canvasView.addAnnotations(marks)
         Haptics.tap()
-        let count = targets.count, message = switch kind {
-        case .arrow: count == 1 ? "1 arrow added" : "\(count) arrows added"
-        case .box: count == 1 ? "1 box added" : "\(count) boxes added"
-        case .circle: count == 1 ? "1 circle added" : "\(count) circles added"
-        case .underline: count == 1 ? "1 underline added" : "\(count) underlines added"
-        case .highlight: count == 1 ? "1 highlight added" : "\(count) highlights added"
-        case .number: count == 1 ? "1 number added" : "\(count) numbers added"
-        case .blur: "\(count) covered. Please check the rest."
+        if !said.isEmpty {
+            state.showToast(icon: "sparkles", said.joined(separator: ". "), seconds: 8, action: undos == 0 && !hasNewBackground ? nil : .init(title: Self.undo) { [weak self] in
+                guard let self else { return }
+                for _ in 0..<undos { canvasView.performUndo() }
+                if hasNewBackground { show(background, padding: padding) }
+                // To say it in another way.
+                state.askWords = words
+            })
         }
-        state.showToast(icon: "sparkles", message, seconds: 8, action: .init(title: Self.undo) { [weak self] in
-            self?.canvasView.performUndo()
-            // To say it in another way.
-            self?.state.askWords = words
-        })
+        if !later.isEmpty { carryOut(later: later) }
+        // The rest of it needs a new picture.
+        guard !wishes.isEmpty else { return }
+        let rest = wishes.map(\.step.say).filter { !$0.isEmpty }
+        offerPicture(rest.isEmpty ? words : rest.joined(separator: ". "))
+    }
+
+    /// That costs more, so the box says first who does it, and for how much.
+    private func offerPicture(_ words: String) {
+        state.askWords = words
+        state.pictureWords = words
+        if !state.askShown { askForChange() }
+    }
+
+    private func show(background step: MarkWords.Step) {
+        let named = CaptureBackground.presets.first { $0.id.lowercased() == step.say.lowercased() }
+        let isThere = state.background != .none
+        show(named ?? (isThere ? state.background : CaptureBackground.presets[1]), padding: step.size == .usual ? state.backgroundPadding : step.size == .small ? 24 : 96)
+    }
+
+    /// The border that the person likes stays the one for the next pictures.
+    private func show(_ background: CaptureBackground, padding: Double) {
+        let was = isRestoring
+        isRestoring = true
+        defer { isRestoring = was }
+        if state.background != background { state.background = background }
+        if state.backgroundPadding != padding { state.backgroundPadding = padding }
+    }
+
+    /// The tools that take a moment, one after the other. They say themselves
+    /// how it went. Pressing their button again would undo it, words never do.
+    private func carryOut(later steps: [MarkWords.Step]) {
+        Task { [weak self] in
+            for kind in [MarkWords.Kind.cutout, .hide, .translate] {
+                guard let step = steps.first(where: { $0.kind == kind }) else { continue }
+                for _ in 0..<1200 where self?.isLifting == true || self?.detailSearch != nil { try? await Task.sleep(for: .milliseconds(100)) }
+                guard let self, !hasLeft else { return }
+                switch kind {
+                case .cutout:
+                    if canvasView.isPickingActive { canvasView.exitPicking() }
+                    if state.isSubjectLifted { state.showToast(icon: "person.and.background.dotted", "The background is gone already") } else { liftSubject() }
+                case .hide: lookForDetails()
+                default:
+                    _ = removeTranslationPatches()
+                    translateInPlace(transform: nil, source: nil, target: step.say.isEmpty ? translationTargetLanguage() : Locale.Language(identifier: step.say))
+                }
+            }
+        }
     }
 
     /// Sends the picture with its covers to the service of the person, and puts

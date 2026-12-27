@@ -468,10 +468,16 @@ enum Gallery {
     /// The service of `AITests` chooses the lines that fit, out of the question
     /// that it gets.
     private static func answers(_ kind: MarkWords.Kind?, _ fits: @escaping @Sendable (String) -> Bool = { _ in false }) {
+        answers { find in [AITests.step(kind ?? .picture, find(fits))] }
+    }
+
+    /// The same for several tools: `find` gives the numbers of the lines.
+    private static func answers(_ steps: @escaping @Sendable (_ find: (@Sendable (String) -> Bool) -> [Int]) -> [[String: Any]]) {
         AITests.Line.service = { _, body in
             let ask = (body["input"] as? [[String: Any]])?.last?["text"] as? String ?? ""
-            let lines = ask.split(separator: "\n").compactMap { $0.firstMatch(of: /^(\d+) \(\d+, \d+\): (.*)$/) }.filter { fits(String($0.output.2)) }
-            let said: [String: Any] = ["mark": kind?.rawValue ?? "none", "texts": lines.map { ["line": Int($0.output.1)!, "words": ""] }, "things": []]
+            let lines = ask.split(separator: "\n").compactMap { $0.firstMatch(of: /^(\d+) \(\d+, \d+\): (.*)$/) }
+            if ProcessInfo.processInfo.environment["CAPTURA_SHOW_QUESTION"] != nil { print(ask) }
+            let said = ["steps": steps { fits in lines.filter { fits(String($0.output.2)) }.map { Int($0.output.1)! } }]
             let text = String(decoding: try! JSONSerialization.data(withJSONObject: said), as: UTF8.self)
             return .init(body: try! JSONSerialization.data(withJSONObject: ["steps": [["type": "model_output", "content": [["type": "text", "text": text]]]]]), seconds: 0.5)
         }
@@ -536,6 +542,28 @@ enum Gallery {
             await picture("words-\(wish.name)", around: window.frame.insetBy(dx: -40, dy: -40))
             editor.testCanvas.performUndo()
         }
+        // Several tools in one sentence.
+        let more: [(name: String, words: String, steps: @Sendable ((@Sendable (String) -> Bool) -> [Int]) -> [[String: Any]])] = [
+            ("tools", "cross out John, write New beside Aiko, a star beside each job, and say that the price is too high", { find in [
+                AITests.step(.cross, find { $0.contains("John Miller") }), AITests.step(.text, find { $0.contains("Aiko Tanaka") }, ["say": "New", "color": "green"]),
+                AITests.step(.text, find { line in people.contains { $0.2 == line } }, ["say": "\u{2605}", "color": "orange", "size": "large"]),
+                AITests.step(.circle, find { $0.contains("$") }), AITests.step(.text, find { $0.contains("$") }, ["say": "This is too much for a team of four people, can we pay less?"]),
+                AITests.step(.arrow, ["path": [["x": 208, "y": 835], ["x": 855, "y": 130]], "color": "purple"]),
+                AITests.step(.pen, ["path": [["x": 200, "y": 120], ["x": 215, "y": 150], ["x": 250, "y": 70]], "color": "green", "size": "large"]),
+            ] }),
+            ("frame", "only the list, on a blue background, and hide Tom", { find in [
+                AITests.step(.crop, ["things": [["box": [170, 40, 790, 960]]]]), AITests.step(.background, ["say": "Ocean"]), AITests.step(.blur, find { $0.contains("Tom Becker") || $0.contains("tom@") }, ["color": "black"]),
+            ] }),
+        ]
+        for wish in more {
+            answers(wish.steps)
+            editor.ask(wish.words)
+            for _ in 0..<400 where look.toast?.icon == EditorState.Toast.busy { await wait(0.05) }
+            print("words: \(wish.words): \(look.toast?.message ?? "nothing said")")
+            await wait(0.7)
+            await picture("words-\(wish.name)", around: window.frame.insetBy(dx: -40, dy: -40))
+            look.toast?.action?.run()
+        }
         window.close()
         await crowded(state)
         AIKey.shared.remove()
@@ -591,6 +619,15 @@ enum Gallery {
             await picture("words-crowded-\(index + 1)", around: window.frame.insetBy(dx: -10, dy: -10))
             for _ in wishes { editor.testCanvas.performUndo() }
         }
+        answers { find in [
+            AITests.step(.text, find(isName), ["say": "\u{2713}", "color": "green"]), AITests.step(.cross, find { $0 == "Open it" }), AITests.step(.text, find { $0 == "Continue" }, ["say": "Press this one first", "color": "yellow"]),
+            AITests.step(.text, find { $0.hasPrefix("Your payment") }, ["say": "Who gets this message?", "size": "large"]), AITests.step(.arrow, ["path": [["x": 86, "y": 590], ["x": 300, "y": 488]]]),
+            AITests.step(.text, find { $0.hasPrefix("Due") }, ["say": "Late", "size": "small"]), AITests.step(.line, ["path": [["x": 390, "y": 460], ["x": 390, "y": 640]], "color": "gray"]),
+        ] }
+        editor.ask("notes everywhere")
+        for _ in 0..<400 where look.toast?.icon == EditorState.Toast.busy { await wait(0.05) }
+        await wait(0.4)
+        await picture("words-crowded-notes", around: window.frame.insetBy(dx: -10, dy: -10))
         window.close()
     }
 

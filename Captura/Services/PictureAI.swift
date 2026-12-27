@@ -141,39 +141,67 @@ enum PictureAI {
         return (image, use)
     }
 
-    // MARK: - Where the marks go
+    // MARK: - Which tools, and where
 
-    /// Which mark, and on what. `words` is only a part of the line.
-    struct Places: Equatable, Sendable {
-        /// Nil: the picture itself should change.
-        var kind: MarkWords.Kind?
-        var texts: [(line: Int, words: String)] = []
-        /// What has no text, from 0 to 1 and from the top.
-        var things: [CGRect] = []
-
-        static func == (one: Self, other: Self) -> Bool { one.kind == other.kind && one.things == other.things && one.texts.elementsEqual(other.texts, by: ==) }
-    }
-
-    static func question(for words: String, _ lines: [RecognizedTextBlock], _ size: CGSize) -> String {
+    /// `marks` are the ones that are there already, in words of `mark(...)`.
+    static func question(for words: String, _ lines: [RecognizedTextBlock], _ size: CGSize, marks: [String] = []) -> String {
         let list = lines.enumerated().map { "\($0) (\(Int($1.bounds.midX / size.width * 1000)), \(Int($1.bounds.midY / size.height * 1000))): \($1.text.prefix(200))" }.joined(separator: "\n")
         return """
-            Somebody wants marks on this screenshot. In their own words: "\(words)"
+            Somebody edits this screenshot and says in their own words what they want: "\(words)"
 
-            mark: arrow points at something. box is a frame around it. circle is a round line around it. underline is a line under text. highlight is a marker pen over text. blur hides something. number puts 1, 2, 3 on things. none: they want something that none of these is, or the picture itself should become different. When they name a mark, take that one, and never another in its place.
+            Answer with steps, in the order of their wish. One step for each tool: ten arrows are one step, an arrow and a circle are two. The tools:
 
-            Then say on what. These are the lines of text in the screenshot, each with its number and the place of its middle (from the left, from the top, 0 to 1000):
+            arrow: points at something. Or it goes from one place to another, with path.
+            line: a straight line from one place to another, with path.
+            underline: a line under text.
+            cross: a line through something, to cross it out.
+            box: a frame around something.
+            circle: a round line around something.
+            pen: a free drawing, with path. One step for each stroke: a face is a circle, two eyes and a mouth, so four steps.
+            text: writes on the screenshot. say is what it writes and nothing else, also a sign like \u{2713} or \u{2605}. It goes beside what texts and things name. Or its middle is the one point of path, where nothing else is.
+            highlight: a marker pen over text.
+            blur: covers something that they name, so that nobody can read it. With a color the cover is solid.
+            number: puts 1, 2, 3 on things.
+            crop: keeps one part of the screenshot and cuts off the rest. things is one box around all that stays.
+            background: a border of color behind the whole screenshot, to show it to others. say is Twilight (violet), Sunset (orange and pink), Ocean (blue), Forest (green), Dusk (dark violet), Graphite (dark gray), Paper (light gray), none (takes it away), or empty when they do not say which.
+            cutout: removes the background, so that only the people or things in front of it stay.
+            hide: finds and covers everything private by itself. Only when they do not say what.
+            translate: all text in another language. say is its code, like en, pt-BR or zh-Hans, or empty when they do not say which.
+            copy: copies text of the screenshot, to paste it somewhere. No texts means all of it.
+            restyle: another color or size for marks that are there already.
+            delete: takes away marks that are there already.
+            picture: something in the screenshot itself should go, come or look different, and no other tool here can do that. say is that part of their wish, in their words.
+
+            When they name a tool, take that one, and never another in its place.
+
+            These are the lines of text in the screenshot, each with its number and the place of its middle (from the left, from the top, 0 to 1000):
             \(list)
 
-            texts: one line for each thing that is meant. Take the words as people mean them, not letter for letter. In a list or a table each row is one thing, and its mark goes on its name, not on its kind, size, date or state, unless they ask for those. In a list of files, "each file" is every row, folders too. "Each", "every" and "all" mean all of them: look at the picture, go through every row to the last, and leave none out. Leave out what is around it, like titles, menus and sidebars. words is empty, or only that part of the line that is meant, letter for letter.
-            things: only what has no line of text, like a face, a photo or an icon. box is [top, left, bottom, right], 0 to 1000, close around it. Nothing that is in texts already, and not the icon beside such a line.
-            When nothing in the screenshot fits, both are empty.
+            These marks are there already, but you do not see them:
+            \(marks.isEmpty ? "none" : marks.enumerated().map { "\($0) \($1)" }.joined(separator: "\n"))
+
+            Every step has all of these. What a tool does not need is empty, or usual:
+            texts: one line for each thing that is meant. Take the words as people mean them, not letter for letter. In a list or a table each row is one thing, and its mark goes on its name, not on its kind, size, date or state, unless they ask for those. The whole row is all of its texts. In a list of files, "each file" is every row, folders too. "Each", "every" and "all" mean all of them: look at the picture, go through every row to the last, and leave none out. Leave out what is around it, like titles, menus and sidebars. words is empty, or only that part of the line that is meant, letter for letter.
+            things: what they mean that has no line of text, like each face, photo, picture, icon or empty place. box is [top, left, bottom, right], 0 to 1000, close around it. When they mean the photos beside the names, only the photos are here, and texts is empty. When they mean the names, only texts.
+            path: points, x from the left and y from the top, 0 to 1000. Two for a line or an arrow from one place to another, one for a text in a free place, and as many as a drawing needs. Otherwise none.
+            marks: only for restyle and delete, their numbers.
+            color: usual, unless they say one.
+            size: usual, unless they want it thin or small, or thick or large.
+            say: only for text, background, translate and picture.
+            When nothing in the screenshot fits, texts and things are empty.
             """
+    }
+
+    /// "arrow, red, at (450, 210), selected". Not what a text on it says: that
+    /// stays on this Mac.
+    static func mark(_ kind: String, _ shade: MarkWords.Shade?, at place: CGPoint, isSelected: Bool) -> String {
+        kind + (shade.map { ", \($0.rawValue)" } ?? "") + ", at (\(Int((place.x * 1000).rounded())), \(Int((place.y * 1000).rounded())))" + (isSelected ? ", selected" : "")
     }
 
     /// Looks at the picture, for "an arrow on each file". `picture` must have its
     /// covers on it. The lines are what Captura has read in it, with their
     /// places: so the service only chooses, and the marks are exact.
-    static func places(for words: String, on picture: CGImage, lines: [RecognizedTextBlock], service: Service, model: String, key: String) async throws -> Places {
+    static func steps(for words: String, on picture: CGImage, lines: [RecognizedTextBlock], marks: [String] = [], service: Service, model: String, key: String) async throws -> [MarkWords.Step] {
         let size = CGSize(width: picture.width, height: picture.height), zoom = min(1, 2_048 / max(size.width, size.height))
         let width = max(1, Int(size.width * zoom)), height = max(1, Int(size.height * zoom))
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: ImageEncoder.sRGB, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw Problem.other("") }
@@ -188,11 +216,14 @@ enum PictureAI {
             ["type": "object", "properties": fields, "required": fields.keys.sorted()].merging(isGoogle ? [:] : ["additionalProperties": false]) { $1 }
         }
         func many(_ one: [String: Any]) -> [String: Any] { ["type": "array", "items": one] }
-        let form = object([
-            "mark": ["type": "string", "enum": MarkWords.Kind.allCases.map(\.rawValue) + ["none"]],
+        func one(of names: [String]) -> [String: Any] { ["type": "string", "enum": names] }
+        let form = object(["steps": many(object([
+            "tool": one(of: MarkWords.Kind.allCases.map(\.rawValue)),
             "texts": many(object(["line": number, "words": ["type": "string"]])), "things": many(object(["box": many(number)])),
-        ])
-        let ask = question(for: words, lines, size), bytes = file.base64EncodedString()
+            "path": many(object(["x": number, "y": number])), "marks": many(number),
+            "color": one(of: MarkWords.Shade.allCases.map(\.rawValue)), "size": one(of: MarkWords.Size.allCases.map(\.rawValue)), "say": ["type": "string"],
+        ]))])
+        let ask = question(for: words, lines, size, marks: marks), bytes = file.base64EncodedString()
         var body: [String: Any] = isGoogle ? [
             "model": model, "store": false, "generation_config": ["thinking_level": "low"],
             "input": [["type": "image", "mime_type": "image/jpeg", "data": bytes], ["type": "text", "text": ask]],
@@ -225,19 +256,31 @@ enum PictureAI {
             said = parts.compactMap(\.text).joined()
         }
         guard let found = try? JSONDecoder().decode(Found.self, from: Data(said.utf8)) else { throw Problem.other("") }
-        var places = Places(kind: MarkWords.Kind(rawValue: found.mark)), seen = Set<String>()
-        places.texts = found.texts.filter { lines.indices.contains($0.line) && seen.insert("\($0.line) \($0.words)").inserted }.map { ($0.line, $0.words) }
-        places.things = found.things.map(\.box).filter { $0.count == 4 }.map { box in
-            let all = box.map { CGFloat(min(1000, max(0, $0))) / 1000 }
-            return CGRect(x: all[1], y: all[0], width: all[3] - all[1], height: all[2] - all[0])
-        }.filter { $0.width > 0 && $0.height > 0 }
-        return places
+        func share(_ value: Int) -> CGFloat { CGFloat(min(1000, max(0, value))) / 1000 }
+        return found.steps.compactMap { one in
+            guard let kind = MarkWords.Kind(rawValue: one.tool) else { return nil }
+            var step = MarkWords.Step(kind: kind), seen = Set<MarkWords.Step.Text>()
+            step.texts = (one.texts ?? []).map { .init(line: $0.line, words: $0.words) }.filter { lines.indices.contains($0.line) && seen.insert($0).inserted }
+            step.things = (one.things ?? []).map(\.box).filter { $0.count == 4 }.map { box in
+                CGRect(x: share(box[1]), y: share(box[0]), width: share(box[3]) - share(box[1]), height: share(box[2]) - share(box[0]))
+            }.filter { $0.width > 0 && $0.height > 0 }
+            step.path = (one.path ?? []).prefix(400).map { CGPoint(x: share($0.x), y: share($0.y)) }
+            step.marks = one.marks ?? []
+            step.shade = one.color.flatMap(MarkWords.Shade.init) ?? .usual
+            step.size = one.size.flatMap(MarkWords.Size.init) ?? .usual
+            step.say = (one.say ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return step
+        }
     }
 
     private struct Found: Decodable {
         struct Text: Decodable { let line: Int, words: String }
         struct Thing: Decodable { let box: [Int] }
-        let mark: String, texts: [Text], things: [Thing]
+        struct Point: Decodable { let x: Int, y: Int }
+        struct Step: Decodable {
+            let tool: String, texts: [Text]?, things: [Thing]?, path: [Point]?, marks: [Int]?, color: String?, size: String?, say: String?
+        }
+        let steps: [Step]
     }
 
     private struct ModelList: Decodable {

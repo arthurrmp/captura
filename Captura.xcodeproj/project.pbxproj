@@ -20,6 +20,7 @@
 		163F867F19E666D3D7681C2A /* ColorPickerOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A1B01D9929D9391F8D82196 /* ColorPickerOverlay.swift */; };
 		19A9BF0A640959C61F84D208 /* ZoomPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38968D4920ADBF7BA18083B6 /* ZoomPreview.swift */; };
 		1B078BF44CCD304FDFC094B9 /* SamplePicture.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDD314A97B5746F3ADCFCBF1 /* SamplePicture.swift */; };
+		1B507D384204142A1DCE4BDE /* MarkMaker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5413B6FD65CA6A096E59A4FC /* MarkMaker.swift */; };
 		1ED520D9CBA97CB3CD113E96 /* HUD.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEF37B8A8C883E2CB06D0029 /* HUD.swift */; };
 		229C0C23B5B3EBF715130DF5 /* EditorRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BF2577980C9923D085AAB58 /* EditorRootView.swift */; };
 		2521B566CAFC44734972E1CB /* SelectionOverlayWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80C4B43F80C241162F0427EF /* SelectionOverlayWindow.swift */; };
@@ -143,6 +144,7 @@
 		41C48795DB237ECCB3009FAC /* Microphone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Microphone.swift; sourceTree = "<group>"; };
 		47705CF8312F40DBADEDA27A /* AppLifecycle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLifecycle.swift; sourceTree = "<group>"; };
 		4A3D50FEA932278D045B9CCD /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		5413B6FD65CA6A096E59A4FC /* MarkMaker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkMaker.swift; sourceTree = "<group>"; };
 		56E16A9D2EC923851E4BDA1B /* PictureAI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureAI.swift; sourceTree = "<group>"; };
 		5B1ADAD5D963A6F27C383797 /* Annotation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Annotation.swift; sourceTree = "<group>"; };
 		618899BB1CD7D7E7E5352777 /* AfterCaptureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AfterCaptureTests.swift; sourceTree = "<group>"; };
@@ -250,6 +252,7 @@
 				31F76FF4648F003FF8F76E5E /* EditorToolbar.swift */,
 				FDF3D3B1CA7FF81BCAB6CD1A /* EditorTools.swift */,
 				2BE899CAFA5C0802BA43519B /* EditorWindowController.swift */,
+				5413B6FD65CA6A096E59A4FC /* MarkMaker.swift */,
 				11E477C9AAB26A9B22BA69AD /* MarkPlaces.swift */,
 				3C6BB763109AF84ACC545766 /* PictureStrips.swift */,
 				A91454F2EF0AEE1FD02F758C /* TranslationTypography.swift */,
@@ -531,6 +534,7 @@
 				088E93D21F89EF329236AB85 /* HotkeyService.swift in Sources */,
 				9C0F1FCDA1C691151A1BBEC4 /* ImageEncoder.swift in Sources */,
 				9C14E15C77C9B353350E7F1A /* KeyNames.swift in Sources */,
+				1B507D384204142A1DCE4BDE /* MarkMaker.swift in Sources */,
 				7B7C21C29E3FAAA1A2FDAB4F /* MarkPlaces.swift in Sources */,
 				3A0B03129D653CA468AC1B8D /* MarkWords.swift in Sources */,
 				394F0AAC6B9139EED54FCE55 /* MenuBarView.swift in Sources */,
