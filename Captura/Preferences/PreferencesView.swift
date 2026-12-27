@@ -479,7 +479,7 @@ private struct ShortcutsPage: View {
                     )
                 }
                 SettingsGroup(title: "Main shortcut", detail: preferences.canUseOneShortcut ? "Click the keys to change them." : preferences.mainShortcutAdvice) { row(.main) }
-                SettingsGroup(title: "Extra shortcuts", detail: "You can do without them.") {
+                SettingsGroup(title: "Extra shortcuts") {
                     if preferences.windowHotkey != nil { row(.window) }
                     ForEach(ShortcutAction.more + ShortcutAction.tools) { row($0) }
                 }
