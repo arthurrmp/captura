@@ -898,7 +898,7 @@ final class EditorWindowController: NSWindowController {
     func askForChange() {
         guard goingOn == nil else { return }
         guard AIKey.shared.kept != nil else { return state.asksForKey = true }
-        (state.hasCovers, state.hasMarks) = (!canvasView.coveredAreas.isEmpty, canvasView.annotations.contains { !($0 is BlurAnnotation) })
+        state.hasMarks = canvasView.annotations.contains { !($0 is BlurAnnotation) }
         state.askShown.toggle()
         if state.askShown { Task { await AIKey.shared.look() } }
     }
@@ -908,7 +908,7 @@ final class EditorWindowController: NSWindowController {
     func change(_ words: String) {
         guard goingOn == nil, let kept = AIKey.shared.kept else { return }
         // What it finds a moment later would go out without a cover.
-        guard detailSearch == nil else { return state.showToast(icon: "eye.slash", "Private details are still being hidden. Please try again after that", seconds: 5) }
+        guard detailSearch == nil else { return state.showToast(icon: "eye.slash", "Private details are still being hidden", seconds: 5) }
         canvasView.commitTextEditing()
         takeOpenCrop()
         let image = canvasView.image, scale = canvasView.pixelScale, edge = canvasView.edgeFillColor.cgColor, reader = ocrService.reader
@@ -920,7 +920,7 @@ final class EditorWindowController: NSWindowController {
         let change = Change(image, words)
         goingOn = change
         state.isChanging = true
-        state.showToast(icon: EditorState.Toast.busy, "\(kept.service.name) is changing the picture. This can take a minute", stays: true, action: .init(title: "Cancel") { [weak self] in
+        state.showToast(icon: EditorState.Toast.busy, "\(kept.service.name) is changing the picture\u{2026}", stays: true, action: .init(title: "Cancel") { [weak self] in
             guard self?.stopChange() == true else { return }
             self?.state.showToast(icon: "xmark.circle", "Canceled. \(kept.service.name) may still charge for it", seconds: 4)
         })
@@ -929,13 +929,13 @@ final class EditorWindowController: NSWindowController {
         change.task = Task { [weak self] in
             do {
                 let key = try await AIKey.shared.read()
-                let work = Task.detached(priority: .userInitiated) { () -> (merge: PictureMerge, picture: CGImage?) in
-                    func ask(_ frame: PictureAI.Frame) async throws -> (CGImage, PictureAI.Sent) {
+                let work = Task.detached(priority: .userInitiated) { () -> (merge: PictureMerge, picture: CGImage?, use: AIPrices.Use?) in
+                    func ask(_ frame: PictureAI.Frame) async throws -> (answer: (picture: CGImage, use: AIPrices.Use?), sent: PictureAI.Sent) {
                         let sent = try PictureAI.Sent(covered, frame: frame, edge: edge)
                         try Task.checkCancellation()
                         return (try await PictureAI.change(sent, words: words, service: kept.service, model: model.id, key: key), sent)
                     }
-                    let answer: CGImage, sent: PictureAI.Sent
+                    let answer: (picture: CGImage, use: AIPrices.Use?), sent: PictureAI.Sent
                     do { (answer, sent) = try await ask(frame) } catch PictureAI.Problem.unfit(let words) {
                         // This model does not take every shape and size.
                         guard let plain = PictureAI.Frame(for: size, kept.service, isPlain: true) else { throw PictureAI.Problem.unfit(words) }
@@ -943,11 +943,12 @@ final class EditorWindowController: NSWindowController {
                     }
                     let frame = sent.frame
                     let place = CGRect(x: frame.place.minX / CGFloat(frame.width), y: frame.place.minY / CGFloat(frame.height), width: frame.place.width / CGFloat(frame.width), height: frame.place.height / CGFloat(frame.height))
-                    guard let merge = PictureMerge(answer, over: picture, seen: sent.picture, place: place, keepsShape: hasShadow) else { throw PictureAI.Problem.noPicture }
+                    guard let merge = PictureMerge(answer.picture, over: picture, seen: sent.picture, place: place, keepsShape: hasShadow) else { throw PictureAI.Problem.noPicture }
                     async let before = Self.lines(in: merge.before, reader), after = Self.lines(in: merge.after, reader)
-                    return (merge, merge.merged(words: PictureMerge.otherWords(await before, await after)))
+                    return (merge, merge.merged(words: PictureMerge.otherWords(await before, await after)), answer.use)
                 }
                 let result = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+                AIPrices.shared.learn(result.use, model, kept.service)
                 // Not in the middle of a drag or a word.
                 while !Task.isCancelled, NSEvent.pressedMouseButtons != 0 && self?.window?.isKeyWindow == true || self?.window?.firstResponder is NSTextView { try? await Task.sleep(for: .milliseconds(100)) }
                 guard let self, goingOn === change else { return }
@@ -987,7 +988,7 @@ final class EditorWindowController: NSWindowController {
         state.askWords = ""
         canvasView.replace(with: picture, hasShadow: hasShadow)
         Haptics.tap()
-        state.showToast(icon: "sparkles", lacksOriginal ? "Changed" : "Changed. The original is in Recents", seconds: 8, action: .init(title: Self.undo) { [weak self] in
+        state.showToast(icon: "sparkles", "Changed", seconds: 8, action: .init(title: Self.undo) { [weak self] in
             guard let self, canvasView.canUndoJoin else { return }
             canvasView.performUndo()
             state.showToast(icon: "arrow.uturn.backward", "The old picture is back")
@@ -1035,17 +1036,17 @@ final class EditorWindowController: NSWindowController {
         func again(_ message: String) { say(message, "Try again") { [weak self] in if self?.state.askShown == false { self?.askForChange() } } }
         func newKey(_ message: String) { say(message, "New key") { [state] in state.asksForKey = true } }
         switch problem {
-        case .offline: again("Could not reach \(name). Please check your internet connection")
+        case .offline: again("Could not reach \(name)")
         case .slow: again("\(name) took too long")
-        case .busy: again("\(name) is busy. Please wait a minute")
+        case .busy: again("\(name) is busy")
         case .wrongKey: newKey("\(name) does not accept the key")
-        case .noKey: newKey("The keychain of this Mac did not give Captura your key")
-        case .noCredit: say(service == .google ? "\(name) needs a way to pay first" : "There is no credit at \(name)", service == .google ? "Set up payment" : "Add credit") { NSWorkspace.shared.open(service.accountPage) }
+        case .noKey: newKey("Could not read your key")
+        case .noCredit: say(service == .google ? "\(name) needs a payment method" : "There is no credit at \(name)", service == .google ? "Set up payment" : "Add credit") { NSWorkspace.shared.open(service.accountPage) }
         case .notVerified: say("\(name) wants to know who you are first", "Open \(name)") { NSWorkspace.shared.open(service.verifyPage) }
-        case .refused: again("\(name) refused this change. Please try other words")
-        case .noPicture: again("\(name) sent no picture back. Please try other words")
-        case .modelGone, .noModel, .noList: say("\(name) has no model for this now. Please look in Settings")
-        case .tooLong: say("This picture is too long. Please crop it first")
+        case .refused: again("\(name) refused this change")
+        case .noPicture: again("\(name) sent no picture back")
+        case .modelGone, .noModel, .noList: say("\(name) has no model for this now")
+        case .tooLong: say("This picture is too long")
         case .other(let words), .unfit(let words): again(words.isEmpty ? "The picture could not be changed" : "\(name) says: \(words.prefix(110))")
         }
     }

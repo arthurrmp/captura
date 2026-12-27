@@ -52,6 +52,7 @@ final class AIKey: ObservableObject {
     func look(again: Bool = false) async {
         guard let old = kept, again || Date().timeIntervalSince(lastLook) > 300 else { return }
         lastLook = Date()
+        Task { await AIPrices.shared.look() }
         guard let key = try? await read(), let models = try? await PictureAI.models(of: old.service, key: key).filter({ !gone.contains($0.id) }), !models.isEmpty else { return lastLook = .distantPast }
         // Another key by now.
         guard var now = kept, now.service == old.service, now.ending == old.ending else { return }
@@ -82,6 +83,7 @@ final class AIKey: ObservableObject {
         guard await Task.detached(operation: { KeyBox.keep(key) }).value else { throw Refusal.notKept }
         kept = Kept(service: service, ending: String(key.suffix(4)), models: models, choice: models.first { $0.id == kept?.choice?.id })
         (lastLook, gone) = (Date(), [])
+        Task { await AIPrices.shared.look() }
     }
 
     func remove() {

@@ -104,7 +104,7 @@ You can change all of them, even to keys that macOS uses itself. [All shortcuts]
 
 Captura uses no processor time while it waits, and little memory: usually under 60 MB. Its screenshots are much smaller files than usual, and look the same.
 
-Everything happens on your Mac. There is no account and no tracking, and nothing is uploaded. The one exception is editing with AI: it is off until you add your own key, and then a picture goes out only when you ask for a change, with your covers on it. Once a day Captura asks GitHub if there is a new version, and you can turn that off in Settings.
+Everything happens on your Mac. There is no account and no tracking, and nothing is uploaded. The one exception is editing with AI: it is off until you add your own key, and then a picture goes out only when you ask for a change, with your covers on it. Once a day Captura asks GitHub if there is a new version, and you can turn that off in Settings. With a key, it also gets the prices of the AI models from there.
 
 ## Something wrong, or an idea?
 

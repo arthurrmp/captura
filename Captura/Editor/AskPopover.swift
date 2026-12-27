@@ -4,6 +4,7 @@ import SwiftUI
 struct AskPopover: View {
     @ObservedObject var state: EditorState
     @ObservedObject private var key = AIKey.shared
+    @ObservedObject private var prices = AIPrices.shared
     let onAsk: (String) -> Void
     @FocusState private var isWriting: Bool
 
@@ -20,24 +21,18 @@ struct AskPopover: View {
 
     private func question(_ kept: AIKey.Kept) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("What should change?").font(.system(size: 13, weight: .semibold))
-            TextField("What should change?", text: $state.askWords, prompt: Text("For example: Remove the car"), axis: .vertical)
+            TextField("What should change?", text: $state.askWords, prompt: Text("What should change?"), axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .lineLimit(3...8)
                 .focused($isWriting)
                 .onSubmit(send)
                 .inkField()
-            VStack(alignment: .leading, spacing: 6) {
-                if state.hasMarks { Text("\(kept.service.name) does not see your arrows and text. Describe the place in words.") }
-                Text(state.hasCovers ? "\(kept.service.name) gets this picture with your covers on it." : "\(kept.service.name) gets this picture. Cover private things first.")
-                    + Text(" You pay them some cents for each change.")
+            if state.hasMarks {
+                Text("\(kept.service.name) does not see your arrows and text.").font(.system(size: 12)).foregroundStyle(Design.quiet)
             }
-            .font(.system(size: 12))
-            .foregroundStyle(Design.quiet)
-            .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
-                InkMenu(label: "AI model", options: key.options, selection: $key.choice, shown: kept.model.shortTitle)
+                InkMenu(label: "AI model", options: key.options, selection: $key.choice, shown: AIKey.named(kept.model.shortTitle, prices.price(of: kept.model, kept.service)))
                 Spacer(minLength: 0)
                 Button("Change", action: send)
                     .buttonStyle(.ink)
@@ -95,34 +90,28 @@ private struct AIKeyForm: View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Edit with AI").font(.system(size: 13, weight: .semibold))
-                quiet("Write what should change, and Google or OpenAI does it. You need an account there and a key, which is like a password for apps. You pay them some cents for each change.")
+                Text("Your picture goes to Google or OpenAI. You pay them for each change.")
+                    .font(.system(size: 12)).foregroundStyle(Design.quiet).fixedSize(horizontal: false, vertical: true)
             }
-            VStack(alignment: .leading, spacing: 8) {
-                step("1. Get a key. They call it an API key.")
-                HStack(spacing: 8) {
-                    ForEach(PictureAI.Service.allCases, id: \.self) { service in
-                        Button { NSWorkspace.shared.open(service.keyPage) } label: {
-                            HStack(spacing: 5) {
-                                Text("Open \(service.name)")
-                                Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold))
-                            }
+            SecureField("API key", text: $typed, prompt: Text("Paste your API key"))
+                .textFieldStyle(.plain)
+                .font(.system(size: 13))
+                .focused($isTyping)
+                .onSubmit(use)
+                .inkField()
+                .onChange(of: typed) { (problem, chosen) = (nil, nil) }
+            HStack(spacing: 8) {
+                Text("Get one from").font(.system(size: 12)).foregroundStyle(Design.quiet)
+                ForEach(PictureAI.Service.allCases, id: \.self) { service in
+                    Button { NSWorkspace.shared.open(service.keyPage) } label: {
+                        HStack(spacing: 5) {
+                            Text(service.name)
+                            Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold))
                         }
-                        .buttonStyle(.ink(.plain, height: 28))
-                        .accessibilityLabel("Open \(service.name) in the browser")
                     }
+                    .buttonStyle(.ink(.plain, height: 28))
+                    .accessibilityLabel("Get a key from \(service.name)")
                 }
-                quiet("They may ask for a way to pay first.")
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                step("2. Paste it here.")
-                SecureField("Your key", text: $typed, prompt: Text("Your key"))
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                    .focused($isTyping)
-                    .onSubmit(use)
-                    .inkField()
-                    .onChange(of: typed) { (problem, chosen) = (nil, nil) }
-                quiet("It stays in the keychain of this Mac.")
             }
             // Its first letters usually say it.
             if key.count >= 16, PictureAI.Service(key: key) == nil {
@@ -149,11 +138,6 @@ private struct AIKeyForm: View {
         .onDisappear { check?.cancel() }
     }
 
-    private func step(_ words: String) -> some View { Text(words).font(.system(size: 13, weight: .medium)) }
-    private func quiet(_ words: String) -> some View {
-        Text(words).font(.system(size: 12)).foregroundStyle(Design.quiet).fixedSize(horizontal: false, vertical: true)
-    }
-
     private func use() {
         guard check == nil, key.count >= 16, let service else { return }
         problem = nil
@@ -172,9 +156,9 @@ private struct AIKeyForm: View {
 
     private static func words(for error: Error, _ service: PictureAI.Service) -> String {
         switch error as? PictureAI.Problem {
-        case .wrongKey: "\(service.name) does not accept this key. Is all of it there?"
-        case .offline: "Could not reach \(service.name). Please check your internet connection."
-        case .busy, .slow: "\(service.name) is busy. Please try again in a minute."
+        case .wrongKey: "\(service.name) does not accept this key."
+        case .offline: "Could not reach \(service.name)."
+        case .busy, .slow: "\(service.name) is busy. Please try again."
         case .noList: "This key may not see which models there are. Please allow \u{201C}Models\u{201D} for it at \(service.name)."
         case .noModel: "This key has no model that can change pictures."
         case .other(let words) where !words.isEmpty, .unfit(let words) where !words.isEmpty: "\(service.name) says: \(words.prefix(160))"
@@ -188,8 +172,11 @@ extension AIKey {
     var options: [(value: String?, title: String)] {
         guard let kept else { return [] }
         let typed = kept.isTyped ? kept.choice.map { [$0] } ?? [] : []
-        return [(nil, "Automatic (\(PictureAI.newest(kept.models)?.title ?? "the newest"))")] + (kept.models + typed).map { ($0.id, $0.title) }
+        return [(nil, "Automatic (\(PictureAI.newest(kept.models)?.title ?? "the newest"))")]
+            + (kept.models + typed).map { ($0.id, Self.named($0.title, AIPrices.shared.price(of: $0, kept.service))) }
     }
+
+    static func named(_ title: String, _ price: String?) -> String { price.map { "\(title), \($0)" } ?? title }
 }
 
 extension View {

@@ -95,8 +95,9 @@ enum PictureAI {
         id.split(separator: "-").map { $0 == "gpt" ? "GPT" : $0 == "chatgpt" ? "ChatGPT" : $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
     }
 
-    /// The picture as the service changed it, on the same canvas as `sent`.
-    static func change(_ sent: Sent, words: String, service: Service, model: String, key: String) async throws -> CGImage {
+    /// The picture as the service changed it, on the same canvas as `sent`, and
+    /// what it took.
+    static func change(_ sent: Sent, words: String, service: Service, model: String, key: String) async throws -> (picture: CGImage, use: AIPrices.Use?) {
         let ask = "Edit this image: \(words)\n\nChange only what is asked for. Keep everything else exactly as it is, in the same place and in the same size, with the same framing, and keep all other text letter for letter."
         var request = request(service, service == .google ? "interactions" : "images/edits", key: key)
         request.httpMethod = "POST"
@@ -111,19 +112,22 @@ enum PictureAI {
             "size": "\(sent.frame.width)x\(sent.frame.height)", "output_format": "png",
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let data = try await answer(to: request), made: String?
+        let data = try await answer(to: request), made: String?, use: AIPrices.Use?
         if service == .google {
             let answer = try? JSONDecoder().decode(Interaction.self, from: data)
+            use = answer?.usage?.use
             made = answer?.steps?.filter { $0.type == "model_output" }.flatMap { $0.content ?? [] }.last { $0.type == "image" }?.data
             if made == nil, let error = answer?.errors?.first { throw problem(200, code: error.code ?? "", message: error.message ?? "") }
         } else {
-            made = (try? JSONDecoder().decode(Pictures.self, from: data))?.data.first?.b64_json
+            let answer = try? JSONDecoder().decode(Pictures.self, from: data)
+            use = answer?.usage?.use
+            made = answer?.data.first?.b64_json
         }
         // It answered with words, or not at all.
         guard let made else { throw Problem.noPicture }
         guard let bytes = Data(base64Encoded: made), let source = CGImageSourceCreateWithData(bytes as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { throw Problem.noPicture }
-        return image
+        return (image, use)
     }
 
     private struct ModelList: Decodable {
@@ -145,11 +149,30 @@ enum PictureAI {
         struct Step: Decodable { let type: String?, content: [Part]? }
         struct Part: Decodable { let type: String?, data: String? }
         struct Failure: Decodable { let code: String?, message: String? }
-        let steps: [Step]?, errors: [Failure]?
+        struct Usage: Decodable {
+            struct Part: Decodable { let modality: String?, tokens: Int? }
+            let total_input_tokens: Int?, total_output_tokens: Int?, total_thought_tokens: Int?, output_tokens_by_modality: [Part]?
+
+            var use: AIPrices.Use {
+                let all = total_output_tokens ?? 0, picture = output_tokens_by_modality?.first { $0.modality == "image" }?.tokens ?? all
+                // A picture that it gets costs the same there as words.
+                return .init(picture: picture, words: max(0, all - picture) + (total_thought_tokens ?? 0), wordsIn: total_input_tokens ?? 0)
+            }
+        }
+        let steps: [Step]?, errors: [Failure]?, usage: Usage?
     }
     private struct Pictures: Decodable {
         struct One: Decodable { let b64_json: String? }
-        let data: [One]
+        struct Usage: Decodable {
+            struct Parts: Decodable { let image_tokens: Int?, text_tokens: Int? }
+            let input_tokens: Int?, output_tokens: Int?, input_tokens_details: Parts?, output_tokens_details: Parts?
+
+            var use: AIPrices.Use {
+                let words = output_tokens_details?.text_tokens ?? 0, pictureIn = input_tokens_details?.image_tokens ?? 0
+                return .init(picture: max(0, (output_tokens ?? 0) - words), words: words, pictureIn: pictureIn, wordsIn: max(0, (input_tokens ?? 0) - pictureIn))
+            }
+        }
+        let data: [One], usage: Usage?
     }
 
     // MARK: - The line to the service
@@ -177,12 +200,13 @@ enum PictureAI {
         var request = URLRequest(url: URL(string: path, relativeTo: service.address)!)
         request.setValue(service == .google ? key : "Bearer \(key)", forHTTPHeaderField: service == .google ? "x-goog-api-key" : "Authorization")
         if service == .google { request.setValue("2026-05-20", forHTTPHeaderField: "Api-Revision") }
-        // Without this macOS says which app, which Mac and which language it is.
-        request.setValue("Captura", forHTTPHeaderField: "User-Agent")
         return request
     }
 
-    private static func answer(to request: URLRequest) async throws -> Data {
+    static func answer(to request: URLRequest) async throws -> Data {
+        var request = request
+        // Without this macOS says which app, which Mac and which language it is.
+        request.setValue("Captura", forHTTPHeaderField: "User-Agent")
         do {
             let (data, response) = try await session.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0

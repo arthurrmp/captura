@@ -131,8 +131,8 @@ final class EditorState: ObservableObject {
     @Published var askWords = ""
     @Published var asksForKey = false
     var onNewKey: () -> Void = {}
-    /// What the service will and will not see of it.
-    var hasCovers = false, hasMarks = false
+    /// The service does not see these.
+    var hasMarks = false
     /// A service is working on it.
     @Published var isChanging = false
 

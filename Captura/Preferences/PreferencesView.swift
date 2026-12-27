@@ -221,6 +221,7 @@ private struct GeneralPage: View {
     @ObservedObject var preferences: Preferences
     @ObservedObject private var updates = Updates.shared
     @ObservedObject private var key = AIKey.shared
+    @ObservedObject private var prices = AIPrices.shared
     @State private var asksForKey = false
     @State private var removesKey = false
     @State private var asksForModel = false
@@ -238,21 +239,21 @@ private struct GeneralPage: View {
             GeneralStage(preferences: preferences)
         } content: {
             SettingsGroup(title: "Captura on this Mac") {
-                SwitchRow(title: "Open when you log in", detail: "Runs quietly, so the shortcuts always work.", isOn: $preferences.launchAtLogin)
+                SwitchRow(title: "Open when you log in", isOn: $preferences.launchAtLogin)
                 SwitchRow(
                     title: "Show in the menu bar",
-                    detail: "Shortcuts work without it. To bring it back, open Captura again.",
+                    detail: "To bring it back, open Captura again.",
                     isOn: $preferences.showMenuBarIcon
                 )
-                SettingsRow(title: "See the welcome again", detail: "What Captura does, what it needs from macOS, and the main shortcut.") {
+                SettingsRow(title: "See the welcome again") {
                     Button("Show") { appState.showOnboarding(at: OnboardingModel.first) }.buttonStyle(.quiet)
                 }
             }
             if updates.isOn {
                 SettingsGroup(title: "Updates") {
-                    SwitchRow(title: "Look for new versions", detail: "Once a day. You decide when to install.", isOn: $updates.isAutomatic)
+                    SwitchRow(title: "Look for new versions", isOn: $updates.isAutomatic)
                     SettingsRow(title: updates.waiting.map { "Version \($0) is ready" } ?? "Version \(version)", detail: lastCheck) {
-                        Button(updates.waiting == nil ? "Look now" : "Update\u{2026}", action: updates.check).buttonStyle(.quiet)
+                        Button(updates.waiting == nil ? "Check now" : "Update\u{2026}", action: updates.check).buttonStyle(.quiet)
                     }
                 }
             }
@@ -262,7 +263,7 @@ private struct GeneralPage: View {
                 }
                 SwitchRow(
                     title: "Save screenshots there too",
-                    detail: "Videos are always saved. Without this, screenshots only stay in Recents.", isOn: $preferences.autoSaveToFolder
+                    detail: "Otherwise they are deleted with Recents.", isOn: $preferences.autoSaveToFolder
                 )
                 SettingsRow(title: "Keep Recents for", detail: used) {
                     InkMenu(label: "Keep Recents for", options: Preferences.recentsChoices.map { ($0.days, $0.title) }, selection: $preferences.recentsDays)
@@ -270,34 +271,34 @@ private struct GeneralPage: View {
                 .task { usedBytes = await appState.historyService.usedBytes() }
             }
             SettingsGroup(title: "Translation") {
-                SettingsRow(title: "Default language", detail: "For Translate, until you choose another there.") {
+                SettingsRow(title: "Default language") {
                     InkMenu(label: "Default language", options: Self.languages, selection: $preferences.translationTarget)
                 }
             }
             SettingsGroup(title: "Edit with AI") {
                 if let kept = key.kept {
-                    SettingsRow(title: "Your key from \(kept.service.name)", detail: "Ends in \(kept.ending). It is in the keychain of this Mac.") {
+                    SettingsRow(title: "\(kept.service.name) API key", detail: "Ends in \(kept.ending)") {
                         Button("Remove\u{2026}") { removesKey = true }.buttonStyle(.quiet)
-                            .alert("Remove your key?", isPresented: $removesKey) {
+                            .alert("Remove your API key?", isPresented: $removesKey) {
                                 Button("Remove", role: .destructive, action: key.remove)
                                 Button("Cancel", role: .cancel) {}
-                            } message: { Text("To edit with AI again, you need to paste a key again.") }
+                            }
                     }
-                    SettingsRow(title: "AI model", detail: "Automatic takes the newest one from \(kept.service.name). Each has its own quality and price.") {
-                        InkMenu(label: "AI model", options: key.options + [(Self.otherModel, "Another one\u{2026}")], selection: Binding { key.choice } set: { id in
+                    SettingsRow(title: "AI model", detail: prices.price(of: kept.model, kept.service).map { "About \($0) per change" }) {
+                        InkMenu(label: "AI model", options: key.options + [(Self.otherModel, "Other\u{2026}")], selection: Binding { key.choice } set: { id in
                             guard id == Self.otherModel else { return key.choice = id }
                             (modelName, asksForModel) = ("", true)
                         })
                         .alert("Which model?", isPresented: $asksForModel) {
-                            TextField("Name of the model", text: $modelName)
+                            TextField("Model ID", text: $modelName)
                             Button("Use it") { key.choose(named: modelName) }
                             Button("Cancel", role: .cancel) {}
-                        } message: { Text("Only for a model that is not in the list. Write its name as \(kept.service.name) writes it for developers.") }
+                        }
                     }
                     .task { await key.look() }
                 } else {
-                    SettingsRow(title: "Your own key", detail: "For changing pictures with your words. Without a key, no picture leaves this Mac.") {
-                        Button("Add a key\u{2026}") { asksForKey = true }
+                    SettingsRow(title: "API key", detail: "From Google or OpenAI") {
+                        Button("Add\u{2026}") { asksForKey = true }
                             .buttonStyle(.quiet)
                             .keyForm(isShown: $asksForKey)
                     }
@@ -309,15 +310,13 @@ private struct GeneralPage: View {
     private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "" }
 
     private var lastCheck: String? {
-        updates.lastCheck.map { "Last looked \($0.formatted(.relative(presentation: .named)))." }
+        updates.lastCheck.map { "Last checked \($0.formatted(.relative(presentation: .named)))" }
     }
 
     private var used: String? {
         guard usedBytes > 0 else { return nil }
-        // The oldest go sooner when there are too many, so it says when.
-        let (most, pictures) = (appState.historyService.mostBytes, appState.historyService.mostPictures)
         func size(_ bytes: Int) -> String { ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file) }
-        return "Using \(size(usedBytes)). After \(pictures.formatted()) pictures or \(size(most)), the oldest go first."
+        return "\(size(usedBytes)) of \(size(appState.historyService.mostBytes))"
     }
 
     private var folder: String {
@@ -350,7 +349,7 @@ private struct ScreenshotsPage: View {
             ScreenshotsStage(preferences: preferences, lit: lit)
         } content: {
             SettingsGroup(title: "File size") {
-                SettingsRow(title: "Format", detail: "PNG opens everywhere. HEIC is smallest for photos.") {
+                SettingsRow(title: "Format", detail: "PNG opens everywhere. HEIC is smaller.") {
                     Choice(
                         label: "Format", options: Preferences.ImageFormat.allCases.map { ($0, $0.rawValue.uppercased()) },
                         selection: $preferences.imageFormat
@@ -358,37 +357,30 @@ private struct ScreenshotsPage: View {
                 }
                 .onHover { point(.file, $0) }
                 SwitchRow(
-                    title: "Make files smaller", detail: "Looks the same. Turn it off to keep every shade.",
+                    title: "Make files smaller", detail: "Looks the same.",
                     isOn: $preferences.compactFiles
                 )
                 .onHover { point(.file, $0) }
                 SwitchRow(
-                    title: "Save at half size", detail: "The smallest files, with softer text.",
+                    title: "Save at half size", detail: "Text gets softer.",
                     isOn: $preferences.standardResolution
                 )
                 .onHover { point(.file, $0) }
             }
             SettingsGroup(title: "Look") {
                 SwitchRow(
-                    title: "Shadow around windows", detail: "Hold Option while you click to do the opposite once.",
+                    title: "Shadow around windows", detail: "Hold \u{2325} while you click for the opposite.",
                     isOn: $preferences.includeWindowShadow
                 )
                 .onHover { point(.window, $0) }
                 SwitchRow(title: "Round corners on areas", isOn: $preferences.roundedAreaCorners).onHover { point(.area, $0) }
-                SwitchRow(
-                    title: "Hide desktop files", detail: "Leaves out what lies on your desktop, in pictures and videos.",
-                    isOn: $preferences.hidesDesktopFiles
-                )
-                .onHover { point(.desktop, $0) }
+                SwitchRow(title: "Hide desktop files", isOn: $preferences.hidesDesktopFiles).onHover { point(.desktop, $0) }
             }
             SettingsGroup(title: "After each screenshot") {
-                SwitchRow(title: "Copy it", detail: "Ready to paste right away.", isOn: $preferences.copyToClipboardAfterCapture)
+                SwitchRow(title: "Copy it", isOn: $preferences.copyToClipboardAfterCapture)
                     .onHover { point(.copy, $0) }
-                SwitchRow(
-                    title: "Open the editor", detail: "Without this, a small picture waits in the corner for a moment.",
-                    isOn: $preferences.openEditorAfterCapture
-                )
-                .onHover { point(.editor, $0) }
+                SwitchRow(title: "Open the editor", isOn: $preferences.openEditorAfterCapture)
+                    .onHover { point(.editor, $0) }
             }
         }
     }
@@ -409,13 +401,13 @@ private struct RecordingPage: View {
             RecordingStage(preferences: preferences, showsZoom: isAtZoom)
         } content: {
             SettingsGroup(title: "Video") {
-                SettingsRow(title: "Quality", detail: quality) {
+                SettingsRow(title: "Quality") {
                     Choice(
                         label: "Quality", options: RecordingQuality.allCases.map { ($0, $0.title) },
                         selection: $preferences.recordQuality
                     )
                 }
-                SettingsRow(title: "Frames per second", detail: "60 looks smoother and makes bigger files.") {
+                SettingsRow(title: "Frames per second") {
                     Choice(label: "Frames per second", options: [(30, "30"), (60, "60")], selection: $preferences.recordFPS)
                 }
                 SwitchRow(title: "Count down before it starts", isOn: $preferences.recordCountdown)
@@ -424,14 +416,10 @@ private struct RecordingPage: View {
                 SwitchRow(title: "Show the pointer", isOn: $preferences.recordCursor)
                 SwitchRow(title: "Highlight clicks", isOn: $preferences.recordClicks)
                     .disabled(!preferences.recordCursor)
-                SwitchRow(
-                    title: "Zoom in on clicks",
-                    detail: "The video moves closer where you click and follows the pointer. You can change it for each video.",
-                    isOn: $preferences.recordZoom
-                )
-                .onHover { isAtZoom = $0 }
-                // From here on the picture shows the switch, not the pointer.
-                .onChange(of: preferences.recordZoom) { isAtZoom = false }
+                SwitchRow(title: "Zoom in on clicks", isOn: $preferences.recordZoom)
+                    .onHover { isAtZoom = $0 }
+                    // From here on the picture shows the switch, not the pointer.
+                    .onChange(of: preferences.recordZoom) { isAtZoom = false }
                 if preferences.recordZoom {
                     SettingsRow(title: "How close") { CloserSlider(value: $preferences.recordCloseness).frame(width: 220) }
                         .transition(.opacity)
@@ -439,26 +427,16 @@ private struct RecordingPage: View {
             }
             .animation(Design.reducesMotion ? nil : .snappy(duration: 0.25), value: preferences.recordZoom)
             SettingsGroup(title: "Sound") {
-                SwitchRow(title: "Microphone", detail: "Your voice.", isOn: $preferences.recordMicrophone)
-                SwitchRow(title: "Mac sound", detail: "Music, videos and calls.", isOn: $preferences.recordSystemAudio)
+                SwitchRow(title: "Microphone", isOn: $preferences.recordMicrophone)
+                SwitchRow(title: "Mac sound", isOn: $preferences.recordSystemAudio)
             }
             SettingsGroup(title: "After each recording") {
-                SwitchRow(title: "Copy it", detail: "Ready to paste as a file. It takes the place of what you copied before.", isOn: $preferences.copyAfterRecording)
-                SwitchRow(
-                    title: "Open the editor", detail: "Without this, a small picture waits in the corner for a moment.",
-                    isOn: $preferences.openEditorAfterRecording
-                )
+                SwitchRow(title: "Copy it", isOn: $preferences.copyAfterRecording)
+                SwitchRow(title: "Open the editor", isOn: $preferences.openEditorAfterRecording)
             }
         }
     }
 
-    private var quality: String {
-        switch preferences.recordQuality {
-        case .small: "Easiest to send."
-        case .balanced: "Sharp text, good for almost everything."
-        case .high: "Every pixel, bigger files."
-        }
-    }
 }
 
 // MARK: - Shortcuts
@@ -474,7 +452,7 @@ struct ShortcutAction: Identifiable {
     /// The one that leads to everything.
     static let main = ShortcutAction(
         title: "Capture", icon: "camera",
-        detail: "Drag over an area or click a window. Press it again for the whole screen. Video, Scroll and Text are in the bar at the bottom.", path: \.areaHotkey
+        detail: "Press it again for the whole screen.", path: \.areaHotkey
     )
     /// The same as the main one. Only for who has keys for it from before.
     static let window = ShortcutAction(title: "Window", icon: "macwindow", path: \.windowHotkey)
@@ -512,7 +490,7 @@ private struct ShortcutsPage: View {
                 if preferences.canUseOneShortcut {
                     SettingsNote(
                         icon: "keyboard", title: "Recommended: one shortcut for everything",
-                        detail: "\u{21E7}\u{2318}S takes the place of \u{21E7}\u{2318}1, 2 and 3. Where it means Save As, Captura opens instead.",
+                        detail: "\u{21E7}\u{2318}S replaces \u{21E7}\u{2318}1, 2 and 3, and Save As in other apps.",
                         button: "Use \u{21E7}\u{2318}S", isMain: true, action: preferences.useOneShortcut
                     )
                 }

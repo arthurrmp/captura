@@ -239,7 +239,12 @@ Never put squarish corners on a one-row glass bar.
 
 One name for one thing: Recents, screenshot (a picture Captura took), picture, cover
 (blurred or solid), whole screen, "Move to the Trash". Menus use sentence case too.
-Never "capture", "image" or "preferences" where people read it.
+Never "capture", "image" or "preferences" where people read it. Only the first button is
+"Capture": it does more than screenshots.
+
+People are adults. A line under a title stays only when the title alone would make
+somebody choose wrong or lose something. No examples, no warnings about what is
+clear anyway.
 
 Short, everyday words. Say what happens for the person: "Copy text from the
 screen", not "OCR". Sentence case. No middle dots or slogans.

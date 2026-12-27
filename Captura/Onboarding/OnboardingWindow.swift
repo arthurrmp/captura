@@ -153,7 +153,7 @@ struct OnboardingWindow: View {
             .clipped()
             VStack(alignment: .leading, spacing: 0) {
                 Text("What Captura needs").font(.system(size: 24, weight: .semibold))
-                Text("Your pictures never leave this Mac. Nothing is captured until you ask for it.")
+                Text("Nothing is captured until you ask for it.")
                     .font(.system(size: 14))
                     .foregroundStyle(Design.quiet)
                     .padding(.top, 5)
@@ -161,7 +161,7 @@ struct OnboardingWindow: View {
 
                 permission(
                     "rectangle.dashed.badge.record", "Screen Recording",
-                    "Turn on Captura in the list. It cannot see the screen without this."
+                    permissionState == .granted ? nil : "Turn on Captura in the list."
                 ) {
                     switch permissionState {
                     case .granted: done
@@ -175,16 +175,18 @@ struct OnboardingWindow: View {
                         .buttonStyle(.ink)
                     }
                 }
-                Text("macOS asks again now and then. That is normal. If the switch is on and it still does not work, remove Captura from the list with the minus button and add it again.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Design.quiet)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, 40)
-                    .padding(.bottom, 15)
+                if permissionState != .granted {
+                    Text("Is it on, but still does not work? Remove Captura from the list and add it again.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Design.quiet)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 40)
+                        .padding(.bottom, 15)
+                }
                 rule
                 permission(
                     "accessibility", "Accessibility (optional)",
-                    "Lets Captura scroll long pages for you. Without it, you scroll yourself."
+                    "Scrolls long pages for you."
                 ) {
                     if accessibilityTrusted {
                         done
@@ -198,7 +200,7 @@ struct OnboardingWindow: View {
                 }
                 rule
                 Toggle(isOn: $preferences.launchAtLogin) {
-                    permissionText("power", "Open when you log in", "Runs quietly, so the shortcuts always work.")
+                    permissionText("power", "Open when you log in")
                 }
                 .toggleStyle(InkSwitch())
                 .padding(.vertical, 15)
@@ -217,7 +219,7 @@ struct OnboardingWindow: View {
     private var rule: some View { Rectangle().fill(Design.line).frame(height: 1) }
 
     private func permission(
-        _ icon: String, _ title: String, _ detail: String, @ViewBuilder _ control: () -> some View
+        _ icon: String, _ title: String, _ detail: String?, @ViewBuilder _ control: () -> some View
     ) -> some View {
         HStack(spacing: 16) {
             permissionText(icon, title, detail)
@@ -227,15 +229,17 @@ struct OnboardingWindow: View {
         .padding(.vertical, 15)
     }
 
-    private func permissionText(_ icon: String, _ title: String, _ detail: String) -> some View {
+    private func permissionText(_ icon: String, _ title: String, _ detail: String? = nil) -> some View {
         HStack(spacing: 14) {
             Image(systemName: icon).font(.system(size: 18, weight: .medium)).frame(width: 26)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.system(size: 14, weight: .medium))
-                Text(detail)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Design.quiet)
-                    .fixedSize(horizontal: false, vertical: true)
+                if let detail {
+                    Text(detail)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Design.quiet)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
@@ -248,7 +252,7 @@ struct OnboardingWindow: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         Text("One shortcut is enough").font(.system(size: 24, weight: .semibold))
-                        Text("Press it in any app, and choose what you want to take.")
+                        Text("Press it in any app.")
                             .font(.system(size: 14))
                             .foregroundStyle(Design.quiet)
                             .padding(.top, 5)
@@ -266,11 +270,12 @@ struct OnboardingWindow: View {
                             feature("video", "Choose Video, Scroll or Text in the bar at the bottom.")
                         }
                         .padding(.top, 18)
-                        Text("\(keys == .areaDefault ? "Where these keys mean Save As, Captura opens instead. " : "")There are more shortcuts in Settings.")
-                            .font(.system(size: 13))
-                            .foregroundStyle(Design.quiet)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, 20)
+                        if keys == .areaDefault {
+                            Text("It replaces Save As in other apps.")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Design.quiet)
+                                .padding(.top, 20)
+                        }
                     }
                     .padding(.horizontal, 36)
                     .padding(.top, 28)

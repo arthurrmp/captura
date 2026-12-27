@@ -11,12 +11,20 @@ enum AITests {
         /// Nil: there is no internet.
         nonisolated(unsafe) static var service: ((URLRequest, [String: Any]) -> Answer)?
         nonisolated(unsafe) static var asked = 0
+        nonisolated(unsafe) static var priceRequest: URLRequest?
         private var isStopped = false
 
         override class func canInit(with request: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
         override func stopLoading() { isStopped = true }
         override func startLoading() {
+            if request.url == AIPrices.list {
+                Self.priceRequest = request
+                client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: AITests.priceList)
+                client?.urlProtocolDidFinishLoading(self)
+                return
+            }
             guard let service = Self.service else { return client!.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)) }
             Self.asked += 1
             var body = Data(), piece = [UInt8](repeating: 0, count: 65_536)
@@ -158,9 +166,41 @@ enum AITests {
         try? await key.use(openAIKey, of: .openAI)
         check("a key from the other service takes its place", key.kept?.service == .openAI && key.kept?.models.map(\.id) == ["gpt-image-2.6-mini", "gpt-image-2.6-sunburst", "gpt-image-2.5-flare"] && key.kept?.model.id == "gpt-image-2.6-sunburst" && key.choice == nil, "\(String(describing: key.kept))")
         await newModels()
+        await prices()
         key.remove()
         let gone = try? await key.read()
         check("a removed key is gone", key.kept == nil && gone == nil)
+    }
+
+    /// As the public list has them, with what else is in there.
+    nonisolated fileprivate static let priceList: Data = {
+        func one(_ maker: String, _ picture: Double, _ usual: Double? = nil, words: Double = 0, got: Double = 0, gotPicture: Double? = nil) -> [String: Any] {
+            var all: [String: Any] = ["litellm_provider": maker, "output_cost_per_image_token": picture, "output_cost_per_token": words, "input_cost_per_token": got]
+            all["output_cost_per_image"] = usual
+            all["input_cost_per_image_token"] = gotPicture
+            return all
+        }
+        return json([
+            "sample_spec": ["litellm_provider": "one of many", "output_cost_per_image_token": "a number"], "strange": 3, "gemini/gemini-3-flash": ["litellm_provider": "gemini", "output_cost_per_token": 1e-6],
+            "gemini/gemini-nano-banana-3": one("gemini", 3e-5, 0.0336, words: 7.5e-6, got: 1.5e-6), "gemini-nano-banana-3": one("vertex_ai-language-models", 9),
+            "gemini/gemini-3-pro-image": one("gemini", 1.2e-4, 0.134), "gemini/gemini-2.5-flash-image": one("gemini", 3e-5, 0.039), "gpt-image-2.6-sunburst": one("openai", 3e-5, got: 5e-6, gotPicture: 8e-6),
+        ])
+    }()
+
+    private static func prices() async {
+        let key = AIKey.shared, prices = AIPrices.shared
+        Line.service = { _, _ in .init(body: models(.google)) }
+        try? await key.use(googleKey, of: .google)
+        await wait { prices.price(of: .init(id: "gemini-nano-banana-3", title: "Nano Banana 3"), .google) != nil }
+        func cents(_ id: String, _ title: String, _ service: PictureAI.Service = .google) -> Double { ((prices.cost(of: .init(id: id, title: title), service) ?? 0) * 1000).rounded() / 10 }
+        check("each model has its price", cents("gemini-nano-banana-3", "Nano Banana 3") == 5 && cents("gemini-3-pro-image", "Nano Banana Pro") == 13.4 && cents("gemini-2.5-flash-image", "Nano Banana") == 3.9)
+        check("and it is in the menu", key.options.contains { $0.title.hasPrefix("Nano Banana 3, ") && $0.title.contains("0.05") }, "\(key.options.map(\.title))")
+        check("one that is not in the list has none", key.options.contains { $0.title == "Gemini 3.1 Flash Image (Nano Banana 2)" })
+        check("the key does not go to the list", Line.priceRequest.map { !"\($0.allHTTPHeaderFields ?? [:])\($0.url!)".contains("AIza") && $0.value(forHTTPHeaderField: "Authorization") == nil } == true)
+        let sunburst = PictureAI.Model(id: "gpt-image-2.6-sunburst", title: "GPT Image 2.6 Sunburst")
+        check("OpenAI has none before the first change", prices.price(of: sunburst, .openAI) == nil)
+        prices.learn(.init(picture: 1756, pictureIn: 1000, wordsIn: 100), sunburst, .openAI)
+        check("and after it what that did cost", cents(sunburst.id, sunburst.title, .openAI) == 6.1, "\(cents(sunburst.id, sunburst.title, .openAI))")
     }
 
     /// They come and go, and Captura knows none of them by name.
@@ -344,6 +384,10 @@ enum AITests {
         return json([
             "status": "completed", "steps": [["type": "thought", "content": []], ["type": "model_output", "content": [["type": "text", "text": "Here"], ["type": "image", "mime_type": "image/png", "data": file]]]],
             "data": [["b64_json": file]],
+            "usage": [
+                "total_input_tokens": 1000, "total_output_tokens": 1700, "total_thought_tokens": 80, "output_tokens_by_modality": [["modality": "text", "tokens": 20], ["modality": "image", "tokens": 1680]],
+                "input_tokens": 1000, "output_tokens": 2000, "input_tokens_details": ["image_tokens": 900, "text_tokens": 100],
+            ],
         ])
     }
 
@@ -405,7 +449,7 @@ enum AITests {
         state.askShown = false
         let before = canvas.image, count = canvas.annotations.count
         editor.change("Add a green box")
-        check("\(service): people see that it goes on, and can cancel", state.toast?.message == "\(service.name) is changing the picture. This can take a minute" && state.toast?.action?.title == "Cancel")
+        check("\(service): people see that it goes on, and can cancel", state.toast?.message == "\(service.name) is changing the picture\u{2026}" && state.toast?.action?.title == "Cancel")
         state.showToast(icon: "checkmark", "Something else", seconds: 0.05)
         await wait(1) { state.toast?.message != "Something else" }
         check("\(service): also after another message", state.toast?.action?.title == "Cancel")
@@ -414,6 +458,9 @@ enum AITests {
         let kept = same(cgImage(canvas.image), cgImage(before))
         check("\(service): the rest is as it was", kept > 0.9, "\(kept)")
         check("\(service): the marks are still marks", canvas.annotations.count == count && arrow.startPoint == CGPoint(x: 200, y: 40) && state.standing == nil)
+        await wait { AIKey.shared.kept.flatMap { AIPrices.shared.cost(of: $0.model, service) } != nil }
+        let cost = AIKey.shared.kept.flatMap { AIPrices.shared.cost(of: $0.model, service) } ?? 0
+        check("\(service): the price is what the change did cost", abs(cost - (service == .google ? 0.05265 : 0.0677)) < 0.00001, "\(cost)")
         // What went out.
         let words = service == .google ? ((sent?.body["input"] as? [[String: Any]])?.last?["text"] as? String) : sent?.body["prompt"] as? String
         check("\(service): the words are asked", words?.contains("Add a green box") == true)
@@ -574,7 +621,7 @@ enum AITests {
         check("with the form for it", !state.askShown && state.asksForKey)
         state.asksForKey = false
         said = await ask(402, json(["error": ["status": "payment_required"]]))
-        check("no credit is said", said == "Google needs a way to pay first" && state.toast?.action?.title == "Set up payment", said)
+        check("no credit is said", said == "Google needs a payment method" && state.toast?.action?.title == "Set up payment", said)
         said = await ask(200, json(["status": "completed", "steps": [["type": "model_output", "content": [["type": "text", "text": "I cannot"]]]]]))
         check("an answer without a picture is said", said.hasPrefix("Google sent no picture back"), said)
         said = await ask(200, json(["status": "failed", "errors": [["code": "image_safety", "message": "No"]]]))
@@ -620,7 +667,7 @@ enum AITests {
         state.hideToast()
         editor.change("Something")
         await wait { state.toast?.icon != EditorState.Toast.busy }
-        check("no internet is said", state.toast?.message == "Could not reach Google. Please check your internet connection", state.toast?.message ?? "")
+        check("no internet is said", state.toast?.message == "Could not reach Google", state.toast?.message ?? "")
         check("after all this the picture is the same", editor.testCanvas.image === image && state.standing == nil)
 
         Line.service = { _, body in .init(body: picture(in: body).map { answer(painted($0, CGRect(x: 0.1, y: 0.7, width: 0.1, height: 0.1))) } ?? Data(), seconds: 1) }
