@@ -153,7 +153,7 @@ struct OnboardingWindow: View {
             .clipped()
             VStack(alignment: .leading, spacing: 0) {
                 Text("What Captura needs").font(.system(size: 24, weight: .semibold))
-                Text("Captura has no server. Nothing is captured until you ask for it.")
+                Text("Captura has no server.")
                     .font(.system(size: 14))
                     .foregroundStyle(Design.quiet)
                     .padding(.top, 5)
