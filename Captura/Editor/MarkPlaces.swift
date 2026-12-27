@@ -66,6 +66,13 @@ struct MarkPlaces {
         }
     }
 
+    /// Red in place of a white, gray or black that is lost on what is behind
+    /// one of the marks: a white arrow on a white page.
+    func seen(_ color: NSColor, at areas: [CGRect]) -> NSColor {
+        guard let gray, let plain = color.usingColorSpace(.sRGB), plain.saturationComponent < 0.3, let own = color.usingColorSpace(.genericGamma22Gray) else { return color }
+        return areas.contains { gray.share(of: Int(own.whiteComponent * 255), in: $0) > 0.5 } ? .systemRed : color
+    }
+
     private func point(_ side: Side, of line: CGRect, _ distance: CGFloat) -> CGPoint {
         switch side {
         case .right: CGPoint(x: line.maxX + distance, y: line.midY)
@@ -231,18 +238,29 @@ struct MarkPlaces {
             return CGRect(x: line.minX - step - left, y: bottom, width: line.width + 2 * step + left + right, height: top - bottom)
         }
 
-        /// How much of it is not in its usual color, from 0 to 1.
-        func share(ofInkIn area: CGRect) -> CGFloat {
+        /// How often each gray is in it.
+        private func counts(in area: CGRect) -> [Int]? {
             let x = CGFloat(width) / size.width, y = CGFloat(height) / size.height
             let columns = max(0, Int(area.minX * x))..<max(max(0, Int(area.minX * x)), min(width, Int(area.maxX * x)))
             let rows = max(0, Int((size.height - area.maxY) * y))..<max(max(0, Int((size.height - area.maxY) * y)), min(height, Int((size.height - area.minY) * y)))
-            guard !columns.isEmpty, !rows.isEmpty else { return 1 }
+            guard !columns.isEmpty, !rows.isEmpty else { return nil }
             var counts = [Int](repeating: 0, count: 256)
             for row in rows { for column in columns { counts[Int(bytes[row * width + column])] += 1 } }
-            let usual = counts.indices.max { counts[$0] < counts[$1] }!
-            let like = counts[max(0, usual - 12)...min(255, usual + 12)].reduce(0, +)
-            // Thin text is little ink, but as bad as a picture.
-            return min(1, 4 * (1 - CGFloat(like) / CGFloat(columns.count * rows.count)))
+            return counts
         }
+
+        private func share(_ counts: [Int], near gray: Int, _ far: Int) -> CGFloat {
+            CGFloat(counts[max(0, gray - far)...min(255, gray + far)].reduce(0, +)) / CGFloat(counts.reduce(0, +))
+        }
+
+        /// How much of it is not in its usual color, from 0 to 1.
+        func share(ofInkIn area: CGRect) -> CGFloat {
+            guard let counts = counts(in: area) else { return 1 }
+            // Thin text is little ink, but as bad as a picture.
+            return min(1, 4 * (1 - share(counts, near: counts.indices.max { counts[$0] < counts[$1] }!, 12)))
+        }
+
+        /// How much of it is nearly this gray, from 0 to 1.
+        func share(of gray: Int, in area: CGRect) -> CGFloat { counts(in: area).map { share($0, near: min(255, max(0, gray)), 40) } ?? 0 }
     }
 }

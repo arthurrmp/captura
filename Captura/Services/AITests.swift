@@ -660,6 +660,20 @@ enum AITests {
         editor.ask("an arrow on the dog")
         await wait { state.toast?.icon != EditorState.Toast.busy }
         check("when no text fits, it is said", state.toast?.message == "Found no text for this" && canvas.annotations.count == 4, state.toast?.message ?? "")
+        for (kind, tool) in [(MarkWords.Kind.arrow, AnnotationTool.arrow), (.box, .rectangle), (.number, .number)] {
+            plan(kind, [0, 2])
+            for (shade, isSeen) in [(1.0, false), (0, true)] {
+                let style = ToolStyle(color: [shade, shade, shade, 1], strokeWidth: 3), count = canvas.annotations.count
+                preferences.toolStyles[tool.rawValue] = style
+                editor.ask("something")
+                await wait { canvas.annotations.count == count + 2 }
+                let colors = canvas.annotations.suffix(2).compactMap { $0.color.usingColorSpace(.sRGB) }
+                check("\(kind.rawValue): \(isSeen ? "a black one stays black" : "a white one is red") on a white page", colors.count == 2 && colors.allSatisfy { isSeen ? $0.redComponent < 0.01 : $0.redComponent > 0.9 && $0.greenComponent < 0.4 }, "\(colors)")
+                check("and the choice of the person stays", preferences.toolStyles[tool.rawValue] == style)
+                canvas.performUndo()
+            }
+        }
+        preferences.toolStyles = [:]
         check("nothing went to a service", Line.asked == 0)
 
         // Not about marks.

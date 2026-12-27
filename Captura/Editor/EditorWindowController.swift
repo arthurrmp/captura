@@ -1000,19 +1000,23 @@ final class EditorWindowController: NSWindowController {
         let marks: [Annotation]
         switch kind {
         case .arrow:
-            let look = tools.look(of: .arrow)
-            marks = places.arrows(to: things.map(\.area)).map { ArrowAnnotation(start: $0.start, end: $0.end, color: look.color, strokeWidth: look.width, headLength: 18 * scale) }
+            let look = tools.look(of: .arrow), arrows = places.arrows(to: things.map(\.area))
+            let color = places.seen(look.color, at: arrows.map { CGRect(x: min($0.start.x, $0.end.x), y: min($0.start.y, $0.end.y), width: abs($0.end.x - $0.start.x), height: abs($0.end.y - $0.start.y)).insetBy(dx: -2 * scale, dy: -2 * scale) })
+            marks = arrows.map { ArrowAnnotation(start: $0.start, end: $0.end, color: color, strokeWidth: look.width, headLength: 18 * scale) }
         case .box:
-            let look = tools.look(of: .rectangle)
-            marks = things.map { RectangleAnnotation(bounds: $0.isButton ? room($0.area, 4, 4) : room($0.area, 7, 5), color: look.color, strokeWidth: look.width) }
+            let look = tools.look(of: .rectangle), boxes = things.map { $0.isButton ? room($0.area, 4, 4) : room($0.area, 7, 5) }
+            // What is behind the lines, not what is in the box.
+            let color = places.seen(look.color, at: boxes.flatMap { box in [CGRectEdge.minXEdge, .maxXEdge, .minYEdge, .maxYEdge].map { box.divided(atDistance: 2 * scale, from: $0).slice } })
+            marks = boxes.map { RectangleAnnotation(bounds: $0, color: color, strokeWidth: look.width) }
         case .highlight:
             let look = tools.look(of: .highlight)
             marks = lines.map { HighlightAnnotation(bounds: room($0, 3, 1), color: look.color) }
         case .blur:
             marks = lines.map { BlurAnnotation(bounds: room($0, 3, 2), color: EditorTools.cover(tools.chosenCover)) }
         case .number:
-            let look = tools.look(of: .number), first = canvasView.nextNumber
-            marks = places.badges(on: things.map(\.area)).enumerated().map { NumberAnnotation(target: $1.target, badgeCenter: $1.center, number: first + $0, color: look.color, size: $1.size) }
+            let first = canvasView.nextNumber, badges = places.badges(on: things.map(\.area))
+            let color = places.seen(tools.look(of: .number).color, at: badges.map { CGRect(x: $0.center.x, y: $0.center.y, width: 0, height: 0).insetBy(dx: -$0.size / 2, dy: -$0.size / 2) })
+            marks = badges.enumerated().map { NumberAnnotation(target: $1.target, badgeCenter: $1.center, number: first + $0, color: color, size: $1.size) }
         }
         state.askWords = ""
         canvasView.addAnnotations(marks)
