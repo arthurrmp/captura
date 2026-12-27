@@ -1,8 +1,11 @@
 # How Captura looks
 
-One idea carries everything: **Captura has no color of its own.** It is a
-graphite block with a pane of glass, like its icon. The only color on screen is
-the picture someone is taking, so the picture always wins.
+One idea carries everything: **Captura has no color of its own.** It is
+graphite and white, like its icon: a white C that frames a small picture. The
+only color on screen is the picture someone is taking, so the picture always wins.
+
+The menu bar has the same C in one color (`NSImage.capturaMark`). `scripts/icon.py`
+draws the app icon in every size.
 
 The shared pieces live in `Captura/UI/Design.swift`. Use them instead of new
 colors, buttons or corner sizes.

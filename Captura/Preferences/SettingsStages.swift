@@ -57,7 +57,7 @@ struct GeneralStage: View {
             VStack(alignment: .trailing, spacing: 7) {
                 HStack(spacing: 13) {
                     if preferences.showMenuBarIcon {
-                        Image(systemName: "camera.viewfinder")
+                        Image(nsImage: .capturaMark)
                             .padding(.horizontal, 7)
                             .frame(height: 20)
                             .background(RoundedRectangle.small.fill(.white.opacity(0.28)))

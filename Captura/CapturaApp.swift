@@ -25,7 +25,7 @@ struct CapturaApp: App {
             MenuBarView()
                 .environmentObject(appState)
         } label: {
-            Image(systemName: "camera.viewfinder")
+            Image(nsImage: .capturaMark)
         }
         .menuBarExtraStyle(.window)
     }

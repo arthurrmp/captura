@@ -506,3 +506,28 @@ enum OverlayLabel {
         stroke(corners, 3.5, .white)
     }
 }
+
+extension NSImage {
+    /// Captura's mark for the menu bar: a C that frames a picture. The app icon
+    /// has the same shape (`scripts/icon.py`). A template, so macOS gives it the
+    /// color of the menu bar.
+    static let capturaMark: NSImage = {
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+            NSColor.black.set()
+            let frame = NSBezierPath()
+            frame.move(to: NSPoint(x: 16, y: 12))
+            frame.appendArc(withCenter: NSPoint(x: 12, y: 12), radius: 4, startAngle: 0, endAngle: 90)
+            frame.appendArc(withCenter: NSPoint(x: 6, y: 12), radius: 4, startAngle: 90, endAngle: 180)
+            frame.appendArc(withCenter: NSPoint(x: 6, y: 6), radius: 4, startAngle: 180, endAngle: 270)
+            frame.appendArc(withCenter: NSPoint(x: 12, y: 6), radius: 4, startAngle: 270, endAngle: 360)
+            frame.lineWidth = 2
+            frame.lineCapStyle = .round
+            frame.stroke()
+            NSBezierPath(roundedRect: NSRect(x: 6, y: 6, width: 6, height: 6), xRadius: 1.5, yRadius: 1.5).fill()
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "Captura"
+        return image
+    }()
+}
