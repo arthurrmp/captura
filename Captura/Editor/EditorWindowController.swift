@@ -1021,6 +1021,20 @@ final class EditorWindowController: NSWindowController {
             // What is behind the lines, not what is in the box.
             let color = places.seen(look.color, at: boxes.flatMap { box in [CGRectEdge.minXEdge, .maxXEdge, .minYEdge, .maxYEdge].map { box.divided(atDistance: 2 * scale, from: $0).slice } })
             marks = boxes.map { RectangleAnnotation(bounds: $0, color: color, strokeWidth: look.width) }
+        case .circle:
+            let look = tools.look(of: .ellipse), circles = things.map { places.circle(around: $0.area) }
+            let color = places.seen(look.color, at: circles.flatMap { circle in [CGRectEdge.minXEdge, .maxXEdge, .minYEdge, .maxYEdge].map { edge in
+                // Only where the line is: the corners are empty.
+                let side = circle.divided(atDistance: 2 * scale, from: edge).slice
+                return edge == .minXEdge || edge == .maxXEdge ? side.insetBy(dx: 0, dy: side.height / 3) : side.insetBy(dx: side.width / 3, dy: 0)
+            } })
+            marks = circles.map { EllipseAnnotation(bounds: $0, color: color, strokeWidth: look.width) }
+        case .underline:
+            let look = tools.look(of: .line), unders = lines.map { line in
+                CGRect(x: line.minX, y: max(0, line.minY - look.width), width: line.width, height: look.width)
+            }
+            let color = places.seen(look.color, at: unders)
+            marks = unders.map { LineAnnotation(start: CGPoint(x: $0.minX, y: $0.midY), end: CGPoint(x: $0.maxX, y: $0.midY), color: color, strokeWidth: look.width) }
         case .highlight:
             let look = tools.look(of: .highlight)
             marks = lines.map { HighlightAnnotation(bounds: room($0, 3, 1), color: look.color) }
@@ -1038,6 +1052,8 @@ final class EditorWindowController: NSWindowController {
         let count = targets.count, message = switch kind {
         case .arrow: count == 1 ? "1 arrow added" : "\(count) arrows added"
         case .box: count == 1 ? "1 box added" : "\(count) boxes added"
+        case .circle: count == 1 ? "1 circle added" : "\(count) circles added"
+        case .underline: count == 1 ? "1 underline added" : "\(count) underlines added"
         case .highlight: count == 1 ? "1 highlight added" : "\(count) highlights added"
         case .number: count == 1 ? "1 number added" : "\(count) numbers added"
         case .blur: "\(count) covered. Please check the rest."

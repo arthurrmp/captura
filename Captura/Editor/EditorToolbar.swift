@@ -16,6 +16,7 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSPopoverDelegate {
     /// button for a QR code would come into every open window.
     private let toolbar = NSToolbar(identifier: UUID().uuidString)
     private var cancellables = Set<AnyCancellable>()
+    private weak var window: NSWindow?
     private var languages: NSPopover?
     private var words: NSPopover?
 
@@ -42,6 +43,7 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSPopoverDelegate {
     }
 
     func show(in window: NSWindow) {
+        self.window = window
         window.toolbar = toolbar
         lift.setAccessibilityRole(.checkBox)
         state.$canUndo.sink { [weak self] in self?.undo.isEnabled = $0 }.store(in: &cancellables)
@@ -112,7 +114,15 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSPopoverDelegate {
         popover.contentViewController = content
         popover.behavior = .transient
         popover.delegate = self
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        // A button that was added just now is in the window after the next
+        // layout. macOS ends the app when the button of a box is in no window.
+        if button.window == nil { window?.layoutIfNeeded() }
+        if button.window != nil {
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        } else if let window, let content = window.contentView {
+            let top = content.convert(NSRect(x: window.contentLayoutRect.midX, y: window.contentLayoutRect.maxY - 1, width: 1, height: 1), from: nil)
+            popover.show(relativeTo: top, of: content, preferredEdge: content.isFlipped ? .maxY : .minY)
+        }
         return popover
     }
 

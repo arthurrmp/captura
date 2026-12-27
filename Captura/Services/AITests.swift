@@ -607,6 +607,7 @@ enum AITests {
         plan(.arrow, [0, 1, 2, 1, 77])
         _ = editor.testKey(toolKey("e", kVK_ANSI_E))
         let quick = try? await AIKey.shared.reader()
+        check("the box is at its button, also when that is new", editor.window?.toolbar?.items.contains { ($0.view as? EditorToolButton)?.name == "Edit with AI" && $0.view?.window != nil } == true)
         check("the box names no model before somebody has looked", state.askShown && state.pictureWords == nil && quick?.id == "gemini-3-flash")
         state.askShown = false
         state.askWords = "put an arrow on each name"
@@ -626,7 +627,7 @@ enum AITests {
         let ask = (sent["input"] as? [[String: Any]])?.last?["text"] as? String ?? ""
         check("the service gets the words and what can be read", Line.asked == 1 && ask.contains("put an arrow on each name") && ask.contains("0 (450, 210): Name") && sent["model"] as? String == "gemini-3-flash" && sent["store"] as? Bool == false, String(ask.prefix(700)))
 
-        for (kind, message) in [(MarkWords.Kind.box, "2 boxes added"), (.highlight, "2 highlights added"), (.blur, "2 covered. Please check the rest."), (.number, "2 numbers added")] {
+        for (kind, message) in [(MarkWords.Kind.box, "2 boxes added"), (.circle, "2 circles added"), (.underline, "2 underlines added"), (.highlight, "2 highlights added"), (.blur, "2 covered. Please check the rest."), (.number, "2 numbers added")] {
             plan(kind, [0, 2])
             editor.ask("something")
             await wait { canvas.annotations.count == 2 }
@@ -634,6 +635,10 @@ enum AITests {
             let isRight = zip(marks, wanted).allSatisfy { mark, place in
                 switch kind {
                 case .box: mark is RectangleAnnotation && mark.bounds.contains(place)
+                case .circle: mark is EllipseAnnotation && mark.bounds.contains(place)
+                case .underline: (mark as? LineAnnotation).map { line in
+                    line.startPoint == CGPoint(x: place.minX, y: line.endPoint.y) && line.endPoint.x == place.maxX && (place.minY - 6...place.minY).contains(line.endPoint.y)
+                } == true
                 case .highlight: mark is HighlightAnnotation && mark.bounds.contains(place)
                 case .blur: mark is BlurAnnotation && mark.bounds.contains(place)
                 default: (mark as? NumberAnnotation).map { !$0.badgeRect.intersects(place) && $0.bounds.insetBy(dx: -4, dy: -4).intersects(place) } == true
@@ -650,7 +655,7 @@ enum AITests {
         editor.ask("an arrow on the dog")
         await wait { state.toast?.icon != EditorState.Toast.busy }
         check("when nothing fits, it is said", state.toast?.message == "Found nothing like this" && canvas.annotations.count == 4, state.toast?.message ?? "")
-        for (kind, tool) in [(MarkWords.Kind.arrow, AnnotationTool.arrow), (.box, .rectangle), (.number, .number)] {
+        for (kind, tool) in [(MarkWords.Kind.arrow, AnnotationTool.arrow), (.box, .rectangle), (.circle, .ellipse), (.underline, .line), (.number, .number)] {
             plan(kind, [0, 2])
             for (shade, isSeen) in [(1.0, false), (0, true)] {
                 let style = ToolStyle(color: [shade, shade, shade, 1], strokeWidth: 3), count = canvas.annotations.count

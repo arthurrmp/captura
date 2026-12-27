@@ -5,7 +5,7 @@ import Foundation
 /// (`PictureAI.places`). It only chooses. Captura draws the marks, and they are
 /// like any other.
 enum MarkWords {
-    enum Kind: String, CaseIterable, Sendable { case arrow, box, highlight, blur, number }
+    enum Kind: String, CaseIterable, Sendable { case arrow, box, circle, underline, highlight, blur, number }
 
     /// One thing to mark, in pixels of the picture. A long sentence has several
     /// lines.

@@ -159,7 +159,7 @@ enum PictureAI {
         return """
             Somebody wants marks on this screenshot. In their own words: "\(words)"
 
-            mark: arrow points at something. box is a frame or a circle around it. highlight is a yellow pen over text. blur hides something. number puts 1, 2, 3 on things. none: the wish is no mark, the picture itself should become different.
+            mark: arrow points at something. box is a frame around it. circle is a round line around it. underline is a line under text. highlight is a marker pen over text. blur hides something. number puts 1, 2, 3 on things. none: they want something that none of these is, or the picture itself should become different. When they name a mark, take that one, and never another in its place.
 
             Then say on what. These are the lines of text in the screenshot, each with its number and the place of its middle (from the left, from the top, 0 to 1000):
             \(list)

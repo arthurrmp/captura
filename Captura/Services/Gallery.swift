@@ -513,7 +513,7 @@ enum Gallery {
         let wishes: [(name: String, words: String, kind: MarkWords.Kind, fits: @Sendable (String) -> Bool)] = [
             ("arrow", "put one arrow on each name", .arrow, { line in people.contains { line.contains($0.0) } }), ("blur", "blur all the emails", .blur, { $0.contains("@") }),
             ("number", "number the names", .number, { line in people.contains { line.contains($0.0) } }), ("highlight", "highlight the price", .highlight, { $0.contains("$") }),
-            ("box", "put a box around the invite button", .box, { $0.contains("Invite") }), ("roles", "point at the job titles", .arrow, { line in people.contains { $0.2 == line } }),
+            ("box", "put a box around the invite button", .box, { $0.contains("Invite") }), ("underline", "underline the names", .underline, { line in people.contains { line.contains($0.0) } }), ("circle", "circle the price", .circle, { $0.contains("$") }), ("roles", "point at the job titles", .arrow, { line in people.contains { $0.2 == line } }),
         ]
         for wish in wishes {
             answers(wish.kind, wish.fits)
@@ -578,6 +578,7 @@ enum Gallery {
         let all: [[(String, MarkWords.Kind, @Sendable (String) -> Bool)]] = [
             [("arrow on each name", .arrow, isName), ("box around the payment error", .box, { $0.hasPrefix("Your payment") }), ("box around the continue button", .box, { $0 == "Continue" }), ("box around new project", .box, { $0.contains("New project") }), ("highlight the total price", .highlight, { $0.hasPrefix("Total") })],
             [("number the names", .number, isName), ("arrow to the payment error", .arrow, { $0.hasPrefix("Your payment") }), ("arrow to continue", .arrow, { $0 == "Continue" }), ("blur the prices", .blur, { $0.contains("$") })],
+            [("underline the names", .underline, isName), ("underline the payment error", .underline, { $0.hasPrefix("Your payment") }), ("circle continue", .circle, { $0 == "Continue" }), ("circle the due date", .circle, { $0.hasPrefix("Due") }), ("underline the total", .underline, { $0.hasPrefix("Total") })],
         ]
         for (index, wishes) in all.enumerated() {
             for (words, kind, fits) in wishes {

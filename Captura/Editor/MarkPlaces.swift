@@ -57,6 +57,13 @@ struct MarkPlaces {
         }
     }
 
+    /// Wide enough that its line goes past the corners. Around a line of text
+    /// more of that is above and below, or it would run far into what is beside.
+    func circle(around area: CGRect) -> CGRect {
+        let tall: CGFloat = area.width > 3 * area.height ? 1.7 : 1.42, wide = 1 / (1 - 1 / (tall * tall)).squareRoot()
+        return area.insetBy(dx: -area.width * (wide - 1) / 2 - scale, dy: -area.height * (tall - 1) / 2 - scale).intersection(room)
+    }
+
     /// The circle, and what it points at. Where there is little room it is
     /// close to the text, or on its corner.
     func badges(on lines: [CGRect]) -> [(center: CGPoint, target: CGPoint, size: CGFloat)] {
