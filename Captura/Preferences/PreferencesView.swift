@@ -222,6 +222,7 @@ private struct GeneralPage: View {
     @ObservedObject private var updates = Updates.shared
     @ObservedObject private var key = AIKey.shared
     @State private var asksForKey = false
+    @State private var removesKey = false
 
     private static let languages = [
         ("auto", "The language of this Mac"), ("en", "English"), ("pt-BR", "Portugu\u{00EA}s (Brasil)"),
@@ -270,16 +271,21 @@ private struct GeneralPage: View {
             SettingsGroup(title: "Edit with AI") {
                 if let kept = key.kept {
                     SettingsRow(title: "Your key from \(kept.service.name)", detail: "Ends in \(kept.ending). It is in the keychain of this Mac.") {
-                        Button("Remove", action: key.remove).buttonStyle(.quiet)
+                        Button("Remove\u{2026}") { removesKey = true }.buttonStyle(.quiet)
+                            .alert("Remove your key?", isPresented: $removesKey) {
+                                Button("Remove", role: .destructive, action: key.remove)
+                                Button("Cancel", role: .cancel) {}
+                            } message: { Text("To edit with AI again, you need to paste a key again.") }
                     }
-                    SettingsRow(title: "Model", detail: "A better one can cost more.") {
-                        InkMenu(label: "Model", options: kept.models.map { ($0.id, $0.title) }, selection: $key.model)
+                    SettingsRow(title: "AI model", detail: "Each has its own quality and price. Not sure? Leave it.") {
+                        InkMenu(label: "AI model", options: kept.models.map { ($0.id, $0.title) }, selection: $key.model)
                     }
                 } else {
                     SettingsRow(title: "Your own key", detail: "For changing pictures with your words. Without a key, no picture leaves this Mac.") {
                         Button("Add a key\u{2026}") { asksForKey = true }
                             .buttonStyle(.quiet)
-                            .popover(isPresented: $asksForKey, arrowEdge: .bottom) { AIKeyForm { asksForKey = false }.padding(14).frame(width: 300) }
+                            // Stays while people get the key in their browser.
+                            .sheet(isPresented: $asksForKey) { AIKeyForm(onCancel: { asksForKey = false }, onDone: { asksForKey = false }).padding(20).frame(width: 360) }
                     }
                 }
             }

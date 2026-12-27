@@ -16,30 +16,33 @@ struct AskPopover: View {
                 AIKeyForm { state.asksForKey = false }
             }
         }
-        .padding(14)
-        .frame(width: 300)
+        .padding(16)
+        .frame(width: 320)
     }
 
     private func question(_ kept: AIKey.Kept) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            TextField("What should change?", text: $state.askWords, prompt: Text("What should change? For example: \u{201C}Remove the car\u{201D}"), axis: .vertical)
+            Text("What should change?").font(.system(size: 13, weight: .semibold))
+            TextField("What should change?", text: $state.askWords, prompt: Text("For example: Remove the car"), axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .lineLimit(3...8)
                 .focused($isWriting)
                 .onSubmit(send)
                 .inkField()
-            HStack(spacing: 12) {
-                Text("The picture goes to \(kept.service.name). What you covered stays hidden.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Design.quiet)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                Button("Change", action: send)
-                    .buttonStyle(.ink)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(words.isEmpty)
+            VStack(alignment: .leading, spacing: 6) {
+                if state.hasMarks { Text("\(kept.service.name) does not see your arrows and text. Describe the place in words.") }
+                Text(state.hasCovers ? "\(kept.service.name) gets this picture with your covers on it." : "\(kept.service.name) gets this picture. Cover private things first.")
+                    + Text(" You pay them some cents for each change.")
             }
+            .font(.system(size: 12))
+            .foregroundStyle(Design.quiet)
+            .fixedSize(horizontal: false, vertical: true)
+            Button("Change", action: send)
+                .buttonStyle(.ink)
+                .keyboardShortcut(.defaultAction)
+                .disabled(words.isEmpty)
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .onAppear { isWriting = true }
     }
@@ -53,6 +56,8 @@ struct AskPopover: View {
 
 /// Takes the person's own key, asks the service if it is good, and keeps it.
 struct AIKeyForm: View {
+    /// Where no click beside it closes it.
+    var onCancel: (() -> Void)?
     let onDone: () -> Void
     @State private var typed = ""
     @State private var chosen: PictureAI.Service?
@@ -66,25 +71,36 @@ struct AIKeyForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Change pictures with your words").font(.system(size: 13, weight: .semibold))
-                Text("Google or OpenAI does it, with a key of your own. You pay them directly, a few cents for each picture.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Design.quiet)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text("Edit with AI").font(.system(size: 13, weight: .semibold))
+                quiet("Write what should change, and Google or OpenAI does it. You need an account there and a key, which is like a password for apps. You pay them some cents for each change.")
             }
-            HStack(spacing: 8) {
-                Text("Get a key:").font(.system(size: 12)).foregroundStyle(Design.quiet)
-                ForEach(PictureAI.Service.allCases, id: \.self) { service in
-                    Button(service.name) { NSWorkspace.shared.open(service.keyPage) }.buttonStyle(.ink(.plain, height: 26))
+            VStack(alignment: .leading, spacing: 8) {
+                step("1. Get a key. They call it an API key.")
+                HStack(spacing: 8) {
+                    ForEach(PictureAI.Service.allCases, id: \.self) { service in
+                        Button { NSWorkspace.shared.open(service.keyPage) } label: {
+                            HStack(spacing: 5) {
+                                Text("Open \(service.name)")
+                                Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold))
+                            }
+                        }
+                        .buttonStyle(.ink(.plain, height: 28))
+                        .accessibilityLabel("Open \(service.name) in the browser")
+                    }
                 }
+                quiet("They may ask for a way to pay first.")
             }
-            SecureField("Your key", text: $typed, prompt: Text("Paste your key here"))
-                .textFieldStyle(.plain)
-                .font(.system(size: 13))
-                .focused($isTyping)
-                .onSubmit(use)
-                .inkField()
-                .onChange(of: typed) { (problem, chosen) = (nil, nil) }
+            VStack(alignment: .leading, spacing: 8) {
+                step("2. Paste it here.")
+                SecureField("Your key", text: $typed, prompt: Text("Your key"))
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .focused($isTyping)
+                    .onSubmit(use)
+                    .inkField()
+                    .onChange(of: typed) { (problem, chosen) = (nil, nil) }
+                quiet("It stays in the keychain of this Mac.")
+            }
             // Its first letters usually say it.
             if key.count >= 16, PictureAI.Service(key: key) == nil {
                 HStack(spacing: 8) {
@@ -97,14 +113,22 @@ struct AIKeyForm: View {
                     .font(.system(size: 12))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Button(check == nil ? "Use this key" : "Checking\u{2026}", action: use)
-                .buttonStyle(.ink)
-                .keyboardShortcut(.defaultAction)
-                .disabled(key.count < 16 || service == nil || check != nil)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                if let onCancel { Button("Cancel", action: onCancel).buttonStyle(.quiet).keyboardShortcut(.cancelAction) }
+                Button(check == nil ? "Use this key" : "Checking\u{2026}", action: use)
+                    .buttonStyle(.ink)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(key.count < 16 || service == nil || check != nil)
+            }
         }
         .onAppear { isTyping = true }
         .onDisappear { check?.cancel() }
+    }
+
+    private func step(_ words: String) -> some View { Text(words).font(.system(size: 13, weight: .medium)) }
+    private func quiet(_ words: String) -> some View {
+        Text(words).font(.system(size: 12)).foregroundStyle(Design.quiet).fixedSize(horizontal: false, vertical: true)
     }
 
     private func use() {
@@ -126,7 +150,7 @@ struct AIKeyForm: View {
     private static func words(for error: Error, _ service: PictureAI.Service) -> String {
         switch error as? PictureAI.Problem {
         case .wrongKey: "\(service.name) does not accept this key. Is all of it there?"
-        case .offline: "Could not reach \(service.name). Is there internet?"
+        case .offline: "Could not reach \(service.name). Please check your internet connection."
         case .busy, .slow: "\(service.name) is busy. Please try again in a minute."
         case .other(let words) where !words.isEmpty: "\(service.name) says: \(words.prefix(160))"
         default: error is AIKey.Refusal ? "The keychain of this Mac did not take the key." : "This did not work. Please try again."

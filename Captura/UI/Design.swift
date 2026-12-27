@@ -85,17 +85,20 @@ struct InkButtonStyle: ButtonStyle {
                 .font(.system(size: 13, weight: .semibold))
                 .lineLimit(1)
                 .fixedSize()
-                .foregroundStyle(kind == .filled ? Design.paper : kind == .live ? .white : Design.ink)
+                .foregroundStyle(isOff ? Design.quiet : kind == .filled ? Design.paper : kind == .live ? .white : Design.ink)
                 .padding(.horizontal, height * 0.48)
                 .frame(minWidth: height, minHeight: height)
                 .background(Capsule().fill(
-                    kind == .filled ? Design.ink : kind == .live ? Design.live : hovered ? Design.fillHover : Design.fill
+                    isOff ? Design.fill : kind == .filled ? Design.ink : kind == .live ? Design.live : hovered ? Design.fillHover : Design.fill
                 ))
                 .opacity(configuration.isPressed ? 0.7 : hovered && kind != .plain ? 0.88 : 1)
-                .opacity(isEnabled ? 1 : 0.4)
+                .opacity(isEnabled || isOff ? 1 : 0.4)
                 .contentShape(.capsule)
         }
     }
+
+    /// Paler ink on paler ink cannot be read.
+    private var isOff: Bool { !isEnabled && kind == .filled }
 }
 
 extension ButtonStyle where Self == InkButtonStyle {

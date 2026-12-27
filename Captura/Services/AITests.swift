@@ -42,15 +42,31 @@ enum AITests {
     }
     private static func cgImage(_ image: NSImage) -> CGImage { image.cgImage(forProposedRect: nil, context: nil, hints: nil)! }
 
-    static func run(_ preferences: Preferences) async {
-        frames()
-        problems()
-        await keys()
-        merging()
-        for service in PictureAI.Service.allCases { await editing(service, preferences) }
-        await inTheWay(preferences)
+    /// In parts that can run side by side.
+    static func run(_ part: Part, _ preferences: Preferences) async {
+        switch part {
+        case .merging:
+            frames()
+            problems()
+            await keys()
+            merging()
+            await words()
+        case .google: await editing(.google, preferences)
+        case .openAI: await editing(.openAI, preferences)
+        case .between: await inTheWay(preferences)
+        }
         Line.service = nil
         AIKey.shared.remove()
+    }
+    enum Part { case merging, google, openAI, between }
+
+    /// Reads no text, which takes a while. `words` is about that.
+    private static var blind: OCRService {
+        let service = OCRService()
+        var reader = TextReader.usual
+        reader.accurate = { _ in [] }
+        service.reader = reader
+        return service
     }
 
     // MARK: - What goes out
@@ -159,24 +175,28 @@ enum AITests {
         return Double(stride(from: 0, to: a.count, by: 4).reduce(0) { $0 + (a[$1] == b[$1] && a[$1 + 1] == b[$1 + 1] && a[$1 + 2] == b[$1 + 2] && a[$1 + 3] == b[$1 + 3] ? 1 : 0) }) / Double(a.count / 4)
     }
 
+    private static func merged(_ answer: CGImage, over picture: CGImage, seen: CGImage, place: CGRect, keepsShape: Bool = false, words: [CGRect] = []) -> CGImage? {
+        PictureMerge(answer, over: picture, seen: seen, place: place, keepsShape: keepsShape)?.merged(words: words)
+    }
+
     private static func merging() {
         let page = cgImage(SamplePicture.page), whole = CGRect(x: 0, y: 0, width: 1, height: 1), place = CGRect(x: 0.1, y: 0.7, width: 0.12, height: 0.1)
-        let merged = PictureMerge.put(painted(page, place), over: page, seen: page, place: whole, keepsShape: false)
-        check("what changed is new", merged.map { isGreen(color($0, 0.16, 0.75)) } == true)
-        check("the rest keeps its own pixels", merged.map { same($0, page) > 0.96 } == true, "\(merged.map { same($0, page) } ?? 0)")
-        check("a picture that was only painted again is no change", PictureMerge.put(painted(page, nil), over: page, seen: page, place: whole, keepsShape: false) == nil)
+        let result = merged(painted(page, place), over: page, seen: page, place: whole)
+        check("what changed is new", result.map { isGreen(color($0, 0.16, 0.75)) } == true)
+        check("the rest keeps its own pixels", result.map { same($0, page) > 0.96 } == true, "\(result.map { same($0, page) } ?? 0)")
+        check("a picture that was only painted again is no change", merged(painted(page, nil), over: page, seen: page, place: whole) == nil)
         // The same answer, but with a little cut off on all sides, and more at the left.
         let service = painted(page, place), cut = service.cropping(to: CGRect(x: 14, y: 5, width: service.width - 20, height: service.height - 9))!
-        let moved = PictureMerge.put(cut, over: page, seen: page, place: whole, keepsShape: false)
+        let moved = merged(cut, over: page, seen: page, place: whole)
         check("an answer that is shifted is laid in its place", moved.map { isGreen(color($0, 0.16, 0.75)) && same($0, page) > 0.95 } == true, "\(moved.map { same($0, page) } ?? 0)")
         let pale = RegressionTests.canvas(1600, 1000) { context in
             context.draw(page, in: CGRect(x: 0, y: 0, width: 1600, height: 1000))
             context.setFillColor(CGColor(gray: 1, alpha: 1))
             context.fill(CGRect(x: 100, y: 710, width: 500, height: 40))
         }
-        let words = PictureMerge.put(painted(pale, nil), over: page, seen: page, place: whole, keepsShape: false)
+        let words = merged(painted(pale, nil), over: page, seen: page, place: whole)
         check("grey words can go away", words.map { same($0, page) < 0.999 && same($0, page) > 0.97 } == true, "\(words.map { same($0, page) } ?? -1)")
-        let most = PictureMerge.put(painted(page, CGRect(x: 0, y: 0, width: 1, height: 0.8)), over: page, seen: page, place: whole, keepsShape: false)
+        let most = merged(painted(page, CGRect(x: 0, y: 0, width: 1, height: 0.8)), over: page, seen: page, place: whole)
         check("a new picture is taken as a whole", most.map { same($0, page) < 0.3 && isGreen(color($0, 0.5, 0.4)) } == true)
         // A window with its shadow: round corners, and nothing around them.
         let shot = RegressionTests.canvas(800, 600, alpha: true) { context in
@@ -185,10 +205,75 @@ enum AITests {
             context.addPath(CGPath(roundedRect: CGRect(x: 80, y: 80, width: 640, height: 440), cornerWidth: 20, cornerHeight: 20, transform: nil))
             context.fillPath()
         }
-        let all = PictureMerge.put(painted(shot, whole), over: shot, seen: shot, place: whole, keepsShape: true)
+        let all = merged(painted(shot, whole), over: shot, seen: shot, place: whole, keepsShape: true)
         check("a window keeps its shape and its shadow", all.map { isGreen(color($0, 0.5, 0.5)) && color($0, 0.02, 0.02) == color(shot, 0.02, 0.02) && color($0, 0.5, 0.88) == color(shot, 0.5, 0.88) } == true)
-        let open = PictureMerge.put(painted(shot, whole), over: shot, seen: shot, place: whole, keepsShape: false)
+        let open = merged(painted(shot, whole), over: shot, seen: shot, place: whole)
         check("a cut-out can get a new background", open.map { isGreen(color($0, 0.02, 0.02)) } == true)
+
+        // A logo without a background: blue becomes green, and one more is added.
+        let logo = RegressionTests.canvas(1000, 800, alpha: true) { context in
+            context.setFillColor(CGColor(srgbRed: 0.1, green: 0.3, blue: 0.9, alpha: 1))
+            context.fillEllipse(in: CGRect(x: 100, y: 250, width: 300, height: 300))
+        }
+        func onWhite(_ picture: CGImage) -> CGImage {
+            RegressionTests.canvas(picture.width, picture.height) { context in
+                let all = CGRect(x: 0, y: 0, width: picture.width, height: picture.height)
+                context.setFillColor(CGColor(gray: 1, alpha: 1))
+                context.fill(all)
+                context.draw(picture, in: all)
+            }
+        }
+        let green = RegressionTests.canvas(1000, 800, alpha: true) { context in
+            context.setFillColor(CGColor(srgbRed: 0.1, green: 0.6, blue: 0.2, alpha: 1))
+            context.fillEllipse(in: CGRect(x: 100, y: 250, width: 300, height: 300))
+            context.fill(CGRect(x: 700, y: 350, width: 100, height: 100))
+        }
+        let recolored = merged(painted(onWhite(green), nil), over: logo, seen: onWhite(logo), place: whole)
+        let fringe = recolored.map { image -> Int in
+            let bytes = RegressionTests.pixels(image)
+            // Without what is added: it has an edge of its own.
+            return stride(from: 0, to: bytes.count, by: 4).filter { $0 / 4 % 1000 < 500 }.reduce(0) { $0 + (bytes[$1 + 3] > 40 && Int(bytes[$1]) * 255 / max(1, Int(bytes[$1 + 3])) > 170 ? 1 : 0) }
+        }
+        check("a logo gets its color without a white edge", recolored.map { isGreen(color($0, 0.25, 0.5)) && color($0, 0.09, 0.5)[3] == 0 && color($0, 0.5, 0.1)[3] == 0 } == true && (fringe ?? 9999) < 20, "\(fringe ?? -1)")
+        check("and what is added beside it is there", recolored.map { isGreen(color($0, 0.75, 0.5)) } == true)
+        check("a see-through answer is taken as it is", merged(green, over: page, seen: page, place: whole).map { color($0, 0.5, 0.1)[3] == 0 && isGreen(color($0, 0.25, 0.5)) } == true)
+    }
+
+    /// Small letters on a large screen: one other digit is hardly a difference.
+    private static func words() async {
+        func line(_ text: String, _ x: CGFloat, _ width: CGFloat, y: CGFloat = 100) -> RecognizedTextBlock { .init(text: text, bounds: CGRect(x: x, y: y, width: width, height: 20), confidence: 1) }
+        func found(_ before: [RecognizedTextBlock], _ after: [RecognizedTextBlock]) -> Int { PictureMerge.otherWords(before, after).count }
+        check("one other digit is a change", found([line("Total $16.00", 50, 120)], [line("Total $15.00", 50, 120)]) == 1)
+        check("a digit less, too", found([line("$16.00", 50, 60)], [line("$6.00", 50, 52)]) == 1)
+        check("a letter that looks the same is not", found([line("Walnut loaf", 50, 100)], [line("Walnut Ioaf", 50, 101)]) == 0)
+        check("nor two columns that are read as one", found([line("Lemon cake", 50, 100), line("Ana Prado", 250, 90)], [line("Lemon cake Ana Prado", 50, 290)]) == 0)
+        check("nor what is on another line", found([line("Monday", 50, 60)], [line("Friday", 50, 55, y: 130)]) == 0)
+
+        func screen(_ price: String) -> CGImage {
+            RegressionTests.canvas(3456, 2234) { context in
+                context.setFillColor(CGColor(gray: 0.98, alpha: 1))
+                context.fill(CGRect(x: 0, y: 0, width: 3456, height: 2234))
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+                for row in 0..<30 {
+                    for (column, text) in ["Order \(4100 + row * 7)", "Lemon cake for Ana", row == 12 ? "Total \(price) for all" : "Total $\(row + 20).50 for all", "Pick up at \(row % 8 + 9):30"].enumerated() {
+                        (text as NSString).draw(at: NSPoint(x: 200 + column * 700, y: 2100 - row * 68), withAttributes: [.font: NSFont.systemFont(ofSize: 26), .foregroundColor: NSColor.black])
+                    }
+                }
+                NSGraphicsContext.restoreGraphicsState()
+            }
+        }
+        let old = screen("$16.00"), new = screen("$15.00"), whole = CGRect(x: 0, y: 0, width: 1, height: 1)
+        guard let merge = PictureMerge(painted(new, nil), over: old, seen: old, place: whole, keepsShape: false), let before = try? await TextReader.usual.accurate(TextPage(merge.before)), let after = try? await TextReader.usual.accurate(TextPage(merge.after)) else { return check("small text can be read", false) }
+        let places = PictureMerge.otherWords(before, after), result = merge.merged(words: places)
+        // The line with the price, against the one that was asked for.
+        func distance(_ one: CGImage, _ other: CGImage) -> Int {
+            let area = CGRect(x: 1600, y: 2234 - 1284 - 32, width: 300, height: 34), a = one.cropping(to: area).map(RegressionTests.pixels) ?? [], b = other.cropping(to: area).map(RegressionTests.pixels) ?? []
+            return zip(a, b).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+        }
+        check("one digit on a large screen is found",
+            // A speck that is read as a letter costs only that line its own pixels.
+            places.contains { $0.minY / CGFloat(merge.before.height) > 0.38 && $0.minY / CGFloat(merge.before.height) < 0.44 } && result.map { distance($0, new) < distance($0, old) && same($0, old) > 0.98 } == true, "\(places) \(result.map { "\(distance($0, new)) \(distance($0, old)) \(same($0, old))" } ?? "nothing")")
     }
 
     // MARK: - In the editor
@@ -243,7 +328,7 @@ enum AITests {
 
         let box = RegressionTests.RecentsBox(), history = box.history, item = history.record(Capture(image: secret, source: "Bank"))!
         func open(_ item: HistoryItem) -> EditorWindowController {
-            let editor = EditorWindowController(image: history.image(for: item)!, ocrService: OCRService(), preferences: preferences, documentURL: history.documentURL(for: item), shadowMargin: history.shadowMargin(of: item), copiesOnOpen: false)
+            let editor = EditorWindowController(image: history.image(for: item)!, ocrService: blind, preferences: preferences, documentURL: history.documentURL(for: item), shadowMargin: history.shadowMargin(of: item), copiesOnOpen: false)
             history.follow(editor, of: item)
             editor.window?.layoutIfNeeded()
             return editor
@@ -265,7 +350,7 @@ enum AITests {
         state.askShown = false
         let before = canvas.image, count = canvas.annotations.count
         editor.change("Add a green box")
-        check("\(service): people see that it goes on, and can cancel", state.toast?.message == "\(service.name) is changing the picture\u{2026}" && state.toast?.action?.title == "Cancel")
+        check("\(service): people see that it goes on, and can cancel", state.toast?.message == "\(service.name) is changing the picture. This can take a minute" && state.toast?.action?.title == "Cancel")
         state.showToast(icon: "checkmark", "Something else", seconds: 0.05)
         await wait(1) { state.toast?.message != "Something else" }
         check("\(service): also after another message", state.toast?.action?.title == "Cancel")
@@ -299,6 +384,17 @@ enum AITests {
         await wait { history.items.count == 1 && NSImage(contentsOf: item.url).map { !isGreen(color(cgImage($0), 0.775, 0.5)) } == true }
         await RunningWrites.finish()
         check("\(service): and then there is only one again", history.items.count == 1 && box.names(box.directory).filter { $0.contains("original") }.isEmpty, "\(box.left)")
+        // Back to the first picture, then quickly forward to the changed one.
+        canvas.performUndo()
+        canvas.performUndo()
+        await wait { !FileManager.default.fileExists(atPath: history.documentURL(for: item).path) }
+        for _ in 0..<3 { canvas.performRedo() }
+        await wait { history.items.count == 2 }
+        await RunningWrites.finish()
+        check("\(service): the original has its covers, however fast it goes", history.items.count == 2 && history.items.last.flatMap(history.finished).map { readable(cgImage($0), area) < 12 } == true, "\(history.items.map(\.id))")
+        canvas.performUndo()
+        await wait { history.items.count == 1 }
+        await RunningWrites.finish()
         canvas.performRedo()
         // Closed before anything was written.
         editor.window?.close()
@@ -308,13 +404,48 @@ enum AITests {
         let again = open(item)
         check("\(service): the marks can still be moved the next time", again.testCanvas.annotations.count == count && isGreen(color(cgImage(again.testCanvas.image), 0.775, 0.5)))
         again.window?.close()
+        await RunningWrites.finish()
+
+        // Somebody goes on with the original: then it is theirs.
+        let other = history.record(Capture(image: secret, source: "Bank"))!, second = open(other), first = second.testCanvas.image
+        second.change("Add a green box")
+        await wait { second.testCanvas.image !== first }
+        await wait { history.items.contains { $0.id == other.id.replacingOccurrences(of: ".png", with: " original.png") } }
+        await RunningWrites.finish()
+        if let copy = history.items.first(where: { $0.id == other.id.replacingOccurrences(of: ".png", with: " original.png") }) {
+            let copied = open(copy)
+            copied.testCanvas.addAnnotation(ArrowAnnotation(start: CGPoint(x: 20, y: 20), end: CGPoint(x: 90, y: 60), color: .systemRed, strokeWidth: 4))
+            copied.window?.close()
+            await RunningWrites.finish()
+            second.testCanvas.performUndo()
+            await wait { NSImage(contentsOf: other.url).map { !isGreen(color(cgImage($0), 0.775, 0.5)) } == true }
+            await RunningWrites.finish()
+            check("\(service): undo does not delete an original with new marks", history.items.contains { $0.id == copy.id } && FileManager.default.fileExists(atPath: copy.url.path))
+        } else { check("\(service): there is an original", false) }
+        second.window?.close()
+        await RunningWrites.finish()
+
+        // The disk is full: no copies of the original pile up.
+        let full = EditorWindowController(image: secret, ocrService: blind, preferences: preferences, documentURL: box.directory.appendingPathComponent("full.json"), copiesOnOpen: false), start = full.testCanvas.image
+        var copies = 0
+        full.onRemade = { copies += $0 ? 1 : -1; return true }
+        full.onCaptureChanged = { _, _ in false }
+        full.change("Add a green box")
+        await wait { full.testCanvas.image !== start }
+        for x in 1...3 {
+            full.testCanvas.addAnnotation(ArrowAnnotation(start: CGPoint(x: 20 * x, y: 20), end: CGPoint(x: 90, y: 60), color: .systemRed, strokeWidth: 4))
+            try? await Task.sleep(for: .seconds(0.7))
+        }
+        check("\(service): a full disk leaves no copies behind", copies == 0, "\(copies)")
+        full.window?.close()
+        await RunningWrites.finish()
         AIKey.shared.remove()
     }
 
     /// Everything that can come between.
     private static func inTheWay(_ preferences: Preferences) async {
         func open() -> EditorWindowController {
-            let editor = EditorWindowController(image: SamplePicture.page, ocrService: OCRService(), preferences: preferences, copiesOnOpen: false)
+            let editor = EditorWindowController(image: SamplePicture.page, ocrService: blind, preferences: preferences, copiesOnOpen: false)
             editor.window?.layoutIfNeeded()
             return editor
         }
@@ -339,23 +470,23 @@ enum AITests {
         check("with the form for it", state.askShown && state.asksForKey)
         state.askShown = false
         said = await ask(402, json(["error": ["status": "payment_required"]]))
-        check("no credit is said", said == "There is no credit left at Google" && state.toast?.action?.title == "Open Google", said)
+        check("no credit is said", said == "Google needs a way to pay first" && state.toast?.action?.title == "Set up payment", said)
         said = await ask(200, json(["status": "completed", "steps": [["type": "model_output", "content": [["type": "text", "text": "I cannot"]]]]]))
         check("an answer without a picture is said", said.hasPrefix("Google sent no picture back"), said)
         said = await ask(200, json(["status": "failed", "errors": [["code": "image_safety", "message": "No"]]]))
-        check("a refusal is said", said.hasPrefix("Google does not want"), said)
+        check("a refusal is said", said.hasPrefix("Google refused"), said)
         Line.service = nil
         state.hideToast()
         editor.change("Something")
         await wait { state.toast?.icon != EditorState.Toast.busy }
-        check("no internet is said", state.toast?.message == "Could not reach Google. Is there internet?", state.toast?.message ?? "")
+        check("no internet is said", state.toast?.message == "Could not reach Google. Please check your internet connection", state.toast?.message ?? "")
         check("after all this the picture is the same", editor.testCanvas.image === image && state.standing == nil)
 
         Line.service = { _, body in .init(body: picture(in: body).map { answer(painted($0, CGRect(x: 0.1, y: 0.7, width: 0.1, height: 0.1))) } ?? Data(), seconds: 1) }
         editor.change("Something")
         try? await Task.sleep(for: .milliseconds(300))
         state.toast?.action?.run()
-        check("cancel says so", state.toast?.message == "Canceled")
+        check("cancel says so", state.toast?.message.hasPrefix("Canceled") == true)
         try? await Task.sleep(for: .seconds(1.2))
         check("and nothing comes afterwards", editor.testCanvas.image === image && state.standing == nil)
         editor.change("Something")
@@ -363,7 +494,7 @@ enum AITests {
         editor.testCanvas.setCropSelection(CGRect(x: 40, y: 40, width: 300, height: 200))
         editor.testCanvas.applyCrop()
         let cropped = editor.testCanvas.image
-        check("a crop meanwhile stops it, and it says why", state.toast?.message.hasPrefix("Stopped") == true && state.standing == nil, state.toast?.message ?? "")
+        check("a crop meanwhile stops it, and it says why", state.toast?.message.contains("AI was stopped") == true && state.standing == nil, state.toast?.message ?? "")
         try? await Task.sleep(for: .seconds(1.4))
         check("the crop stays", editor.testCanvas.image === cropped)
         // The crop counts: only what is shown goes out, and is what comes back.
@@ -373,6 +504,70 @@ enum AITests {
         editor.testCanvas.performUndo()
         editor.testCanvas.performUndo()
         check("and undo goes back through all of it", editor.testCanvas.image === image && editor.testCanvas.capture === image)
+
+        // A crop box that nobody confirmed counts, as when copying.
+        nonisolated(unsafe) var sent: CGSize?
+        Line.service = { _, body in
+            let picture = picture(in: body)
+            sent = picture.map { CGSize(width: $0.width, height: $0.height) }
+            return .init(body: picture.map { answer(painted($0, CGRect(x: 0.1, y: 0.7, width: 0.1, height: 0.1))) } ?? Data(), seconds: 0.6)
+        }
+        state.tool = .crop
+        editor.testCanvas.setCropSelection(CGRect(x: 40, y: 40, width: 200, height: 200))
+        editor.change("Something")
+        check("what is outside an open crop box is not sent", editor.testCanvas.image.size == CGSize(width: 200, height: 200) && state.toast?.icon == EditorState.Toast.busy)
+        await wait { state.toast?.icon != EditorState.Toast.busy }
+        check("only what is in it", sent.map { abs($0.width / $0.height - 1) < 0.01 } == true, "\(String(describing: sent))")
+        check("the message has a button to undo it", state.toast?.action?.title == "Undo", state.toast?.message ?? "")
+        state.toast?.action?.run()
+        check("which does", editor.testCanvas.image.size == CGSize(width: 200, height: 200) && editor.testCanvas.capture === image)
+        editor.testCanvas.performUndo()
+
+        // Cropping as people do it: both messages arrive.
+        editor.change("Something")
+        check("the button waits, too", state.isChanging)
+        state.tool = .crop
+        editor.testCanvas.setCropSelection(CGRect(x: 40, y: 40, width: 200, height: 200))
+        _ = editor.testKey(toolKey("\r", kVK_Return, []))
+        check("a crop says that it stopped the change", state.toast?.message.hasPrefix("Cropped to 200") == true && state.toast?.message.hasSuffix("AI was stopped") == true && !state.isChanging, state.toast?.message ?? "")
+        try? await Task.sleep(for: .milliseconds(50))
+        state.showToast(icon: "checkmark", "Later")
+        check("but only once", state.toast?.message == "Later")
+        editor.testCanvas.performUndo()
+
+        // Nothing goes out while the covers are still coming.
+        let asked = Line.asked
+        editor.hideDetails()
+        editor.change("Something")
+        check("nothing is sent while private details are looked for", Line.asked == asked && !state.isChanging && state.toast?.message.hasPrefix("Private details") == true, state.toast?.message ?? "")
+        await wait(60) { state.standing == nil }
+        editor.testCanvas.performUndo()
+
+        // Paid, but nothing new to see: the person decides.
+        Line.service = { _, body in .init(body: picture(in: body).map { answer(painted($0, nil)) } ?? Data()) }
+        let same = editor.testCanvas.image
+        editor.change("Something")
+        await wait { state.toast?.icon != EditorState.Toast.busy }
+        check("an answer that looks the same is not thrown away", editor.testCanvas.image === same && state.toast?.action?.title == "Use it anyway", state.toast?.message ?? "")
+        state.toast?.action?.run()
+        check("and can be used", editor.testCanvas.image !== same)
+        while editor.testCanvas.image !== image, state.canUndo { editor.testCanvas.performUndo() }
+
+        // A window whose background was taken away gets a new one everywhere.
+        let shot = RegressionTests.canvas(800, 600, alpha: true) { context in
+            context.setFillColor(CGColor(gray: 0.4, alpha: 1))
+            context.fill(CGRect(x: 200, y: 150, width: 400, height: 300))
+        }
+        for isLifted in [false, true] {
+            Line.service = { _, body in .init(body: picture(in: body).map { answer(painted($0, CGRect(x: 0, y: 0, width: 1, height: 1))) } ?? Data()) }
+            let window = EditorWindowController(image: NSImage(cgImage: shot, size: NSSize(width: 400, height: 300)), ocrService: blind, preferences: preferences, shadowMargin: 40, copiesOnOpen: false), before = window.testCanvas.image
+            window.testState.isSubjectLifted = isLifted
+            window.change("Put a meadow behind it")
+            await wait { window.testCanvas.image !== before }
+            check(isLifted ? "without its background it gets a new one" : "a window keeps its shape", isGreen(color(cgImage(window.testCanvas.image), 0.05, 0.05)) == isLifted && (window.testCanvas.shadowMargin == 0) == isLifted)
+            window.window?.close()
+        }
+        Line.service = { _, body in .init(body: picture(in: body).map { answer(painted($0, CGRect(x: 0.1, y: 0.7, width: 0.1, height: 0.1))) } ?? Data(), seconds: 1) }
         editor.change("Something")
         weak var closed = editor
         editor.window?.close()

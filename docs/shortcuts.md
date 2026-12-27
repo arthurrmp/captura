@@ -39,7 +39,7 @@ shortcut it offers to turn that one off.
 
 ## Editor
 
-A letter alone chooses something to draw with. A letter with <kbd>⌘</kbd> does
+A letter alone chooses a tool at the bottom. A letter with <kbd>⌘</kbd> does
 something with the picture.
 
 | Shortcut | Action |

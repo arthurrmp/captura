@@ -12,9 +12,11 @@ enum PictureAI {
         case google, openAI
 
         var name: String { self == .google ? "Google" : "OpenAI" }
-        var keyPage: URL { URL(string: self == .google ? "https://aistudio.google.com/apikeys" : "https://platform.openai.com/settings/organization/api-keys")! }
-        /// Where people see and pay what they used.
-        var accountPage: URL { self == .google ? keyPage : URL(string: "https://platform.openai.com/settings/organization/billing/overview")! }
+        var keyPage: URL { URL(string: self == .google ? "https://aistudio.google.com/api-keys" : "https://platform.openai.com/settings/organization/api-keys")! }
+        /// Where people pay.
+        var accountPage: URL { URL(string: self == .google ? "https://aistudio.google.com/billing" : "https://platform.openai.com/settings/organization/billing/overview")! }
+        /// Where people say who they are.
+        var verifyPage: URL { self == .google ? keyPage : URL(string: "https://platform.openai.com/settings/organization/general")! }
         /// The one to start with, and what to take when it is gone.
         var usual: [String] { self == .google ? ["gemini-nano-banana-3", "gemini-3.1-flash-image"] : ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare"] }
 
@@ -29,7 +31,7 @@ enum PictureAI {
     struct Model: Codable, Hashable, Sendable { let id: String, title: String }
 
     enum Problem: Error, Equatable {
-        case offline, slow, busy, wrongKey, noCredit, refused, notVerified, modelGone, tooLong, noPicture
+        case offline, slow, busy, wrongKey, noKey, noCredit, refused, notVerified, modelGone, tooLong, noPicture
         /// What the service says about it.
         case other(String)
     }

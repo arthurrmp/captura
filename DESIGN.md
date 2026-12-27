@@ -145,10 +145,10 @@ Never put squarish corners on a one-row glass bar.
 - **A picture that fits stays in the middle.** Only a larger one scrolls, and it stops
   when its edge is in sight (`ScrollRange`).
 - **A letter draws, ⌘ with a letter does something.** The tools at the bottom are single
-  letters. Everything in the toolbar has ⌘, and its hint shows it. No exceptions.
+  letters, and C is the crop. Every key in the toolbar has ⌘, and its hint shows it. No exceptions.
 - **A button is lit only when it can do something.** "Remove background" looks for people
   and things while the editor opens (`lookAhead`), so it knows, and then it is instant. It
-  keeps all of them and offers "Choose", instead of asking first.
+  keeps all of them and offers "Choose which", instead of asking first. Esc goes back to that.
 - **What should stay stands in the light** when somebody chooses, and the rest is dark.
 - **The dot is about the chosen tool.** For covers it shows the blur sign or the
   solid color, and its popover starts with Blur.
@@ -207,13 +207,19 @@ Never put squarish corners on a one-row glass bar.
   get it and who is paid. The key is in the keychain, never in the settings or in an address.
 - **One question: "What should change?"** No sliders and no list of models there. The model
   is in Settings. The popover says every time where the picture goes.
-- **It goes out covered, and without the marks.** Arrows and text stay here and stay marks.
+- **It goes out covered, and without the marks.** Arrows and text stay here and stay marks, and
+  the popover says that the service does not see them. An open crop box counts, and nothing
+  goes out while private details are still being looked for.
 - **Only what changed comes in** (`PictureMerge`). A service paints everything again, a little
   softer. So the answer is laid on the picture exactly, and what looks the same keeps its
-  own pixels.
+  own pixels. A digit that changed is less than that softness, so the text is read before and
+  after, and a line with other words comes in as a whole.
+- **What was paid for is never thrown away.** When nothing new is found, the message offers
+  "Use it anyway".
 - **The original stays.** A change is one step to undo, and the picture from before gets its
   own place in Recents ("... original"), which goes away again when the change is undone.
-- **Waiting has a Cancel**, and people can go on drawing meanwhile. Cropping stops it.
+- **Waiting has a Cancel**, and people can go on drawing meanwhile. Cropping stops it, and the
+  next message says so, whatever else it says (`EditorState.addition`).
 - **A problem says whose it is and what to do**: a new key, credit, other words. It never says
   "Error".
 - **Tests have their own service** (`AITests.Line`), so that no test can cost money.

@@ -130,6 +130,10 @@ final class EditorState: ObservableObject {
     @Published var askShown = false
     @Published var askWords = ""
     @Published var asksForKey = false
+    /// What the service will and will not see of it.
+    var hasCovers = false, hasMarks = false
+    /// A service is working on it.
+    @Published var isChanging = false
 
     private var lastTranslationSource: Locale.Language?
     private var lastTranslationTarget: Locale.Language?
@@ -171,6 +175,7 @@ final class EditorState: ObservableObject {
     /// `stays` until the next message, for work that can take a while.
     func showToast(icon: String, _ message: String, stays: Bool = false, seconds: Double = 2.2, action: Toast.Action? = nil) {
         toastTask?.cancel()
+        let message = addition.map { "\(message). \($0)" } ?? message, seconds = addition == nil ? seconds : max(seconds, 5)
         withAnimation(Design.reducesMotion ? .easeOut(duration: 0.25) : .spring(duration: 0.35)) {
             toast = Toast(icon: icon, message: message, action: action)
         }
@@ -185,6 +190,9 @@ final class EditorState: ObservableObject {
             hideToast()
         }
     }
+
+    /// Also said by the next message, which would hide it otherwise.
+    var addition: String?
 
     /// Work that goes on: it is there again when another message is over.
     var standing: Toast?
@@ -797,6 +805,8 @@ struct ToastView: View {
         .padding(.leading, 17)
         .padding(.trailing, toast.action == nil ? 17 : 6)
         .frame(height: 40)
+        // It often lies half on a white page, which shines through at the rim.
+        .background(Capsule().fill(Design.graphite.opacity(0.6)))
         .floatingBar()
     }
 }

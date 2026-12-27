@@ -9,6 +9,7 @@ extension EditorCanvasView {
 
     override func accessibilityChildren() -> [Any]? {
         if let buttons = cropButtons { return buttons }
+        if let choices { return choices }
         let marks = reachable.map { mark -> PaintedElement in
             let known = markElements[mark.id]
             let element = known ?? PaintedElement(on: self)
@@ -21,6 +22,19 @@ extension EditorCanvasView {
 
     override func accessibilitySelectedChildren() -> [Any]? {
         (accessibilityChildren() ?? []).filter { ($0 as? PaintedElement)?.isAccessibilitySelected() == true }
+    }
+
+    /// What stays without its background, or which QR code to open.
+    private var choices: [PaintedElement]? {
+        pickTargets?.enumerated().map { index, target in
+            let choice = PaintedElement(on: self)
+            choice.setAccessibilityRole(target.mask == nil ? .button : .checkBox)
+            choice.setAccessibilityLabel(target.label)
+            if target.mask != nil { choice.setAccessibilityValue(isPicked(index)) }
+            choice.place = { target.rect }
+            choice.press = { [weak self] in self?.pick(index) }
+            return choice
+        }
     }
 
     private var cropButtons: [PaintedElement]? {

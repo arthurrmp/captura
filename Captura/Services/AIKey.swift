@@ -47,7 +47,7 @@ final class AIKey: ObservableObject {
 
     /// macOS can ask the person first, so nobody waits for it on the main thread.
     func read() async throws -> String {
-        guard let key = await Task.detached(operation: { KeyBox.read() }).value, !key.isEmpty else { throw PictureAI.Problem.wrongKey }
+        guard let key = await Task.detached(operation: { KeyBox.read() }).value, !key.isEmpty else { throw PictureAI.Problem.noKey }
         return key
     }
 }

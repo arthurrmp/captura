@@ -47,7 +47,10 @@ enum RegressionTests {
                 await hidingInSteps(preferences)
             }),
             ("lift", { await lifting(preferences) }),
-            ("ai", { await AITests.run(preferences) }),
+            ("ai", { await AITests.run(.merging, preferences) }),
+            ("ai-google", { await AITests.run(.google, preferences) }),
+            ("ai-openai", { await AITests.run(.openAI, preferences) }),
+            ("ai-between", { await AITests.run(.between, preferences) }),
             ("marks", {
                 await marks(preferences)
                 await joining(preferences)
@@ -2126,7 +2129,7 @@ enum RegressionTests {
         await wait { many.testState.canLift }
         press("u", kVK_ANSI_U, in: many)
         await wait { many.testState.isSubjectLifted }
-        check("all three stay, and people can choose", many.testState.toast?.message == "All 3 kept" && many.testState.toast?.action?.title == "Choose", many.testState.toast?.message ?? "")
+        check("all three stay, and people can choose", many.testState.toast?.message == "Background removed. All 3 things stay" && many.testState.toast?.action?.title == "Choose which", many.testState.toast?.message ?? "")
         let wide = all.image.size.width
         many.testState.toast?.action?.run()
         check("choosing shows the whole picture", all.isPickingActive && all.image === three && many.testState.toast?.action?.title == "Done")
@@ -2134,11 +2137,11 @@ enum RegressionTests {
         draw(many, [CGPoint(x: first.midX, y: first.midY)])
         many.testState.toast?.action?.run()
         await wait { many.testState.isSubjectLifted }
-        check("only what was chosen stays", many.testState.toast?.message == "2 of 3 kept" && all.image.size.width < wide && !all.isPickingActive, "\(many.testState.toast?.message ?? "") \(wide) \(all.image.size.width)")
+        check("only what was chosen stays", many.testState.toast?.message == "Background removed. 2 of 3 things stay" && all.image.size.width < wide && !all.isPickingActive, "\(many.testState.toast?.message ?? "") \(wide) \(all.image.size.width)")
         press("u", kVK_ANSI_U, in: many)
         press("u", kVK_ANSI_U, in: many)
         await wait { many.testState.isSubjectLifted }
-        check("and the choice is remembered", many.testState.toast?.message == "2 of 3 kept", many.testState.toast?.message ?? "")
+        check("and the choice is remembered", many.testState.toast?.message == "Background removed. 2 of 3 things stay", many.testState.toast?.message ?? "")
         many.window?.close()
     }
 

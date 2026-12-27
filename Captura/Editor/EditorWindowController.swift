@@ -201,6 +201,7 @@ final class EditorWindowController: NSWindowController {
             if state.canRedo != canRedo { state.canRedo = canRedo }
             scheduleDocumentSave()
             tools.showSelectedCover()
+            if state.toast?.action?.title == Self.undo, !canvasView.canUndoJoin { state.hideToast() }
             readAgainIfNeeded()
             NSAccessibility.post(element: canvasView, notification: .layoutChanged)
         }
@@ -227,7 +228,12 @@ final class EditorWindowController: NSWindowController {
             tools.showStyle() // sizes go with the size of the picture
         }
         canvasView.onPickingEnded = { [weak self] in
+            self?.isChoosing = false
             if self?.state.toast?.action?.title == Self.done { self?.state.hideToast() }
+        }
+        // What the original in Recents should have on it.
+        canvasView.onBeforeJoinAgain = { [weak self] in
+            if self?.saveWorkItem != nil { self?.saveDocument(waits: true) }
         }
         canvasView.onCropCommit = { [weak self] in
             self?.applyCrop()
@@ -453,8 +459,13 @@ final class EditorWindowController: NSWindowController {
         captureFile = nil
         guard let onCaptureChanged, let data = file.wait() else { return false }
         let wasRemade = remade.object(forKey: savedCapture) == true, isRemade = remade.object(forKey: capture) == true
-        if isRemade, !wasRemade, !lacksOriginal, onRemade?(true) == false { return false }
-        guard onCaptureChanged(data, canvasView.shadowMargin) else { return false }
+        let keepsOriginal = isRemade && !wasRemade && !lacksOriginal
+        if keepsOriginal, onRemade?(true) == false { return false }
+        guard onCaptureChanged(data, canvasView.shadowMargin) else {
+            // The next try makes it again.
+            if keepsOriginal { _ = onRemade?(false) }
+            return false
+        }
         if wasRemade, !isRemade { _ = onRemade?(false) }
         savedCapture = capture
         return true
@@ -527,7 +538,7 @@ final class EditorWindowController: NSWindowController {
         switch event.keyCode {
         case 36, 76: // Return, Enter: commit picks / apply pending crop
             if canvasView.isPickingActive {
-                canvasView.commitPicking()
+                finishChoosing()
                 return true
             }
             if case .crop = canvasView.mode, canvasView.hasCropSelection {
@@ -537,8 +548,14 @@ final class EditorWindowController: NSWindowController {
             return false
         case 53: // Escape
             if canvasView.isPickingActive {
+                let wasLifted = isChoosing
                 canvasView.exitPicking()
-                state.showToast(icon: "xmark.circle", "Canceled")
+                // Back to how it was before "Choose which".
+                if wasLifted, let lift, let found = known.object(forKey: lift.original)?.things {
+                    Task { await cutOut(lift.chosen, of: found, from: lift.original) }
+                } else {
+                    state.showToast(icon: "xmark.circle", "Canceled")
+                }
                 return true
             }
             if canvasView.isTextSelectionActive || textReading != nil {
@@ -880,6 +897,7 @@ final class EditorWindowController: NSWindowController {
     func askForChange() {
         guard goingOn == nil else { return }
         state.asksForKey = AIKey.shared.kept == nil
+        (state.hasCovers, state.hasMarks) = (!canvasView.coveredAreas.isEmpty, canvasView.annotations.contains { !($0 is BlurAnnotation) })
         state.askShown.toggle()
     }
 
@@ -887,35 +905,50 @@ final class EditorWindowController: NSWindowController {
     /// what came back in its place. The marks stay here, and stay marks.
     func change(_ words: String) {
         guard goingOn == nil, let kept = AIKey.shared.kept else { return }
+        // What it finds a moment later would go out without a cover.
+        guard detailSearch == nil else { return state.showToast(icon: "eye.slash", "Private details are still being hidden. Please try again after that", seconds: 5) }
         canvasView.commitTextEditing()
-        let image = canvasView.image, scale = canvasView.pixelScale, hasShadow = canvasView.shadowMargin > 0, edge = canvasView.edgeFillColor.cgColor
+        takeOpenCrop()
+        let image = canvasView.image, scale = canvasView.pixelScale, edge = canvasView.edgeFillColor.cgColor, reader = ocrService.reader
+        // Without its background there is no window any more whose shape counts.
+        let hasShadow = canvasView.shadowMargin > 0 && !state.isSubjectLifted
         guard let picture = image.cgImage(forProposedRect: nil, context: nil, hints: nil), let covered = canvasView.coveredImage().cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
         guard let frame = PictureAI.Frame(for: CGSize(width: covered.width, height: covered.height), kept.service, model: kept.model) else { return changeFailed(.tooLong, kept.service) }
         let change = Change(image, words)
         goingOn = change
-        state.showToast(icon: EditorState.Toast.busy, "\(kept.service.name) is changing the picture\u{2026}", stays: true, action: .init(title: "Cancel") { [weak self] in
+        state.isChanging = true
+        state.showToast(icon: EditorState.Toast.busy, "\(kept.service.name) is changing the picture. This can take a minute", stays: true, action: .init(title: "Cancel") { [weak self] in
             guard self?.stopChange() == true else { return }
-            self?.state.showToast(icon: "xmark.circle", "Canceled")
+            self?.state.showToast(icon: "xmark.circle", "Canceled. \(kept.service.name) may still charge for it", seconds: 4)
         })
         change.message = state.toast
         showWhatGoesOn()
         change.task = Task { [weak self] in
             do {
                 let key = try await AIKey.shared.read()
-                let work = Task.detached(priority: .userInitiated) { () -> CGImage? in
+                let work = Task.detached(priority: .userInitiated) { () -> (merge: PictureMerge, picture: CGImage?) in
                     let sent = try PictureAI.Sent(covered, frame: frame, edge: edge)
                     try Task.checkCancellation()
                     let answer = try await PictureAI.change(sent, words: words, service: kept.service, model: kept.model, key: key)
                     let place = CGRect(x: frame.place.minX / CGFloat(frame.width), y: frame.place.minY / CGFloat(frame.height), width: frame.place.width / CGFloat(frame.width), height: frame.place.height / CGFloat(frame.height))
-                    return PictureMerge.put(answer, over: picture, seen: sent.picture, place: place, keepsShape: hasShadow)
+                    guard let merge = PictureMerge(answer, over: picture, seen: sent.picture, place: place, keepsShape: hasShadow) else { throw PictureAI.Problem.noPicture }
+                    async let before = Self.lines(in: merge.before, reader), after = Self.lines(in: merge.after, reader)
+                    return (merge, merge.merged(words: PictureMerge.otherWords(await before, await after)))
                 }
                 let result = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
                 // Not in the middle of a drag or a word.
                 while !Task.isCancelled, NSEvent.pressedMouseButtons != 0 && self?.window?.isKeyWindow == true || self?.window?.firstResponder is NSTextView { try? await Task.sleep(for: .milliseconds(100)) }
                 guard let self, goingOn === change else { return }
                 stopChange()
-                guard let result else { return state.showToast(icon: "sparkles", "\(kept.service.name) changed nothing. Please try other words", seconds: 4) }
-                show(changed: NSImage(cgImage: result, size: CGSize(width: CGFloat(result.width) / scale, height: CGFloat(result.height) / scale)))
+                func show(_ picture: CGImage) {
+                    self.show(changed: NSImage(cgImage: picture, size: CGSize(width: CGFloat(picture.width) / scale, height: CGFloat(picture.height) / scale)), hasShadow: hasShadow)
+                }
+                if let picture = result.picture { return show(picture) }
+                // It was paid for, so nobody but the person throws it away.
+                state.showToast(icon: "sparkles", "The picture from \(kept.service.name) looks the same", seconds: 12, action: .init(title: "Use it anyway") { [weak self] in
+                    guard let self, canvasView.image === image, let whole = result.merge.whole() else { return }
+                    show(whole)
+                })
             } catch {
                 guard let self, goingOn === change else { return }
                 stopChange()
@@ -925,7 +958,13 @@ final class EditorWindowController: NSWindowController {
         }
     }
 
-    private func show(changed picture: NSImage) {
+    /// None when reading fails: then the pixels alone say what is new.
+    nonisolated private static func lines(in picture: CGImage, _ reader: TextReader) async -> [RecognizedTextBlock] {
+        let reading = Task.detached(priority: .userInitiated) { try await reader.accurate(TextPage(picture)) }
+        return (try? await OCRService.answer(of: reading, within: .seconds(20))) ?? []
+    }
+
+    private func show(changed picture: NSImage, hasShadow: Bool) {
         // What the original in Recents should have on it.
         if saveWorkItem != nil { saveDocument(waits: true) }
         // Without its covers it must not lie there.
@@ -933,9 +972,13 @@ final class EditorWindowController: NSWindowController {
         cutouts.setObject(false, forKey: picture)
         remade.setObject(true, forKey: picture)
         state.askWords = ""
-        canvasView.replace(with: picture)
+        canvasView.replace(with: picture, hasShadow: hasShadow)
         Haptics.tap()
-        state.showToast(icon: "sparkles", lacksOriginal ? "Changed. \u{2318}Z brings the old one back" : "Changed. The original stays in Recents", seconds: 4)
+        state.showToast(icon: "sparkles", lacksOriginal ? "Changed" : "Changed. The original is in Recents", seconds: 8, action: .init(title: Self.undo) { [weak self] in
+            guard let self, canvasView.canUndoJoin else { return }
+            canvasView.performUndo()
+            state.showToast(icon: "arrow.uturn.backward", "The old picture is back")
+        })
     }
 
     /// True when there was one.
@@ -943,6 +986,7 @@ final class EditorWindowController: NSWindowController {
     private func stopChange() -> Bool {
         guard let change = goingOn else { return false }
         goingOn = nil
+        state.isChanging = false
         showWhatGoesOn()
         change.task?.cancel()
         return true
@@ -953,26 +997,34 @@ final class EditorWindowController: NSWindowController {
     private func stopChangeWhenOld() {
         guard let goingOn, goingOn.image !== canvasView.image else { return }
         stopChange()
-        state.showToast(icon: "xmark.circle", "Stopped, because the picture is another one now", seconds: 4)
+        state.showToast(icon: "xmark.circle", Self.stopped, seconds: 4)
+        // "Cropped to 300 x 200" comes right after it.
+        state.addition = Self.stopped
+        DispatchQueue.main.async { [state] in state.addition = nil }
     }
+    private static let stopped = "The change with AI was stopped"
 
     private func changeFailed(_ problem: PictureAI.Problem, _ service: PictureAI.Service) {
         let name = service.name
         func say(_ message: String, _ title: String? = nil, _ run: @escaping @MainActor () -> Void = {}) {
-            state.showToast(icon: "exclamationmark.triangle", message, seconds: title == nil ? 5 : 10, action: title.map { .init(title: $0, run: run) })
+            state.showToast(icon: "exclamationmark.triangle", message, seconds: title == nil ? 6 : 12, action: title.map { .init(title: $0, run: run) })
         }
+        /// The words are still there.
+        func again(_ message: String) { say(message, "Try again") { [weak self] in if self?.state.askShown == false { self?.askForChange() } } }
+        func newKey(_ message: String) { say(message, "New key") { [state] in (state.asksForKey, state.askShown) = (true, true) } }
         switch problem {
-        case .offline: say("Could not reach \(name). Is there internet?")
-        case .slow: say("\(name) took too long. Please try again")
-        case .busy: say("\(name) is busy. Please try again in a minute")
-        case .wrongKey: say("\(name) does not accept the key", "New key") { [state] in (state.asksForKey, state.askShown) = (true, true) }
-        case .noCredit: say("There is no credit left at \(name)", "Open \(name)") { NSWorkspace.shared.open(service.accountPage) }
-        case .notVerified: say("\(name) wants to verify you first", "Open \(name)") { NSWorkspace.shared.open(service.accountPage) }
-        case .refused: say("\(name) does not want to make this change. Please try other words")
-        case .noPicture: say("\(name) sent no picture back. Please try other words")
-        case .modelGone: say("This model is gone. Please choose another one in Settings")
+        case .offline: again("Could not reach \(name). Please check your internet connection")
+        case .slow: again("\(name) took too long")
+        case .busy: again("\(name) is busy. Please wait a minute")
+        case .wrongKey: newKey("\(name) does not accept the key")
+        case .noKey: newKey("The keychain of this Mac did not give Captura your key")
+        case .noCredit: say(service == .google ? "\(name) needs a way to pay first" : "There is no credit at \(name)", service == .google ? "Set up payment" : "Add credit") { NSWorkspace.shared.open(service.accountPage) }
+        case .notVerified: say("\(name) wants to know who you are first", "Open \(name)") { NSWorkspace.shared.open(service.verifyPage) }
+        case .refused: again("\(name) refused this change. Please try other words")
+        case .noPicture: again("\(name) sent no picture back. Please try other words")
+        case .modelGone: say("\(name) does not have this model any more. Please choose another one in Settings")
         case .tooLong: say("This picture is too long. Please crop it first")
-        case .other(let words): say(words.isEmpty ? "The picture could not be changed. Please try again" : "\(name) says: \(words.prefix(110))")
+        case .other(let words): again(words.isEmpty ? "The picture could not be changed" : "\(name) says: \(words.prefix(110))")
         }
     }
 
@@ -1186,12 +1238,22 @@ final class EditorWindowController: NSWindowController {
         guard let lift, let found = known.object(forKey: lift.original)?.things else { return }
         restoreBackground()
         let places = found.places(on: lift.original.size)
-        let targets = found.all.indices.map { EditorCanvasView.PickTarget(rect: places[$0], mask: found.whole($0)) }
+        let targets = found.all.indices.map { EditorCanvasView.PickTarget(rect: places[$0], mask: found.whole($0), label: "Person or thing \($0 + 1)") }
         canvasView.enterPicking(targets, allowsMultiple: true, initialSelection: lift.chosen) { [weak self] chosen in
             guard let self else { return }
             Task { await self.cutOut(chosen, of: found, from: lift.original) }
         }
-        state.showToast(icon: "hand.tap", "Click what should stay", stays: true, action: .init(title: Self.done) { [weak self] in self?.canvasView.commitPicking() })
+        isChoosing = true
+        askWhatStays("Click what should stay or go")
+    }
+
+    private func askWhatStays(_ message: String) {
+        state.showToast(icon: "hand.tap", message, stays: true, action: .init(title: Self.done) { [weak self] in self?.finishChoosing() })
+    }
+
+    private func finishChoosing() {
+        guard !isChoosing || canvasView.hasPicks else { return askWhatStays("Click at least one thing that should stay") }
+        canvasView.commitPicking()
     }
 
     private func cutOut(_ chosen: [Int], of found: PictureThings, from original: NSImage) async {
@@ -1213,15 +1275,18 @@ final class EditorWindowController: NSWindowController {
         cutouts.setObject(true, forKey: image)
         canvasView.applyImageTransition(to: image, shiftingAnnotationsBy: origin)
         Haptics.tap()
-        guard found.all.count > 1 else { return state.showToast(icon: "person.and.background.dotted", "Background removed. \u{2318}U brings it back") }
+        guard found.all.count > 1 else { return state.showToast(icon: "person.and.background.dotted", "Background removed. \u{2318}U brings it back", seconds: 4) }
         state.showToast(
-            icon: "person.and.background.dotted", chosen.count == 1 ? "1 of \(found.all.count) kept" : chosen.count == found.all.count ? "All \(chosen.count) kept" : "\(chosen.count) of \(found.all.count) kept",
-            seconds: 6, action: .init(title: "Choose") { [weak self] in self?.chooseSubjects() }
+            icon: "person.and.background.dotted",
+            "Background removed. " + (chosen.count == found.all.count ? "All \(chosen.count) things stay" : "\(chosen.count) of \(found.all.count) things \(chosen.count == 1 ? "stays" : "stay")"),
+            seconds: 10, action: .init(title: "Choose which") { [weak self] in self?.chooseSubjects() }
         )
     }
 
     private var isLifting = false
-    private static let done = "Done"
+    /// Choosing between people and things, not between QR codes.
+    private var isChoosing = false
+    private static let done = "Done", undo = "Undo"
 
     private func liftFailed() {
         state.showToast(icon: "exclamationmark.triangle", "The background could not be removed. Please try again")
@@ -1403,12 +1468,12 @@ final class EditorWindowController: NSWindowController {
     /// (copy is the "I'm done" action). The silent variant runs on open.
     func copyToClipboard(showToast: Bool = true) {
         if showToast { takeOpenCrop() }
-        let isUnfinished = showToast && stopSearch()
+        let isUnfinished = showToast && stopSearch(), isStopped = showToast && stopChange()
         Clipboard.copy(finalImage(), of: pictureID, options: preferences.clipboardOptions)
         isCopyOld = false
         if showToast {
             window?.close()
-            HUD.show(icon: "doc.on.doc.fill", isUnfinished ? "Picture copied, but the search for private details was not finished" : "Picture copied", duration: isUnfinished ? 5 : 1.8)
+            HUD.show(icon: "doc.on.doc.fill", isUnfinished ? "Picture copied, but the search for private details was not finished" : isStopped ? "Picture copied. The change with AI was not finished" : "Picture copied", duration: isUnfinished || isStopped ? 5 : 1.8)
         }
     }
 
@@ -1648,7 +1713,7 @@ extension EditorWindowController: NSWindowDelegate {
         tools.save()
         savePadding()
         if stopSearch() { HUD.show(icon: "eye.slash", "The search for private details was not finished", duration: 4) }
-        if stopChange() { HUD.show(icon: "sparkles", "The change with AI was stopped", duration: 4) }
+        if stopChange() { HUD.show(icon: "sparkles", Self.stopped, duration: 4) }
         textReading?.cancel()
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)

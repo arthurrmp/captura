@@ -54,7 +54,7 @@ Arrows that bend, a pen, a marker, text, shapes and numbers. Everything can be m
 
 There is more when you need it: cut out a person, put the picture on a background, translate a page in place, copy text out of a picture, or join two pictures into one.
 
-You can also say in your own words what should change, like "Remove the car". Google or OpenAI does that part, with your own key. You pay them directly, a few cents for each picture.
+You can also say in your own words what should change, like "Remove the car". Google or OpenAI does that part, with your own key. You pay them directly, some cents for each change.
 
 ## Hide what is private
 

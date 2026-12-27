@@ -75,6 +75,8 @@ final class EditorCanvasView: NSView {
     private var onPickCommit: (([Int]) -> Void)?
 
     var isPickingActive: Bool { pickTargets != nil }
+    var hasPicks: Bool { !pickedIndices.isEmpty }
+    func isPicked(_ index: Int) -> Bool { pickedIndices.contains(index) }
 
     /// Enters pick mode. Single mode commits on click; multiple mode toggles
     /// on click and commits on Return (via `commitPicking`).
@@ -101,6 +103,19 @@ final class EditorCanvasView: NSView {
         onPickCommit = nil
         needsDisplay = true
         refreshCursor()
+    }
+
+    /// A click on one of them.
+    func pick(_ index: Int) {
+        guard isPickingActive else { return }
+        guard pickAllowsMultiple else {
+            let commit = onPickCommit
+            exitPicking()
+            commit?([index])
+            return
+        }
+        if pickedIndices.remove(index) == nil { pickedIndices.insert(index) }
+        needsDisplay = true
     }
 
     /// Commits the current multi-selection (Return key).
@@ -1578,19 +1593,7 @@ final class EditorCanvasView: NSView {
             guard let targets = pickTargets,
                   let index = targets.indices.last(where: { targets[$0].rect.insetBy(dx: -6, dy: -6).contains(point) })
             else { return }
-            if pickAllowsMultiple {
-                if pickedIndices.contains(index) {
-                    pickedIndices.remove(index)
-                } else {
-                    pickedIndices.insert(index)
-                }
-                needsDisplay = true
-            } else {
-                let commit = onPickCommit
-                exitPicking()
-                commit?([index])
-            }
-            return
+            return pick(index)
         }
 
         if isTextSelectionActive {
@@ -2426,12 +2429,17 @@ final class EditorCanvasView: NSView {
 
     /// The same picture, but something on it was changed by somebody else. The
     /// marks stay marks. One undo step.
-    func replace(with picture: NSImage) {
+    func replace(with picture: NSImage, hasShadow: Bool) {
         commitTextEditing()
         exitPicking()
         exitTextSelection()
-        become(picture, shift: .zero, shadowMargin: frameInCapture == CGRect(origin: .zero, size: capture.size) ? shadowMargin : 0)
+        become(picture, shift: .zero, shadowMargin: hasShadow && frameInCapture == CGRect(origin: .zero, size: capture.size) ? shadowMargin : 0)
     }
+
+    /// The last step was a whole new picture.
+    var canUndoJoin: Bool { if case .join? = undoActions.last { true } else { false } }
+    /// It is about to come back with redo.
+    var onBeforeJoinAgain: (() -> Void)?
 
     /// From now on `picture` is all there is: not only what is shown, also the
     /// capture behind it. The marks move by `shift`.
@@ -3133,6 +3141,7 @@ final class EditorCanvasView: NSView {
             replaceImage(with: current)
             undoActions.append(.crop(previous: previous, current: current, origin: origin))
         case .join(let join):
+            onBeforeJoinAgain?()
             show(join.after, moving: join, by: join.shift)
             undoActions.append(.join(join))
         case .edit(let revert, let reapply):

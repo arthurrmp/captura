@@ -280,15 +280,15 @@ final class HistoryService: ObservableObject {
         editor.onDelete = { [weak self] in self?.delete(item) }
         editor.onHold = { [weak self] in self?.hold(item, $0) }
         editor.onWhole = { [weak self] in self?.keepWhole(item, $0) }
-        var original: HistoryItem?
+        var original: (item: HistoryItem, marks: Date?)?
         editor.onRemade = { [weak self] isRemade in
             guard let self else { return false }
             guard isRemade else {
-                if let original { forget(original) }
+                if let original { forget(original.item, marks: original.marks) }
                 original = nil
                 return true
             }
-            original = keepAsItWas(item)
+            original = keepAsItWas(item).map { ($0, self.version(of: $0)) }
             return original != nil
         }
         editor.onWrite = { [weak self] file in
@@ -333,9 +333,12 @@ final class HistoryService: ObservableObject {
         return copy
     }
 
-    /// The change was undone, so there would be two of the same.
-    private func forget(_ copy: HistoryItem) {
-        guard items.contains(where: { $0.id == copy.id }), !EditorWindowController.isOpen(documentURL: documentURL(for: copy)), savedFiles(of: copy).isEmpty else { return }
+    /// The change was undone, so there would be two of the same. Not when
+    /// somebody did something with this one meanwhile.
+    private func forget(_ copy: HistoryItem, marks: Date?) {
+        let document = documentURL(for: copy)
+        guard items.contains(where: { $0.id == copy.id }), !EditorWindowController.isOpen(documentURL: document), !EditorWindowController.isStoring(documentURL: document),
+              version(of: copy) == marks, held[copy.id] == nil, savedFiles(of: copy).isEmpty else { return }
         PinnedPicture.close(copy.id)
         items.removeAll { $0.id == copy.id }
         inOrder(copy.id) { [self] in erase(copy) }

@@ -51,6 +51,7 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSPopoverDelegate {
             self?.lift.isEnabled = canLift || isLifted
             self?.lift.hint.text = isLifted ? "Restore background" : canLift ? "Remove background" : "No person or thing to cut out"
         }.store(in: &cancellables)
+        state.$isChanging.removeDuplicates().sink { [weak self] in self?.ask.isEnabled = !$0 }.store(in: &cancellables)
         state.$qrPayload.map { $0 != nil }.removeDuplicates().sink { [weak self] in self?.show(code: $0) }.store(in: &cancellables)
         state.$translationPickerShown.removeDuplicates().sink { [weak self] in self?.show(languages: $0) }.store(in: &cancellables)
         state.$askShown.removeDuplicates().sink { [weak self] in self?.show(words: $0) }.store(in: &cancellables)
