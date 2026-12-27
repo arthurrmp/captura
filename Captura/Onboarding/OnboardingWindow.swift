@@ -257,7 +257,7 @@ struct OnboardingWindow: View {
                             // re-raise it as an alert on later launches.
                             UserDefaults.captura.set(true, forKey: SystemShortcuts.offeredKey)
                         }
-                        ShortcutRow(action: .main, preferences: preferences, showsDetail: false)
+                        ShortcutRow(action: .main, preferences: preferences, detail: preferences.mainShortcutAdvice)
                         rule
                         VStack(alignment: .leading, spacing: 13) {
                             feature("rectangle.dashed", "Drag over an area, or click a window.")
@@ -265,7 +265,7 @@ struct OnboardingWindow: View {
                             feature("video", "Choose Video, Scroll or Text in the bar at the bottom.")
                         }
                         .padding(.top, 18)
-                        Text("\(keys == .areaDefault ? "Where these keys mean Save As, Captura opens instead. " : "")Click them to choose others. There are more shortcuts in Settings.")
+                        Text("\(keys == .areaDefault ? "Where these keys mean Save As, Captura opens instead. " : "")There are more shortcuts in Settings.")
                             .font(.system(size: 13))
                             .foregroundStyle(Design.quiet)
                             .fixedSize(horizontal: false, vertical: true)

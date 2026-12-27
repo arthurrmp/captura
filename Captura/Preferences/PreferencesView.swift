@@ -473,12 +473,12 @@ private struct ShortcutsPage: View {
                 ShortcutConflictNote(preferences: preferences)
                 if preferences.canUseOneShortcut {
                     SettingsNote(
-                        icon: "keyboard", title: "One shortcut is enough",
+                        icon: "keyboard", title: "Recommended: one shortcut for everything",
                         detail: "\u{21E7}\u{2318}S takes the place of \u{21E7}\u{2318}1, 2 and 3. Where it means Save As, Captura opens instead.",
                         button: "Use \u{21E7}\u{2318}S", isMain: true, action: preferences.useOneShortcut
                     )
                 }
-                SettingsGroup(title: "Main shortcut", detail: "Click a shortcut to change it.") { row(.main) }
+                SettingsGroup(title: "Main shortcut", detail: preferences.canUseOneShortcut ? "Click the keys to change them." : preferences.mainShortcutAdvice) { row(.main) }
                 SettingsGroup(title: "Extra shortcuts", detail: "You can do without them.") {
                     if preferences.windowHotkey != nil { row(.window) }
                     ForEach(ShortcutAction.more + ShortcutAction.tools) { row($0) }

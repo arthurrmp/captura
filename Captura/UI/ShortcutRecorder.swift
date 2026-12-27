@@ -7,7 +7,8 @@ import Carbon
 struct ShortcutRow: View {
     let action: ShortcutAction
     @ObservedObject var preferences: Preferences
-    var showsDetail = true
+    /// In place of the one of the action.
+    var detail: String?
 
     var body: some View {
         HStack(spacing: 12) {
@@ -16,7 +17,7 @@ struct ShortcutRow: View {
                 .frame(width: 20)
             VStack(alignment: .leading, spacing: 2) {
                 Text(action.title).font(.system(size: 13))
-                if let detail = action.detail, showsDetail {
+                if let detail = detail ?? action.detail {
                     Text(detail)
                         .font(.system(size: 12))
                         .foregroundStyle(Design.quiet)

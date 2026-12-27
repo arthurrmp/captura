@@ -14,7 +14,8 @@
 | <kbd>⌥⇧⌘5</kbd> | Record the screen. Press again for the whole screen, and while it records to stop |
 | <kbd>⌥⇧⌘E</kbd> | Edit the last screenshot |
 
-The first one is all you need, the others are extra. In apps where <kbd>⇧⌘S</kbd>
+We recommend the first one: it is all you need, and the others are extra. You can
+change it to any keys you like. In apps where <kbd>⇧⌘S</kbd>
 means Save As, Captura opens instead: choose other keys if you use that a lot. The
 whole screen can have a shortcut of its own. Did you use Captura when it had
 <kbd>⇧⌘1</kbd>, <kbd>⇧⌘2</kbd> and <kbd>⇧⌘3</kbd>? They stay until you press

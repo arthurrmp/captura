@@ -336,6 +336,12 @@ final class Preferences: ObservableObject {
         areaHotkey == .earlierArea && action(with: .areaDefault, except: \.areaHotkey) == nil
     }
 
+    /// Beside the main shortcut: a good choice, and only a choice.
+    var mainShortcutAdvice: String {
+        let advice = areaHotkey == .areaDefault ? "Recommended." : "We recommend \(HotkeyCombo.areaDefault.displayString)."
+        return areaHotkey == nil ? advice : "\(advice) Click the keys to change them."
+    }
+
     /// Only those that nobody changed: the rest is somebody's own choice.
     func useOneShortcut() {
         areaHotkey = .areaDefault
