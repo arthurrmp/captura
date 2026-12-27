@@ -28,27 +28,27 @@
 
 Press <kbd>⇧⌘S</kbd> and the screen stands still. Drag over an area, or click a window. Press the shortcut again and you get the whole screen.
 
-<p align="center">
-  <img src="docs/images/choose.webp" width="880" alt="A window with a dashed frame around it, and a message above: Drag an area, click a window, or Whole screen">
-</p>
-
 A bar at the bottom decides what you make: a photo, a video, one long picture of a page that scrolls, or just the text.
 
 <p align="center">
-  <img src="docs/images/bar.webp" width="390" alt="The bar with Photo, Video, Scroll and Text">
+  <img src="docs/images/choose.webp" width="880" alt="Choosing: a window with a dashed frame, a message above it, and a bar below with Photo, Video, Scroll and Text">
 </p>
 
-## Done before you ask
+It is the only shortcut you need. In apps where these keys mean Save As, Captura opens instead, so you can choose other keys in Settings.
+
+## Ready to paste
 
 The picture is on your clipboard at once. A small card waits in the corner for a few seconds, in case you want more. Click it to edit, or drag it straight into a message. The corners have buttons to copy it, save it, or keep it on top of your windows.
 
-Missed the card? The menu keeps your recent pictures and videos.
+A recording waits there too. If you want it copied at once, turn that on in Settings.
+
+Missed the card? The menu keeps your screenshots for a month. To keep one longer, save it, or let Captura save all of them. Recordings are always saved, on your Desktop at first.
 
 <p align="center">
   <img src="docs/images/card.webp" width="880" alt="The card with a new screenshot, the same card with its buttons, and the menu with all ways to capture">
 </p>
 
-## Say what you mean
+## Draw on it
 
 Arrows that bend, a pen, a marker, text, shapes and numbers. Everything can be moved and changed later, even days later from the menu.
 
@@ -66,7 +66,7 @@ It cannot find everything, so it asks you to check the rest.
 
 ## Show it in a video
 
-Record an area, a window or the whole screen. Add your voice and the sound of the Mac if you like. Press Zoom afterwards, and the video moves closer where you clicked and softly follows your pointer. You choose how close. Press it again and it is gone.
+Record an area, a window or the whole screen. Add your voice and the sound of the Mac if you like. Press Zoom afterwards, and the video moves closer where you clicked and softly follows your pointer. You choose how close. Press Zoom again to remove it.
 
 <p align="center">
   <img src="docs/images/zoom.webp" width="760" alt="A recording that moves closer to a click, and back again">
@@ -80,13 +80,13 @@ Then trim it, crop it, draw on it, cover something in it, or make a GIF, all on 
 
 ## Install
 
-1. [Download the newest version](https://github.com/arthurrmp/captura/releases/latest) and open the zip.
+1. [Download the newest version](https://github.com/arthurrmp/captura/releases/latest) and open the zip. It is signed, and checked by Apple.
 2. Move Captura to your Applications folder and open it. It lives in the menu bar.
-3. Allow Screen Recording when Captura asks, then let it reopen.
+3. When Captura asks for Screen Recording, turn it on in System Settings and let Captura reopen.
 
-Captura looks for a new version once a day and tells you in its menu. You decide when to install it. Every version is on the [releases page](https://github.com/arthurrmp/captura/releases).
+Captura looks for a new version once a day and tells you in its menu. You decide when to install it.
 
-## The keys worth knowing
+## Shortcuts
 
 | Keys | What they do |
 |---|---|
@@ -100,9 +100,13 @@ You can change all of them, even to keys that macOS uses itself. [All shortcuts]
 
 ## Light and private
 
-Captura uses no processor time while it waits, and little memory: usually under 60 MB. Its pictures are about a quarter of the usual size and look the same.
+Captura uses no processor time while it waits, and little memory: usually under 60 MB. Its screenshots are much smaller files than usual, and look the same.
 
 Everything happens on your Mac. There is no account and no tracking, and nothing is uploaded. Once a day Captura asks GitHub if there is a new version, and you can turn that off in Settings.
+
+## Something wrong, or an idea?
+
+[Open an issue](https://github.com/arthurrmp/captura/issues) and say what you did and what happened. A picture helps. You can see your version in Settings, at the bottom left.
 
 ## License
 

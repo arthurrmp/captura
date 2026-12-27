@@ -32,7 +32,7 @@ The full list. For a short tour, see the [start page](../README.md).
 - Screenshots keep working while a recording runs, and Captura's own controls never show in the video
 
 ## Small files
-- Captures are reduced to a compact PNG that looks the same at about a quarter of the size. The result is measured, and photos that would suffer keep every color
+- Captures are reduced to a compact PNG that looks the same and is much smaller. The result is measured, and photos that would suffer keep every color
 - The clipboard gets that PNG too, not an uncompressed image
 - PNG, JPG or HEIC, and optional standard (non-Retina) resolution
 - Edits always start from a full quality original
@@ -64,8 +64,9 @@ The full list. For a short tour, see the [start page](../README.md).
 - Undo and redo for everything, also for a crop
 
 ## App
-- **Nothing runs while you do nothing**: no processor time, and little memory, usually under 60 MB. Timers exist only while you capture or record and while the card is on screen, and one cleans Recents once a day
+- **Nothing runs while you do nothing**: no processor time, and little memory, usually under 60 MB. Timers exist only while you capture or record and while the card is on screen, one cleans Recents once a day, and one looks for a new version once a day
 - **Memory is given back** when a window closes. Reading text runs in a helper that ends with the reading
 - Lives in the menu bar; global hotkeys take effect immediately when changed, also when other apps use the same keys
 - Starts with the Mac, if you like
+- **Updates itself**: it looks for a new version once a day, shows what is new, and installs it when you say so. You can turn this off in Settings, General. Every update is signed, and one that was changed on the way is refused
 - A short welcome leads through the Screen Recording permission

@@ -32,7 +32,6 @@ enum Gallery {
         keepWindowsBehindTheDesktop()
         // Only by name, and then nothing else: the pictures of README.md.
         if only.contains("readme") {
-            showBackdrop(hasPage: false)
             return await readme(state)
         }
         showBackdrop()
@@ -464,6 +463,39 @@ enum Gallery {
     /// The pictures at the top of README.md: the tools at work, nothing in the way.
     private static func readme(_ state: AppState) async {
         func look(_ name: String, _ window: NSWindow) async { await picture(name, around: window.frame.insetBy(dx: -40, dy: -40)) }
+
+        // Choosing, as on a small screen: the message, the window and the bar.
+        showBackdrop()
+        let top = NSScreen.main!.frame.height, page = NSRect(x: 300, y: top - 700, width: 800, height: 500)
+        let small = NSRect(x: 120, y: top - 850, width: 1160, height: 780)
+        let overlay = NSPanel(contentRect: small, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        overlay.isOpaque = false
+        overlay.backgroundColor = .clear
+        overlay.isReleasedWhenClosed = false
+        overlay.level = .screenSaver
+        let view = SelectionOverlayView(frame: NSRect(origin: .zero, size: small.size)), inside = page.offsetBy(dx: -small.minX, dy: -small.minY)
+        view.onWindow = { _, _ in }
+        view.onWholeScreen = {}
+        view.showMessage(state.preferences.areaHotkey.map { ShortcutAgain(keys: $0.displayString) })
+        overlay.contentView = view
+        overlay.orderFrontRegardless()
+        CaptureModePicker.show(selected: .photo, onSelect: { _ in }, onDrag: { _, _, _ in })
+        await wait(0.6)
+        if let bar = NSApp.windows.first(where: CaptureModePicker.isBar) {
+            bar.setFrameOrigin(NSPoint(x: small.midX - bar.frame.width / 2, y: small.minY + 60 - bar.frame.height / 2))
+        }
+        view.clickableWindows = [.init(id: 1, rect: inside)]
+        // The lines that meet at the pointer run between the words.
+        NSEvent.mouseEvent(
+            with: .mouseMoved, location: NSPoint(x: inside.minX + 330, y: inside.minY + 45), modifierFlags: [], timestamp: 0,
+            windowNumber: overlay.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+        ).map(view.mouseMoved)
+        await wait(0.4)
+        await picture("readme-choose", around: small)
+        CaptureModePicker.hide()
+        overlay.orderOut(nil)
+        showBackdrop(hasPage: false)
+
         let editor = EditorWindowController(image: SamplePicture.page, ocrService: OCRService(), preferences: state.preferences, copiesOnOpen: false)
         editor.window?.setContentSize(NSSize(width: 1080, height: 700))
         editor.showWindow(nil)
