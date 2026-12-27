@@ -31,6 +31,9 @@ final class EditorWindowController: NSWindowController {
     /// of such a picture lost it too.
     private let cutouts = NSMapTable<NSImage, NSNumber>.weakToStrongObjects()
     private weak var shownImage: NSImage?
+    /// Every capture so far, and whether a service changed it.
+    private let remade = NSMapTable<NSImage, NSNumber>.weakToStrongObjects()
+    private weak var shownCapture: NSImage?
 
     /// Receives the edited render (annotations + framing) so the Recents
     /// thumbnail can be refreshed. Set by the opener that owns the history item.
@@ -38,6 +41,10 @@ final class EditorWindowController: NSWindowController {
     /// A picture was joined to the capture (or that was undone): this file is
     /// the capture now, with this shadow margin. False when it was not kept.
     var onCaptureChanged: ((Data, CGFloat) -> Bool)?
+    /// True: a picture that a service changed is about to take the place of the
+    /// one on the disk, which should stay somewhere. False when that failed.
+    /// Called with false: the change was undone.
+    var onRemade: ((Bool) -> Bool)?
     /// False once the capture was thrown away in Recents: then nothing of it
     /// is written any more, or it would come back.
     var isKept: (() -> Bool)?
@@ -68,6 +75,7 @@ final class EditorWindowController: NSWindowController {
     var testPictureID: URL { pictureID }
     func testKey(_ event: NSEvent) -> Bool { handleKeyEvent(event) }
     func testFinalImage() -> NSImage { finalImage() }
+    var testHasLooked: Bool { known.object(forKey: canvasView.image) != nil }
     func testRemoveBackground(_ result: NSImage) {
         cutouts.setObject(true, forKey: result)
         canvasView.applyImageTransition(to: result, shiftingAnnotationsBy: .zero)
@@ -140,6 +148,7 @@ final class EditorWindowController: NSWindowController {
         bindState()
         restoreDocument()
         detectQRCode()
+        lookAhead()
 
         // The app has no main menu (menu bar agent), so command shortcuts are
         // dispatched with a local monitor; SwiftUI's hosting view would
@@ -197,18 +206,28 @@ final class EditorWindowController: NSWindowController {
         }
         shownImage = canvasView.image
         cutouts.setObject(false, forKey: canvasView.image)
+        shownCapture = canvasView.capture
+        remade.setObject(false, forKey: canvasView.capture)
         canvasView.onImageChanged = { [weak self] image in
             guard let self else { return }
             if cutouts.object(forKey: image) == nil { cutouts.setObject(shownImage.flatMap(cutouts.object) ?? false, forKey: image) }
             shownImage = image
+            // A picture that was joined to a changed one is a changed one.
+            if remade.object(forKey: canvasView.capture) == nil { remade.setObject(shownCapture.flatMap(remade.object) ?? false, forKey: canvasView.capture) }
+            shownCapture = canvasView.capture
+            stopChangeWhenOld()
             state.backdropImage = nil
             // The glow looks glitchy when built from a transparent image
             // (after subject lift); keep the last opaque one.
             if !canvasView.imageHasTransparency {
                 state.glow = Self.glow(image)
             }
-            state.isSubjectLifted = image === liftSession?.lifted
+            state.isSubjectLifted = image === lift?.lifted
+            lookAhead()
             tools.showStyle() // sizes go with the size of the picture
+        }
+        canvasView.onPickingEnded = { [weak self] in
+            if self?.state.toast?.action?.title == Self.done { self?.state.hideToast() }
         }
         canvasView.onCropCommit = { [weak self] in
             self?.applyCrop()
@@ -232,6 +251,8 @@ final class EditorWindowController: NSWindowController {
             openQR: { [weak self] in self?.openQR() },
             hideDetails: { [weak self] in self?.hideDetails() },
             translate: { [weak self] in self?.translateCapture() },
+            ask: { [weak self] in self?.askForChange() },
+            performAsk: { [weak self] in self?.change($0) },
             performTranslate: { [weak self] source, target in
                 self?.performTranslate(source: source, target: target)
             }
@@ -371,8 +392,8 @@ final class EditorWindowController: NSWindowController {
         // A removed background is not saved (U redoes it), and removing it
         // also trims the picture; save as if it had not happened, so the
         // annotations land in the right place on the untrimmed capture.
-        let trim = state.isSubjectLifted ? liftSession?.trimOrigin ?? .zero : .zero
-        let size = state.isSubjectLifted ? liftSession?.original.size ?? canvasView.image.size : canvasView.image.size
+        let trim = state.isSubjectLifted ? lift?.trimOrigin ?? .zero : .zero
+        let size = state.isSubjectLifted ? lift?.original.size ?? canvasView.image.size : canvasView.image.size
         let origin = CGPoint(x: canvasView.frameOrigin.x - trim.x, y: canvasView.frameOrigin.y - trim.y)
         let crop = CGRect(origin: origin, size: size)
         let marks = canvasView.annotations.filter { !($0 is TranslationPatchAnnotation) } // these are not saved
@@ -430,8 +451,11 @@ final class EditorWindowController: NSWindowController {
             return false
         }
         captureFile = nil
-        guard let onCaptureChanged else { return false }
-        guard let data = file.wait(), onCaptureChanged(data, canvasView.shadowMargin) else { return false }
+        guard let onCaptureChanged, let data = file.wait() else { return false }
+        let wasRemade = remade.object(forKey: savedCapture) == true, isRemade = remade.object(forKey: capture) == true
+        if isRemade, !wasRemade, !lacksOriginal, onRemade?(true) == false { return false }
+        guard onCaptureChanged(data, canvasView.shadowMargin) else { return false }
+        if wasRemade, !isRemade { _ = onRemade?(false) }
         savedCapture = capture
         return true
     }
@@ -473,6 +497,15 @@ final class EditorWindowController: NSWindowController {
                 performOCR()
             case "t":
                 translateCapture()
+            case "u":
+                liftSubject()
+            case "f":
+                hideDetails()
+            case "e":
+                askForChange()
+            case "o":
+                guard state.qrPayload != nil else { return false }
+                openQR()
             case "w", "q":
                 // ⌘Q here almost always means "close the editor", not "kill
                 // Captura's hotkeys", quitting stays available in the panel.
@@ -524,6 +557,8 @@ final class EditorWindowController: NSWindowController {
             break
         }
 
+        // These have Command now, like everything that is not a drawing tool.
+        // Alone they still work, for who learned them that way.
         switch key {
         case "u":
             liftSubject()
@@ -606,101 +641,92 @@ final class EditorWindowController: NSWindowController {
         return ok
     }
 
-    /// One computed lift per source image: detection results plus the
-    /// applied output, so U toggles between original and lifted instantly.
-    private struct LiftSession {
-        struct SubjectHit {
-            let instance: Int
-            let mask: CGImage
-            let rect: CGRect
-        }
-        let original: NSImage
-        let observation: VNInstanceMaskObservation
-        let handler: VNImageRequestHandler
-        let hits: [SubjectHit]
-        var lifted: NSImage?
-        var trimOrigin: CGPoint = .zero
-        var chosen: [Int] = []
+    /// What stands out in each picture shown so far, so that undo knows it at
+    /// once.
+    private let known = NSMapTable<NSImage, KnownThings>.weakToStrongObjects()
+    private final class KnownThings {
+        let things: PictureThings
+        init(_ things: PictureThings) { self.things = things }
     }
-    private var liftSession: LiftSession?
+    /// The search that is going on.
+    private var look: (image: NSImage, task: Task<PictureThings, Error>)?
 
-    /// Toggle: cuts the chosen subjects onto a transparent background,
-    /// auto-trimmed to their bounds (with breathing room), or restores the
-    /// original untrimmed capture. Several subjects enter pick mode.
-    func liftSubject() {
-        if canvasView.isPickingActive {
-            canvasView.exitPicking()
-            return
-        }
+    /// The picture without its background, and the one it was made from.
+    private struct Lift {
+        let original: NSImage, lifted: NSImage, trimOrigin: CGPoint
+        let chosen: [Int]
+    }
+    private var lift: Lift?
 
-        // Toggle off: currently showing the lifted result.
-        if let session = liftSession, let lifted = session.lifted, canvasView.image === lifted {
-            canvasView.applyImageTransition(
-                to: session.original,
-                shiftingAnnotationsBy: CGPoint(x: -session.trimOrigin.x, y: -session.trimOrigin.y)
-            )
-            Haptics.tap()
-            state.showToast(icon: "person.and.background.dotted", "Background restored")
-            return
-        }
-
-        // Same source as the cached session: reuse detection.
-        if let session = liftSession, canvasView.image === session.original {
-            if session.hits.count == 1 {
-                applyLift(chosen: [0])
-            } else {
-                enterSubjectPicking(session)
-            }
-            return
-        }
-
-        // Fresh detection for the current image.
-        guard !isLookingForSubjects else { return }
-        isLookingForSubjects = true
-        liftSession = nil
-        state.showToast(icon: "person.and.background.dotted", "Looking for people and things\u{2026}", stays: true)
-        let original = canvasView.image
-        guard let cgImage = original.cgImage(forProposedRect: nil, context: nil, hints: nil) else { isLookingForSubjects = false; return liftFailed() }
-
+    /// Looks before somebody asks: the button is only there for something, and
+    /// then it works at once.
+    private func lookAhead() {
+        let image = canvasView.image
+        showWhetherItCanLift()
+        guard look?.image !== image, known.object(forKey: image) == nil, cutouts.object(forKey: image) != true else { return }
         Task { [weak self] in
-            let search = Task.detached(priority: .userInitiated) { () throws -> (VNInstanceMaskObservation, VNImageRequestHandler, [LiftSession.SubjectHit])? in
-                let request = VNGenerateForegroundInstanceMaskRequest()
-                let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-                // macOS can have thrown away what does this, as with text.
-                do { try handler.perform([request]) } catch { try handler.perform([request]) }
-                guard let observation = request.results?.first, !observation.allInstances.isEmpty else { return nil }
-
-                var hits: [LiftSession.SubjectHit] = []
-                for instance in observation.allInstances {
-                    guard let buffer = try? observation.generateScaledMaskForImage(forInstances: [instance], from: handler) else { continue }
-                    let ciImage = CIImage(cvPixelBuffer: buffer)
-                    let gray = CGColorSpaceCreateDeviceGray()
-                    guard let mask = SpareMemory.coreImage.createCGImage(ciImage, from: ciImage.extent, format: .L8, colorSpace: gray) else { continue }
-                    guard let rect = Self.maskBounds(mask, imageSize: original.size) else { continue }
-                    hits.append(LiftSession.SubjectHit(instance: instance, mask: mask, rect: rect))
-                }
-                guard !hits.isEmpty else { throw CocoaError(.featureUnsupported) }
-                return (observation, handler, hits)
-            }
-            let result = await search.result
-
-            guard let self else { return }
-            isLookingForSubjects = false
-            guard canvasView.image === original else { return state.hideToast() }
-            guard case .success(let found) = result else { return liftFailed() }
-            guard let (observation, handler, hits) = found else {
-                state.showToast(icon: "person.slash", "Nothing found to cut out")
-                return
-            }
-            liftSession = LiftSession(original: original, observation: observation, handler: handler, hits: hits)
-
-            if hits.count == 1 {
-                applyLift(chosen: [0])
-            } else {
-                enterSubjectPicking(liftSession!)
-                state.showToast(icon: "person.2", "\(hits.count) found. Click to choose, then press Return")
-            }
+            // The window comes first, and of several changes only the last counts.
+            try? await Task.sleep(for: .milliseconds(150))
+            guard let self, canvasView.image === image, look?.image !== image else { return }
+            _ = try? await things(in: image)
         }
+    }
+
+    private func things(in image: NSImage) async throws -> PictureThings {
+        if let found = known.object(forKey: image) { return found.things }
+        if look?.image !== image {
+            guard let page = TextPage(image) else { throw CocoaError(.featureUnsupported) }
+            look?.task.cancel()
+            look = (image, Task { try await TextHelper.things(in: page) })
+        }
+        guard let task = look?.task else { throw CancellationError() }
+        let answer = await task.result
+        if look?.image === image { look = nil }
+        if case .success(let found) = answer { known.setObject(KnownThings(found), forKey: image) } else if canvasView.image === image { hasLookedInVain = image }
+        showWhetherItCanLift()
+        return try answer.get()
+    }
+    /// The search failed: the button stays, and pressing it looks again.
+    private weak var hasLookedInVain: NSImage?
+
+    private func showWhetherItCanLift() {
+        let image = canvasView.image
+        let can = state.isSubjectLifted || cutouts.object(forKey: image) != true
+            && (hasLookedInVain === image || known.object(forKey: image)?.things.all.isEmpty == false)
+        if state.canLift != can { state.canLift = can }
+    }
+
+    /// Takes the background away, and trims the picture to what is left. The
+    /// same again brings it back.
+    func liftSubject() {
+        if canvasView.isPickingActive { return canvasView.exitPicking() }
+        if state.isSubjectLifted {
+            restoreBackground()
+            Haptics.tap()
+            return state.showToast(icon: "person.and.background.dotted", "Background restored")
+        }
+        guard !isLifting else { return }
+        isLifting = true
+        let original = canvasView.image, chosen = lift?.original === original ? lift?.chosen : nil
+        Task {
+            defer { isLifting = false }
+            // Usually it is known already. A message about waiting comes late.
+            let message = Task { [state] in
+                try await Task.sleep(for: .seconds(0.7))
+                state.showToast(icon: "person.and.background.dotted", "Looking for people and things\u{2026}", stays: true)
+            }
+            let answer = try? await things(in: original)
+            message.cancel()
+            guard canvasView.image === original else { return state.hideToast() }
+            guard let answer else { return liftFailed() }
+            guard !answer.all.isEmpty else { return state.showToast(icon: "person.slash", "No person or thing to cut out") }
+            await cutOut(chosen ?? Array(answer.all.indices), of: answer, from: original)
+        }
+    }
+
+    private func restoreBackground() {
+        guard let lift, canvasView.image === lift.lifted else { return }
+        canvasView.applyImageTransition(to: lift.original, shiftingAnnotationsBy: CGPoint(x: -lift.trimOrigin.x, y: -lift.trimOrigin.y))
     }
 
     /// The covers that "Hide private details" made, and the search that is
@@ -714,6 +740,7 @@ final class EditorWindowController: NSWindowController {
         var covers: [(area: CGRect, cover: BlurAnnotation)] = []
         var task: Task<Void, Never>?
         var sawTranslation = false
+        var message: EditorState.Toast?
         init(_ image: NSImage) { self.image = image }
     }
 
@@ -740,7 +767,8 @@ final class EditorWindowController: NSWindowController {
         let search = DetailSearch(canvasView.image), size = search.image.size, reader = ocrService.reader
         detailSearch = search
         state.showToast(icon: "eye.slash", "Looking for private details\u{2026}", stays: true)
-        state.standing = state.toast
+        search.message = state.toast
+        showWhatGoesOn()
         guard let page = TextPage(canvasView.coveredImage()) else { return endSearch(search, isComplete: false) }
         // A translation has the same details in other places.
         let translation = canvasView.annotations.contains { $0 is TranslationPatchAnnotation } ? TextPage(canvasView.coveredImage(translated: true)) : nil
@@ -772,7 +800,7 @@ final class EditorWindowController: NSWindowController {
     private func stopSearch() -> Bool {
         guard let search = detailSearch else { return false }
         detailSearch = nil
-        state.standing = nil
+        showWhatGoesOn()
         search.task?.cancel()
         return true
     }
@@ -830,6 +858,121 @@ final class EditorWindowController: NSWindowController {
         case (_, true): state.showToast(icon: "eye.slash", "\(count) covered. Please check the rest.")
         case (0, false): state.showToast(icon: "exclamationmark.triangle", "Could not read everything. Please check yourself.", seconds: 4)
         case (_, false): state.showToast(icon: "exclamationmark.triangle", "\(count) covered, but not everything could be read. Please check.", seconds: 4)
+        }
+    }
+
+    // MARK: - Changing it with words
+
+    /// A change that a service is working on, and the picture it is for.
+    private final class Change {
+        let image: NSImage, words: String
+        var message: EditorState.Toast?
+        var task: Task<Void, Never>?
+        init(_ image: NSImage, _ words: String) { (self.image, self.words) = (image, words) }
+    }
+    private var goingOn: Change?
+    /// The disk was full before the change, so there is nothing to keep of it.
+    private var lacksOriginal = false
+
+    /// Two things can go on at the same time. Their messages stay.
+    private func showWhatGoesOn() { state.standing = detailSearch?.message ?? goingOn?.message }
+
+    func askForChange() {
+        guard goingOn == nil else { return }
+        state.asksForKey = AIKey.shared.kept == nil
+        state.askShown.toggle()
+    }
+
+    /// Sends the picture with its covers to the service of the person, and puts
+    /// what came back in its place. The marks stay here, and stay marks.
+    func change(_ words: String) {
+        guard goingOn == nil, let kept = AIKey.shared.kept else { return }
+        canvasView.commitTextEditing()
+        let image = canvasView.image, scale = canvasView.pixelScale, hasShadow = canvasView.shadowMargin > 0, edge = canvasView.edgeFillColor.cgColor
+        guard let picture = image.cgImage(forProposedRect: nil, context: nil, hints: nil), let covered = canvasView.coveredImage().cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        guard let frame = PictureAI.Frame(for: CGSize(width: covered.width, height: covered.height), kept.service, model: kept.model) else { return changeFailed(.tooLong, kept.service) }
+        let change = Change(image, words)
+        goingOn = change
+        state.showToast(icon: EditorState.Toast.busy, "\(kept.service.name) is changing the picture\u{2026}", stays: true, action: .init(title: "Cancel") { [weak self] in
+            guard self?.stopChange() == true else { return }
+            self?.state.showToast(icon: "xmark.circle", "Canceled")
+        })
+        change.message = state.toast
+        showWhatGoesOn()
+        change.task = Task { [weak self] in
+            do {
+                let key = try await AIKey.shared.read()
+                let work = Task.detached(priority: .userInitiated) { () -> CGImage? in
+                    let sent = try PictureAI.Sent(covered, frame: frame, edge: edge)
+                    try Task.checkCancellation()
+                    let answer = try await PictureAI.change(sent, words: words, service: kept.service, model: kept.model, key: key)
+                    let place = CGRect(x: frame.place.minX / CGFloat(frame.width), y: frame.place.minY / CGFloat(frame.height), width: frame.place.width / CGFloat(frame.width), height: frame.place.height / CGFloat(frame.height))
+                    return PictureMerge.put(answer, over: picture, seen: sent.picture, place: place, keepsShape: hasShadow)
+                }
+                let result = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+                // Not in the middle of a drag or a word.
+                while !Task.isCancelled, NSEvent.pressedMouseButtons != 0 && self?.window?.isKeyWindow == true || self?.window?.firstResponder is NSTextView { try? await Task.sleep(for: .milliseconds(100)) }
+                guard let self, goingOn === change else { return }
+                stopChange()
+                guard let result else { return state.showToast(icon: "sparkles", "\(kept.service.name) changed nothing. Please try other words", seconds: 4) }
+                show(changed: NSImage(cgImage: result, size: CGSize(width: CGFloat(result.width) / scale, height: CGFloat(result.height) / scale)))
+            } catch {
+                guard let self, goingOn === change else { return }
+                stopChange()
+                guard !(error is CancellationError) else { return state.hideToast() }
+                changeFailed(error as? PictureAI.Problem ?? .other(""), kept.service)
+            }
+        }
+    }
+
+    private func show(changed picture: NSImage) {
+        // What the original in Recents should have on it.
+        if saveWorkItem != nil { saveDocument(waits: true) }
+        // Without its covers it must not lie there.
+        lacksOriginal = documentURL == nil || isUnstored
+        cutouts.setObject(false, forKey: picture)
+        remade.setObject(true, forKey: picture)
+        state.askWords = ""
+        canvasView.replace(with: picture)
+        Haptics.tap()
+        state.showToast(icon: "sparkles", lacksOriginal ? "Changed. \u{2318}Z brings the old one back" : "Changed. The original stays in Recents", seconds: 4)
+    }
+
+    /// True when there was one.
+    @discardableResult
+    private func stopChange() -> Bool {
+        guard let change = goingOn else { return false }
+        goingOn = nil
+        showWhatGoesOn()
+        change.task?.cancel()
+        return true
+    }
+
+    /// Cropped, joined or undone meanwhile: what comes back would be for
+    /// another picture.
+    private func stopChangeWhenOld() {
+        guard let goingOn, goingOn.image !== canvasView.image else { return }
+        stopChange()
+        state.showToast(icon: "xmark.circle", "Stopped, because the picture is another one now", seconds: 4)
+    }
+
+    private func changeFailed(_ problem: PictureAI.Problem, _ service: PictureAI.Service) {
+        let name = service.name
+        func say(_ message: String, _ title: String? = nil, _ run: @escaping @MainActor () -> Void = {}) {
+            state.showToast(icon: "exclamationmark.triangle", message, seconds: title == nil ? 5 : 10, action: title.map { .init(title: $0, run: run) })
+        }
+        switch problem {
+        case .offline: say("Could not reach \(name). Is there internet?")
+        case .slow: say("\(name) took too long. Please try again")
+        case .busy: say("\(name) is busy. Please try again in a minute")
+        case .wrongKey: say("\(name) does not accept the key", "New key") { [state] in (state.asksForKey, state.askShown) = (true, true) }
+        case .noCredit: say("There is no credit left at \(name)", "Open \(name)") { NSWorkspace.shared.open(service.accountPage) }
+        case .notVerified: say("\(name) wants to verify you first", "Open \(name)") { NSWorkspace.shared.open(service.accountPage) }
+        case .refused: say("\(name) does not want to make this change. Please try other words")
+        case .noPicture: say("\(name) sent no picture back. Please try other words")
+        case .modelGone: say("This model is gone. Please choose another one in Settings")
+        case .tooLong: say("This picture is too long. Please crop it first")
+        case .other(let words): say(words.isEmpty ? "The picture could not be changed. Please try again" : "\(name) says: \(words.prefix(110))")
         }
     }
 
@@ -1038,103 +1181,50 @@ final class EditorWindowController: NSWindowController {
         }
     }
 
-    private func enterSubjectPicking(_ session: LiftSession) {
-        let targets = session.hits.enumerated().map { index, hit in
-            EditorCanvasView.PickTarget(rect: hit.rect, mask: hit.mask, label: "Subject \(index + 1)")
-        }
-        canvasView.enterPicking(targets, allowsMultiple: true, initialSelection: session.chosen) { [weak self] chosen in
-            self?.applyLift(chosen: chosen)
-        }
-    }
-
-    private func applyLift(chosen: [Int]) {
-        guard let session = liftSession else { return }
-        let instances = IndexSet(chosen.map { session.hits[$0].instance })
-        let imageSize = session.original.size
-
-        // Trim to the chosen subjects plus breathing room, unless they
-        // already fill (nearly) the whole frame.
-        var union = chosen.map { session.hits[$0].rect }.reduce(CGRect.null) { $0.union($1) }
-        union = union.insetBy(dx: -20, dy: -20)
-            .intersection(CGRect(origin: .zero, size: imageSize))
-            .integral
-        let nearlyFull = union.width >= imageSize.width * 0.92 && union.height >= imageSize.height * 0.92
-        let trimRect: CGRect? = (union.isNull || nearlyFull) ? nil : union
-
-        Task { @MainActor [weak self] in
-            let lifted = await Task.detached(priority: .userInitiated) { () -> CGImage? in
-                guard let buffer = try? session.observation.generateMaskedImage(
-                    ofInstances: instances,
-                    from: session.handler,
-                    croppedToInstancesExtent: false
-                ) else { return nil }
-                let ciImage = CIImage(cvPixelBuffer: buffer)
-                guard let full = SpareMemory.coreImage.createCGImage(ciImage, from: ciImage.extent) else { return nil }
-                guard let trimRect else { return full }
-                // Canvas points (bottom-left) to image pixels (top-left).
-                let sx = CGFloat(full.width) / imageSize.width
-                let sy = CGFloat(full.height) / imageSize.height
-                let pixelRect = CGRect(
-                    x: trimRect.minX * sx,
-                    y: (imageSize.height - trimRect.maxY) * sy,
-                    width: trimRect.width * sx,
-                    height: trimRect.height * sy
-                )
-                return full.cropping(to: pixelRect) ?? full
-            }.value
-
+    /// Several were found, and not all of them should stay.
+    private func chooseSubjects() {
+        guard let lift, let found = known.object(forKey: lift.original)?.things else { return }
+        restoreBackground()
+        let places = found.places(on: lift.original.size)
+        let targets = found.all.indices.map { EditorCanvasView.PickTarget(rect: places[$0], mask: found.whole($0)) }
+        canvasView.enterPicking(targets, allowsMultiple: true, initialSelection: lift.chosen) { [weak self] chosen in
             guard let self else { return }
-            guard let lifted else { return liftFailed() }
-            // Cropped or undone meanwhile: this result is for another image.
-            guard canvasView.image === session.original else { return }
-            let size = trimRect?.size ?? imageSize
-            let image = NSImage(cgImage: lifted, size: size)
-            let origin = trimRect?.origin ?? .zero
-            liftSession?.lifted = image
-            liftSession?.trimOrigin = origin
-            liftSession?.chosen = chosen
-            cutouts.setObject(true, forKey: image)
-            canvasView.applyImageTransition(to: image, shiftingAnnotationsBy: origin)
-            Haptics.tap()
-            state.showToast(icon: "person.and.background.dotted", "Background removed. U brings it back")
+            Task { await self.cutOut(chosen, of: found, from: lift.original) }
         }
+        state.showToast(icon: "hand.tap", "Click what should stay", stays: true, action: .init(title: Self.done) { [weak self] in self?.canvasView.commitPicking() })
     }
 
-    private var isLookingForSubjects = false
+    private func cutOut(_ chosen: [Int], of found: PictureThings, from original: NSImage) async {
+        let size = original.size, places = found.places(on: size)
+        // Trimmed to what stays, with some air, unless that is nearly everything.
+        let union = chosen.map { places[$0] }.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -20, dy: -20).intersection(CGRect(origin: .zero, size: size)).integral
+        let isNearlyAll = union.isNull || (union.width >= size.width * 0.92 && union.height >= size.height * 0.92)
+        guard let picture = original.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return liftFailed() }
+        let x = CGFloat(picture.width) / size.width, y = CGFloat(picture.height) / size.height
+        let all = CGRect(x: 0, y: 0, width: picture.width, height: picture.height)
+        let part = isNearlyAll ? all : CGRect(x: union.minX * x, y: (size.height - union.maxY) * y, width: union.width * x, height: union.height * y).integral.intersection(all)
+        let cut = await Task.detached(priority: .userInitiated) { found.cut(chosen, from: picture, part: part) }.value
+        // Cropped or undone meanwhile: this is for another picture.
+        guard canvasView.image === original else { return state.hideToast() }
+        guard let cut else { return liftFailed() }
+        let image = NSImage(cgImage: cut, size: CGSize(width: part.width / x, height: part.height / y))
+        let origin = CGPoint(x: part.minX / x, y: size.height - part.maxY / y)
+        lift = Lift(original: original, lifted: image, trimOrigin: origin, chosen: chosen)
+        cutouts.setObject(true, forKey: image)
+        canvasView.applyImageTransition(to: image, shiftingAnnotationsBy: origin)
+        Haptics.tap()
+        guard found.all.count > 1 else { return state.showToast(icon: "person.and.background.dotted", "Background removed. \u{2318}U brings it back") }
+        state.showToast(
+            icon: "person.and.background.dotted", chosen.count == 1 ? "1 of \(found.all.count) kept" : chosen.count == found.all.count ? "All \(chosen.count) kept" : "\(chosen.count) of \(found.all.count) kept",
+            seconds: 6, action: .init(title: "Choose") { [weak self] in self?.chooseSubjects() }
+        )
+    }
+
+    private var isLifting = false
+    private static let done = "Done"
 
     private func liftFailed() {
         state.showToast(icon: "exclamationmark.triangle", "The background could not be removed. Please try again")
-    }
-
-    /// Bounding rect of a mask's lit pixels, in canvas coordinates.
-    nonisolated private static func maskBounds(_ mask: CGImage, imageSize: CGSize) -> CGRect? {
-        let side = 96
-        var buffer = [UInt8](repeating: 0, count: side * side)
-        guard let ctx = CGContext(
-            data: &buffer, width: side, height: side,
-            bitsPerComponent: 8, bytesPerRow: side,
-            space: CGColorSpaceCreateDeviceGray(),
-            bitmapInfo: CGImageAlphaInfo.none.rawValue
-        ) else { return nil }
-        ctx.draw(mask, in: CGRect(x: 0, y: 0, width: side, height: side))
-
-        var minX = side, maxX = -1, minY = side, maxY = -1
-        for y in 0..<side {
-            for x in 0..<side where buffer[y * side + x] > 32 {
-                minX = min(minX, x); maxX = max(maxX, x)
-                minY = min(minY, y); maxY = max(maxY, y)
-            }
-        }
-        guard maxX >= minX, maxY >= minY else { return nil }
-        // Buffer row 0 is the mask's top; canvas is bottom-left origin.
-        let sx = imageSize.width / CGFloat(side)
-        let sy = imageSize.height / CGFloat(side)
-        return CGRect(
-            x: CGFloat(minX) * sx,
-            y: imageSize.height - CGFloat(maxY + 1) * sy,
-            width: CGFloat(maxX - minX + 1) * sx,
-            height: CGFloat(maxY - minY + 1) * sy
-        )
     }
 
     /// The picture and the covers as they were read last.
@@ -1178,7 +1268,7 @@ final class EditorWindowController: NSWindowController {
         guard codes.contains(where: { !known.contains($0.0) }) else { return }
         state.showToast(
             icon: "qrcode",
-            codes.count == 1 ? "QR code detected. Q opens it" : "\(codes.count) QR codes detected. Q to choose"
+            codes.count == 1 ? "QR code found. \u{2318}O opens it" : "\(codes.count) QR codes found. \u{2318}O to choose"
         )
     }
 
@@ -1558,6 +1648,7 @@ extension EditorWindowController: NSWindowDelegate {
         tools.save()
         savePadding()
         if stopSearch() { HUD.show(icon: "eye.slash", "The search for private details was not finished", duration: 4) }
+        if stopChange() { HUD.show(icon: "sparkles", "The change with AI was stopped", duration: 4) }
         textReading?.cancel()
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)

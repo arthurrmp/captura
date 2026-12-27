@@ -17,16 +17,18 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSPopoverDelegate {
     private let toolbar = NSToolbar(identifier: UUID().uuidString)
     private var cancellables = Set<AnyCancellable>()
     private var languages: NSPopover?
+    private var words: NSPopover?
 
     private static let copy = NSToolbarItem.Identifier("copy")
 
     private lazy var undo = EditorToolButton("Undo", "arrow.uturn.backward", "\u{2318}Z", isFirst: true) { [actions] _ in actions.undo() }
     private lazy var redo = EditorToolButton("Redo", "arrow.uturn.forward", "\u{21E7}\u{2318}Z", isLast: true) { [actions] _ in actions.redo() }
     private lazy var text = EditorToolButton("Copy text", "text.viewfinder", "\u{2318}R", isFirst: true) { [actions] _ in actions.ocr() }
-    private lazy var lift = EditorToolButton("Remove background", "person.and.background.dotted", "U") { [actions] _ in actions.liftSubject() }
-    private lazy var hide = EditorToolButton("Hide private details", "eye.slash", "F") { [actions] _ in actions.hideDetails() }
+    private lazy var lift = EditorToolButton("Remove background", "person.and.background.dotted", "\u{2318}U") { [actions] _ in actions.liftSubject() }
+    private lazy var ask = EditorToolButton("Edit with AI", "sparkles", "\u{2318}E") { [actions] _ in actions.ask() }
+    private lazy var hide = EditorToolButton("Hide private details", "eye.slash", "\u{2318}F") { [actions] _ in actions.hideDetails() }
     private lazy var translate = EditorToolButton("Translate", "translate", "\u{2318}T", isLast: true) { [actions] _ in actions.translate() }
-    private lazy var code = EditorToolButton("Open QR code", "qrcode", "Q", isLast: true) { [actions] _ in actions.openQR() }
+    private lazy var code = EditorToolButton("Open QR code", "qrcode", "\u{2318}O", isLast: true) { [actions] _ in actions.openQR() }
     private lazy var save = EditorToolButton("Save", "square.and.arrow.down", "\u{2318}S", isFirst: true) { [actions] _ in actions.save() }
     private lazy var share = EditorToolButton("Share", "square.and.arrow.up", isLast: true) { [actions] in actions.share($0) }
 
@@ -44,12 +46,14 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSPopoverDelegate {
         lift.setAccessibilityRole(.checkBox)
         state.$canUndo.sink { [weak self] in self?.undo.isEnabled = $0 }.store(in: &cancellables)
         state.$canRedo.sink { [weak self] in self?.redo.isEnabled = $0 }.store(in: &cancellables)
-        state.$isSubjectLifted.removeDuplicates().sink { [weak self] isLifted in
+        state.$isSubjectLifted.combineLatest(state.$canLift).removeDuplicates { $0 == $1 }.sink { [weak self] isLifted, canLift in
             self?.lift.isOn = isLifted
-            self?.lift.hint.text = isLifted ? "Restore background" : "Remove background"
+            self?.lift.isEnabled = canLift || isLifted
+            self?.lift.hint.text = isLifted ? "Restore background" : canLift ? "Remove background" : "No person or thing to cut out"
         }.store(in: &cancellables)
         state.$qrPayload.map { $0 != nil }.removeDuplicates().sink { [weak self] in self?.show(code: $0) }.store(in: &cancellables)
         state.$translationPickerShown.removeDuplicates().sink { [weak self] in self?.show(languages: $0) }.store(in: &cancellables)
+        state.$askShown.removeDuplicates().sink { [weak self] in self?.show(words: $0) }.store(in: &cancellables)
     }
 
     private func show(code isThere: Bool) {
@@ -67,23 +71,48 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSPopoverDelegate {
             languages?.close()
             return
         }
-        let popover = NSPopover(), content = NSHostingController(rootView: TranslateLanguagePopover(state: state, onTranslate: actions.performTranslate))
+        languages = popover(TranslateLanguagePopover(state: state, onTranslate: actions.performTranslate), at: translate)
+    }
+
+    private func show(words isShown: Bool) {
+        guard isShown != (words != nil) else { return }
+        guard isShown else {
+            // It can be wanted again before it is quite gone.
+            let old = words
+            words = nil
+            old?.close()
+            return
+        }
+        let popover = popover(AskPopover(state: state, onAsk: actions.performAsk), at: ask)
+        // People go to their browser for the key, and come back.
+        popover.behavior = .semitransient
+        words = popover
+    }
+
+    private func popover(_ view: some View, at button: EditorToolButton) -> NSPopover {
+        // Shade on the glass: under it is often a white page.
+        let popover = NSPopover(), content = NSHostingController(rootView: view.background(Design.graphite.opacity(0.75).ignoresSafeArea()))
         content.sizingOptions = .preferredContentSize
         popover.contentViewController = content
         popover.behavior = .transient
         popover.delegate = self
-        languages = popover
-        popover.show(relativeTo: translate.bounds, of: translate, preferredEdge: .minY)
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        return popover
     }
 
     func popoverDidClose(_ notification: Notification) {
-        languages = nil
-        if state.translationPickerShown { state.translationPickerShown = false }
+        if notification.object as? NSPopover === words {
+            words = nil
+            if state.askShown { state.askShown = false }
+        } else if notification.object as? NSPopover === languages {
+            languages = nil
+            if state.translationPickerShown { state.translationPickerShown = false }
+        }
     }
 
     // MARK: - What macOS asks for
 
-    private var groups: [[EditorToolButton]] { [[undo, redo], [text, lift, hide, translate], [save, share]] }
+    private var groups: [[EditorToolButton]] { [[undo, redo], [text, lift, ask, hide, translate], [save, share]] }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         let names = groups.map { $0.map { NSToolbarItem.Identifier($0.name) } }

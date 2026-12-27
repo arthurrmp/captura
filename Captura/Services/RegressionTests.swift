@@ -46,6 +46,8 @@ enum RegressionTests {
                 await privateDetails(preferences)
                 await hidingInSteps(preferences)
             }),
+            ("lift", { await lifting(preferences) }),
+            ("ai", { await AITests.run(preferences) }),
             ("marks", {
                 await marks(preferences)
                 await joining(preferences)
@@ -1148,14 +1150,18 @@ enum RegressionTests {
     private static func toolbar(_ editor: EditorWindowController, beside other: EditorWindowController) async {
         func buttons(_ editor: EditorWindowController) -> [EditorToolButton] { editor.window?.toolbar?.items.compactMap { $0.view as? EditorToolButton } ?? [] }
         func button(_ name: String) -> EditorToolButton? { buttons(editor).first { $0.name == name } }
-        let all = ["Undo", "Redo", "Copy text", "Remove background", "Hide private details", "Translate", "Open QR code", "Save", "Share"], state = editor.testState
-        check("the toolbar has its buttons, and one for the code", buttons(editor).map(\.name) == all && buttons(editor).allSatisfy { $0.hint.text == $0.name }, "\(buttons(editor).map(\.name))")
+        let all = ["Undo", "Redo", "Copy text", "Remove background", "Edit with AI", "Hide private details", "Translate", "Open QR code", "Save", "Share"], state = editor.testState
+        check("the toolbar has its buttons, and one for the code", buttons(editor).map(\.name) == all && buttons(editor).allSatisfy { $0.hint.text == $0.name || $0.name == "Remove background" }, "\(buttons(editor).map(\.name))")
         check("but not in another window", buttons(other).map(\.name) == all.filter { $0 != "Open QR code" })
         let isRight = button("Undo")?.isEnabled == false && button("Redo")?.isEnabled == true
         check("only what can be done is lit", isRight && button("Undo")?.accessibilityPerformPress() == false)
         _ = button("Redo")?.accessibilityPerformPress()
         check("a button does not move the window", buttons(editor).allSatisfy { !$0.mouseDownCanMoveWindow })
         check("a button does its work", editor.testCanvas.annotations.count == 1 && button("Undo")?.isEnabled == true && button("Redo")?.isEnabled == false)
+        check("nothing to cut out, and the button says so", button("Remove background")?.isEnabled == false && button("Remove background")?.hint.text == "No person or thing to cut out")
+        state.canLift = true
+        check("something to cut out, and the button is there", button("Remove background")?.isEnabled == true && button("Remove background")?.hint.text == "Remove background")
+        state.canLift = false
         state.isSubjectLifted = true
         check("the switch shows its state", button("Remove background")?.isOn == true && button("Remove background")?.hint.text == "Restore background")
         state.isSubjectLifted = false
@@ -2058,6 +2064,82 @@ enum RegressionTests {
             with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0, context: nil,
             characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: UInt16(code)
         )!
+    }
+
+    /// Removing the background: known before somebody asks, at once, and back.
+    private static func lifting(_ preferences: Preferences) async {
+        func open(_ image: NSImage, _ document: URL? = nil) -> EditorWindowController {
+            let editor = EditorWindowController(image: image, ocrService: OCRService(), preferences: preferences, documentURL: document, copiesOnOpen: false)
+            editor.window?.layoutIfNeeded()
+            return editor
+        }
+        func press(_ letter: String, _ code: Int, _ modifiers: NSEvent.ModifierFlags = .command, in editor: EditorWindowController) { _ = editor.testKey(key(letter, code, modifiers)) }
+        let size = CGSize(width: 960, height: 600)
+        guard let one = SpeedTests.animals(["Parrot"], size), let three = SpeedTests.animals(["Owl", "Penguin", "Zebra"], size) else { return check("this Mac has the pictures of animals", false) }
+
+        let text = open(page([("Client Maria Santos", 300, 24), ("Invoice total due", 180, 24)]))
+        await wait { text.testHasLooked }
+        check("a page of text has nothing to cut out", text.testHasLooked && !text.testState.canLift)
+        press("u", kVK_ANSI_U, in: text)
+        await wait(3) { text.testState.toast != nil }
+        check("and says so", text.testState.toast?.message == "No person or thing to cut out" && !text.testState.isSubjectLifted, text.testState.toast?.message ?? "")
+        text.window?.close()
+
+        let file = TestRun.folder.appendingPathComponent("lift-\(UUID().uuidString).captura")
+        let editor = open(one, file), canvas = editor.testCanvas, state = editor.testState
+        await wait { state.canLift }
+        check("the button is there for a parrot", state.canLift && !state.isSubjectLifted)
+        let mark = RectangleAnnotation(bounds: CGRect(x: 300, y: 200, width: 60, height: 40), color: .systemRed, strokeWidth: 3)
+        canvas.addAnnotation(mark)
+        let started = CACurrentMediaTime()
+        press("u", kVK_ANSI_U, in: editor)
+        await wait { state.isSubjectLifted }
+        let took = CACurrentMediaTime() - started
+        check("its background is gone at once", state.isSubjectLifted && canvas.imageHasTransparency && took < 0.5, "\(Int(took * 1000)) ms")
+        check("the picture is trimmed to it", canvas.image.size.width < size.width * 0.8 && mark.bounds != CGRect(x: 300, y: 200, width: 60, height: 40), "\(canvas.image.size)")
+        press("u", kVK_ANSI_U, in: editor)
+        check("the same keys bring it back", !state.isSubjectLifted && canvas.image === one && mark.bounds == CGRect(x: 300, y: 200, width: 60, height: 40))
+        press("u", kVK_ANSI_U, [], in: editor)
+        await wait { state.isSubjectLifted }
+        check("the letter alone still works", state.isSubjectLifted)
+        canvas.performUndo()
+        check("undo brings it back too", !state.isSubjectLifted && canvas.image === one && state.canLift)
+        canvas.performRedo()
+        check("and redo takes it away", state.isSubjectLifted)
+        // Closed without its background: the marks are still where they were.
+        editor.window?.close()
+        await RunningWrites.finish()
+        let again = open(one, file)
+        check("the marks are in their places the next time", again.testCanvas.annotations.first?.bounds == CGRect(x: 300, y: 200, width: 60, height: 40), "\(String(describing: again.testCanvas.annotations.first?.bounds))")
+        // Cropped to where nothing is.
+        again.testCanvas.mode = .crop
+        again.testCanvas.setCropSelection(CGRect(x: 700, y: 20, width: 240, height: 400))
+        again.testCanvas.applyCrop()
+        await wait { again.testHasLooked }
+        check("the part without it has nothing to cut out", again.testHasLooked && !again.testState.canLift)
+        again.testCanvas.performUndo()
+        await wait { again.testState.canLift }
+        check("and the whole picture has", again.testState.canLift)
+        again.window?.close()
+
+        let many = open(three), all = many.testCanvas
+        await wait { many.testState.canLift }
+        press("u", kVK_ANSI_U, in: many)
+        await wait { many.testState.isSubjectLifted }
+        check("all three stay, and people can choose", many.testState.toast?.message == "All 3 kept" && many.testState.toast?.action?.title == "Choose", many.testState.toast?.message ?? "")
+        let wide = all.image.size.width
+        many.testState.toast?.action?.run()
+        check("choosing shows the whole picture", all.isPickingActive && all.image === three && many.testState.toast?.action?.title == "Done")
+        let first = all.pickTargets?.first?.rect ?? .zero
+        draw(many, [CGPoint(x: first.midX, y: first.midY)])
+        many.testState.toast?.action?.run()
+        await wait { many.testState.isSubjectLifted }
+        check("only what was chosen stays", many.testState.toast?.message == "2 of 3 kept" && all.image.size.width < wide && !all.isPickingActive, "\(many.testState.toast?.message ?? "") \(wide) \(all.image.size.width)")
+        press("u", kVK_ANSI_U, in: many)
+        press("u", kVK_ANSI_U, in: many)
+        await wait { many.testState.isSubjectLifted }
+        check("and the choice is remembered", many.testState.toast?.message == "2 of 3 kept", many.testState.toast?.message ?? "")
+        many.window?.close()
     }
 
     private static func marks(_ preferences: Preferences) async {

@@ -39,26 +39,33 @@ shortcut it offers to turn that one off.
 
 ## Editor
 
+A letter alone chooses something to draw with. A letter with <kbd>⌘</kbd> does
+something with the picture.
+
 | Shortcut | Action |
 |---|---|
 | <kbd>A</kbd> <kbd>L</kbd> <kbd>R</kbd> <kbd>O</kbd> <kbd>P</kbd> <kbd>T</kbd> <kbd>B</kbd> <kbd>H</kbd> <kbd>N</kbd> | Arrow, Line, Rectangle, Ellipse, Pen, Text, Blur, Highlight, Number |
-| <kbd>⇧</kbd> while drawing | 45° lock for arrows/lines, squares/circles for shapes, axis-locked moves |
 | <kbd>C</kbd> | Crop (<kbd>⏎</kbd> applies) |
-| <kbd>U</kbd> | Remove background |
-| <kbd>Q</kbd> | Open detected QR code |
-| <kbd>F</kbd> | Hide private details (toggle) |
-| <kbd>⇧⏎</kbd> | A new line in a text |
-| <kbd>⌘V</kbd> | Add the copied picture beside this one |
-| <kbd>⌘⌫</kbd> | Throw this screenshot away |
-| <kbd>⌘T</kbd> | Translate in place (toggle) |
-| <kbd>⌘R</kbd> | Live Text selection |
+| <kbd>⌘R</kbd> | Copy text out of the picture |
+| <kbd>⌘U</kbd> | Remove the background, again to bring it back |
+| <kbd>⌘E</kbd> | Edit with AI |
+| <kbd>⌘F</kbd> | Find and hide private details, again to show them |
+| <kbd>⌘T</kbd> | Translate, again for the original |
+| <kbd>⌘O</kbd> | Open the QR code in the picture |
 | <kbd>⌘C</kbd> / <kbd>⌘S</kbd> | Copy / Save |
+| <kbd>⌘V</kbd> | Add the copied picture beside this one |
 | <kbd>⌘Z</kbd> / <kbd>⇧⌘Z</kbd> | Undo / Redo |
 | <kbd>⌘A</kbd> | Select all annotations |
 | <kbd>⌘D</kbd> | Duplicate selection |
-| <kbd>←↑↓→</kbd> | Nudge selection (<kbd>⇧</kbd> for 10 pt) |
+| <kbd>⌘⌫</kbd> | Throw this screenshot away |
 | <kbd>⌘+</kbd> / <kbd>⌘−</kbd> / <kbd>⌘0</kbd> | Zoom in / out / 100% |
+| <kbd>←↑↓→</kbd> | Nudge selection (<kbd>⇧</kbd> for 10 pt) |
+| <kbd>⇧</kbd> while drawing | 45° lock for arrows/lines, squares/circles for shapes, axis-locked moves |
+| <kbd>⇧⏎</kbd> | A new line in a text |
 | <kbd>Esc</kbd> | Deselect → cancel crop/OCR → close |
+
+Until version 0.2.0 three of them were letters alone: <kbd>U</kbd>, <kbd>F</kbd>
+and <kbd>Q</kbd>. These still work.
 
 ## In a video
 The same letters choose the same tools. These are different:

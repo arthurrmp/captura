@@ -1,0 +1,384 @@
+#if DEBUG
+import AppKit
+import Carbon
+
+/// Changing a picture with words, with services that only exist in here.
+@MainActor
+enum AITests {
+    /// Takes the place of the internet in every test run.
+    final class Line: URLProtocol, @unchecked Sendable {
+        struct Answer { var status = 200, body = Data(), seconds = 0.0 }
+        /// Nil: there is no internet.
+        nonisolated(unsafe) static var service: ((URLRequest, [String: Any]) -> Answer)?
+        nonisolated(unsafe) static var asked = 0
+        private var isStopped = false
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func stopLoading() { isStopped = true }
+        override func startLoading() {
+            guard let service = Self.service else { return client!.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)) }
+            Self.asked += 1
+            var body = Data(), piece = [UInt8](repeating: 0, count: 65_536)
+            if let stream = request.httpBodyStream {
+                stream.open()
+                while case let count = stream.read(&piece, maxLength: piece.count), count > 0 { body.append(contentsOf: piece[..<count]) }
+                stream.close()
+            }
+            let answer = service(request, (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:])
+            let started = Date()
+            while !isStopped, Date().timeIntervalSince(started) < answer.seconds { usleep(10_000) }
+            guard !isStopped else { return }
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: answer.status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: answer.body)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    private static func check(_ name: String, _ passed: Bool, _ detail: String = "") { RegressionTests.check(name, passed, detail) }
+    nonisolated private static func json(_ value: Any) -> Data { try! JSONSerialization.data(withJSONObject: value) }
+    private static func wait(_ seconds: Double = 10, until done: () -> Bool) async {
+        for _ in 0..<Int(seconds * 50) where !done() { try? await Task.sleep(for: .milliseconds(20)) }
+    }
+    private static func cgImage(_ image: NSImage) -> CGImage { image.cgImage(forProposedRect: nil, context: nil, hints: nil)! }
+
+    static func run(_ preferences: Preferences) async {
+        frames()
+        problems()
+        await keys()
+        merging()
+        for service in PictureAI.Service.allCases { await editing(service, preferences) }
+        await inTheWay(preferences)
+        Line.service = nil
+        AIKey.shared.remove()
+    }
+
+    // MARK: - What goes out
+
+    private static func frames() {
+        for service in PictureAI.Service.allCases {
+            for (width, height) in [(3456, 2234), (1600, 1000), (240, 160), (900, 2000), (1179, 2556), (6016, 3384), (500, 500), (2400, 900), (90, 60)] {
+                guard let frame = PictureAI.Frame(for: CGSize(width: width, height: height), service, model: "gemini-nano-banana-3") else { check("\(service) takes \(width) x \(height)", false); continue }
+                let canvas = CGRect(x: 0, y: 0, width: frame.width, height: frame.height), area = frame.width * frame.height
+                var isRight = canvas.insetBy(dx: -0.6, dy: -0.6).contains(frame.place) && abs(frame.place.width / frame.place.height - CGFloat(width) / CGFloat(height)) < 0.01
+                    && (frame.place.width > canvas.width - 17 || frame.place.height > canvas.height - 17) && area >= 1_000_000 && area <= 4_300_000
+                if service == .openAI {
+                    isRight = isRight && frame.width % 16 == 0 && frame.height % 16 == 0 && max(frame.width, frame.height) <= 3840 && max(canvas.width / canvas.height, canvas.height / canvas.width) <= 3
+                } else {
+                    let parts = (frame.ratio ?? "").split(separator: ":").compactMap { Double($0) }
+                    isRight = isRight && parts.count == 2 && abs(parts[0] / parts[1] - canvas.width / canvas.height) < 0.01
+                }
+                check("\(service) takes \(width) x \(height)", isRight, "\(frame)")
+            }
+        }
+        check("a very long page is too long", PictureAI.Frame(for: CGSize(width: 1000, height: 14_000), .google, model: "gemini-nano-banana-3") == nil && PictureAI.Frame(for: CGSize(width: 1000, height: 6_000), .openAI, model: "") == nil)
+    }
+
+    private static func problems() {
+        let google = json([["error": ["code": 400, "message": "API key not valid. Please pass a valid API key.", "status": "INVALID_ARGUMENT", "details": [["reason": "API_KEY_INVALID"]]]]])
+        let all: [(String, Int, Data, PictureAI.Problem)] = [
+            ("a wrong key at Google", 400, google, .wrongKey),
+            ("a wrong key at OpenAI", 401, json(["error": ["message": "Incorrect API key provided", "code": "invalid_api_key"]]), .wrongKey),
+            ("no credit at OpenAI", 429, json(["error": ["message": "You exceeded your current quota", "type": "insufficient_quota", "code": "insufficient_quota"]]), .noCredit),
+            ("no credit at Google", 429, json(["error": ["message": "Quota exceeded for metric: generate_content_free_tier_requests, limit: 0", "status": "RESOURCE_EXHAUSTED"]]), .noCredit),
+            ("too many at once", 429, json(["error": ["message": "Rate limit reached", "code": "rate_limit_exceeded"]]), .busy),
+            ("a refusal", 400, json(["error": ["message": "Rejected by the safety system", "code": "moderation_blocked"]]), .refused),
+            ("an account to verify", 403, json(["error": ["message": "Your organization must be verified to use the model"]]), .notVerified),
+            ("a model that is gone", 404, json(["error": ["message": "Model not found", "status": "NOT_FOUND"]]), .modelGone),
+            ("a page that is no answer", 502, Data("<html>".utf8), .busy),
+            ("something new", 400, json(["error": ["message": "Size must be smaller"]]), .other("Size must be smaller")),
+        ]
+        for (name, status, body, problem) in all { check("\(name) is understood", PictureAI.problem(status, body) == problem, "\(PictureAI.problem(status, body))") }
+    }
+
+    private static let googleKey = "AIzaTestTestTestTestTestTestTestTest1a2B", openAIKey = "sk-test-0123456789abcdefXyZ9"
+
+    private static func models(_ service: PictureAI.Service) -> Data {
+        service == .google
+            ? json(["models": [["name": "models/gemini-3-flash", "displayName": "Gemini 3 Flash"], ["name": "models/gemini-nano-banana-3", "displayName": "Nano Banana 3"], ["name": "models/gemini-3-pro-image", "displayName": "Nano Banana Pro"]]])
+            : json(["data": [["id": "gpt-6", "created": 9], ["id": "gpt-image-2.5-flare", "created": 1], ["id": "gpt-image-2.6-sunburst", "created": 3], ["id": "gpt-image-2.6-sunburst-2026-10-01", "created": 3]]])
+    }
+
+    private static func keys() async {
+        let key = AIKey.shared
+        check("without a key nothing is set up", key.kept == nil)
+        check("a key says whose it is", PictureAI.Service(key: googleKey) == .google && PictureAI.Service(key: openAIKey) == .openAI && PictureAI.Service(key: "my password 12345678") == nil)
+        Line.service = nil
+        var problem: PictureAI.Problem?
+        do { try await key.use(googleKey, of: .google) } catch { problem = error as? PictureAI.Problem }
+        check("no internet is not a wrong key", problem == .offline && key.kept == nil)
+        nonisolated(unsafe) var seen: URLRequest?
+        Line.service = { request, _ in seen = request; return .init(body: models(.google)) }
+        try? await key.use("  \(googleKey)\n", of: .google)
+        let read = try? await key.read()
+        check("a good key is kept", read == googleKey && key.kept?.ending == "1a2B" && key.kept?.models.map(\.title) == ["Nano Banana 3", "Nano Banana Pro"] && key.model == "gemini-nano-banana-3", "\(String(describing: key.kept))")
+        check("the key is in a header, and never in the address", seen?.value(forHTTPHeaderField: "x-goog-api-key") == googleKey && seen?.url?.absoluteString.contains("AIza") == false)
+        check("the settings do not have the key", UserDefaults.captura.data(forKey: "aiKey").map { !String(decoding: $0, as: UTF8.self).contains("AIzaTest") } == true)
+        key.model = "gemini-3-pro-image"
+        Line.service = { _, _ in .init(status: 400, body: json([["error": ["details": [["reason": "API_KEY_INVALID"]]]]])) }
+        problem = nil
+        do { try await key.use("AIzaWrongWrongWrongWrongWrongWrongWrong", of: .google) } catch { problem = error as? PictureAI.Problem }
+        let still = try? await key.read()
+        check("a wrong key does not replace a good one", problem == .wrongKey && still == googleKey && key.model == "gemini-3-pro-image")
+        Line.service = { _, _ in .init(body: models(.openAI)) }
+        try? await key.use(openAIKey, of: .openAI)
+        check("a key from the other service takes its place", key.kept?.service == .openAI && key.kept?.models.map(\.id) == ["gpt-image-2.6-sunburst", "gpt-image-2.5-flare"] && key.model == "gpt-image-2.6-sunburst", "\(String(describing: key.kept))")
+        key.remove()
+        let gone = try? await key.read()
+        check("a removed key is gone", key.kept == nil && gone == nil)
+    }
+
+    // MARK: - What comes back
+
+    /// As a service does it: everything painted again, a little smaller and a
+    /// little warmer, and something new at `place` (from 0 to 1, from the top).
+    nonisolated private static func painted(_ image: CGImage, _ place: CGRect?) -> CGImage {
+        let width = Int(Double(image.width) * 0.82), height = Int(Double(image.height) * 0.82)
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: ImageEncoder.sRGB, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        context.setFillColor(CGColor(srgbRed: 1, green: 0.8, blue: 0.5, alpha: 0.02))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        if let place {
+            context.setFillColor(CGColor(srgbRed: 0.1, green: 0.6, blue: 0.2, alpha: 1))
+            context.fill(CGRect(x: place.minX * CGFloat(width), y: (1 - place.maxY) * CGFloat(height), width: place.width * CGFloat(width), height: place.height * CGFloat(height)))
+        }
+        return context.makeImage()!
+    }
+
+    /// The color in the middle of `place`, from 0 to 1 and from the top.
+    private static func color(_ image: CGImage, _ x: CGFloat, _ y: CGFloat) -> [UInt8] {
+        let bytes = RegressionTests.pixels(image), at = (Int(y * CGFloat(image.height)) * image.width + Int(x * CGFloat(image.width))) * 4
+        return Array(bytes[at..<(at + 4)])
+    }
+    private static func isGreen(_ color: [UInt8]) -> Bool { color[1] > 120 && color[0] < 70 && color[2] < 90 && color[3] == 255 }
+
+    private static func same(_ one: CGImage, _ other: CGImage) -> Double {
+        let a = RegressionTests.pixels(one), b = RegressionTests.pixels(other)
+        guard a.count == b.count else { return 0 }
+        return Double(stride(from: 0, to: a.count, by: 4).reduce(0) { $0 + (a[$1] == b[$1] && a[$1 + 1] == b[$1 + 1] && a[$1 + 2] == b[$1 + 2] && a[$1 + 3] == b[$1 + 3] ? 1 : 0) }) / Double(a.count / 4)
+    }
+
+    private static func merging() {
+        let page = cgImage(SamplePicture.page), whole = CGRect(x: 0, y: 0, width: 1, height: 1), place = CGRect(x: 0.1, y: 0.7, width: 0.12, height: 0.1)
+        let merged = PictureMerge.put(painted(page, place), over: page, seen: page, place: whole, keepsShape: false)
+        check("what changed is new", merged.map { isGreen(color($0, 0.16, 0.75)) } == true)
+        check("the rest keeps its own pixels", merged.map { same($0, page) > 0.96 } == true, "\(merged.map { same($0, page) } ?? 0)")
+        check("a picture that was only painted again is no change", PictureMerge.put(painted(page, nil), over: page, seen: page, place: whole, keepsShape: false) == nil)
+        // The same answer, but with a little cut off on all sides, and more at the left.
+        let service = painted(page, place), cut = service.cropping(to: CGRect(x: 14, y: 5, width: service.width - 20, height: service.height - 9))!
+        let moved = PictureMerge.put(cut, over: page, seen: page, place: whole, keepsShape: false)
+        check("an answer that is shifted is laid in its place", moved.map { isGreen(color($0, 0.16, 0.75)) && same($0, page) > 0.95 } == true, "\(moved.map { same($0, page) } ?? 0)")
+        let pale = RegressionTests.canvas(1600, 1000) { context in
+            context.draw(page, in: CGRect(x: 0, y: 0, width: 1600, height: 1000))
+            context.setFillColor(CGColor(gray: 1, alpha: 1))
+            context.fill(CGRect(x: 100, y: 710, width: 500, height: 40))
+        }
+        let words = PictureMerge.put(painted(pale, nil), over: page, seen: page, place: whole, keepsShape: false)
+        check("grey words can go away", words.map { same($0, page) < 0.999 && same($0, page) > 0.97 } == true, "\(words.map { same($0, page) } ?? -1)")
+        let most = PictureMerge.put(painted(page, CGRect(x: 0, y: 0, width: 1, height: 0.8)), over: page, seen: page, place: whole, keepsShape: false)
+        check("a new picture is taken as a whole", most.map { same($0, page) < 0.3 && isGreen(color($0, 0.5, 0.4)) } == true)
+        // A window with its shadow: round corners, and nothing around them.
+        let shot = RegressionTests.canvas(800, 600, alpha: true) { context in
+            context.setShadow(offset: CGSize(width: 0, height: -10), blur: 30, color: CGColor(gray: 0, alpha: 0.5))
+            context.setFillColor(CGColor(gray: 0.9, alpha: 1))
+            context.addPath(CGPath(roundedRect: CGRect(x: 80, y: 80, width: 640, height: 440), cornerWidth: 20, cornerHeight: 20, transform: nil))
+            context.fillPath()
+        }
+        let all = PictureMerge.put(painted(shot, whole), over: shot, seen: shot, place: whole, keepsShape: true)
+        check("a window keeps its shape and its shadow", all.map { isGreen(color($0, 0.5, 0.5)) && color($0, 0.02, 0.02) == color(shot, 0.02, 0.02) && color($0, 0.5, 0.88) == color(shot, 0.5, 0.88) } == true)
+        let open = PictureMerge.put(painted(shot, whole), over: shot, seen: shot, place: whole, keepsShape: false)
+        check("a cut-out can get a new background", open.map { isGreen(color($0, 0.02, 0.02)) } == true)
+    }
+
+    // MARK: - In the editor
+
+    nonisolated private static func picture(in body: [String: Any]) -> CGImage? {
+        let words = (body["input"] as? [[String: Any]])?.first?["data"] as? String
+            ?? ((body["images"] as? [[String: Any]])?.first?["image_url"] as? String)?.components(separatedBy: "base64,").last
+        return words.flatMap { Data(base64Encoded: $0) }.flatMap { NSBitmapImageRep(data: $0)?.cgImage }
+    }
+
+    nonisolated private static func answer(_ image: CGImage) -> Data {
+        let file = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!.base64EncodedString()
+        return json([
+            "status": "completed", "steps": [["type": "thought", "content": []], ["type": "model_output", "content": [["type": "text", "text": "Here"], ["type": "image", "mime_type": "image/png", "data": file]]]],
+            "data": [["b64_json": file]],
+        ])
+    }
+
+    private static func toolKey(_ letter: String, _ code: Int, _ modifiers: NSEvent.ModifierFlags = .command) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0, context: nil, characters: letter, charactersIgnoringModifiers: letter, isARepeat: false, keyCode: UInt16(code))!
+    }
+
+    /// For the gallery: the button of the sample page gets another color.
+    static func paintsButton() {
+        Line.service = { _, body in .init(body: picture(in: body).map { answer(painted($0, CGRect(x: 0.75, y: 0.635, width: 0.175, height: 0.08))) } ?? Data(), seconds: 2) }
+    }
+
+    static func setUp(_ service: PictureAI.Service) async {
+        Line.service = { _, _ in .init(body: models(service)) }
+        try? await AIKey.shared.use(service == .google ? googleKey : openAIKey, of: service)
+    }
+
+    private static func editing(_ service: PictureAI.Service, _ preferences: Preferences) async {
+        await setUp(service)
+        // Black and white stripes in the left half are the secret.
+        let secret = NSImage(cgImage: RegressionTests.canvas(800, 500) { context in
+            context.setFillColor(CGColor(gray: 0.85, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 800, height: 500))
+            for x in stride(from: 40, to: 200, by: 8) {
+                context.setFillColor(CGColor(gray: x % 16 == 0 ? 0 : 1, alpha: 1))
+                context.fill(CGRect(x: x, y: 200, width: 8, height: 100))
+            }
+        }, size: NSSize(width: 400, height: 250))
+        /// The most that two neighbors differ where the secret is.
+        func readable(_ image: CGImage?, _ area: CGRect) -> Int {
+            guard let image else { return 255 }
+            let bytes = RegressionTests.pixels(image), row = Int(area.midY * CGFloat(image.height)) * image.width
+            let values = (Int(area.minX * CGFloat(image.width))..<Int(area.maxX * CGFloat(image.width))).map { Int(bytes[(row + $0) * 4]) }
+            return zip(values, values.dropFirst(4)).map { abs($0 - $1) }.max() ?? 255
+        }
+        let area = CGRect(x: 0.07, y: 0.45, width: 0.16, height: 0.1)
+
+        let box = RegressionTests.RecentsBox(), history = box.history, item = history.record(Capture(image: secret, source: "Bank"))!
+        func open(_ item: HistoryItem) -> EditorWindowController {
+            let editor = EditorWindowController(image: history.image(for: item)!, ocrService: OCRService(), preferences: preferences, documentURL: history.documentURL(for: item), shadowMargin: history.shadowMargin(of: item), copiesOnOpen: false)
+            history.follow(editor, of: item)
+            editor.window?.layoutIfNeeded()
+            return editor
+        }
+        let editor = open(item), canvas = editor.testCanvas, state = editor.testState
+        canvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 10, y: 90, width: 100, height: 70), color: .black))
+        let arrow = ArrowAnnotation(start: CGPoint(x: 200, y: 40), end: CGPoint(x: 260, y: 60), color: .systemRed, strokeWidth: 4)
+        canvas.addAnnotation(arrow)
+
+        nonisolated(unsafe) var sent: (request: URLRequest, body: [String: Any], picture: CGImage?)?
+        // Something new at the right, on the canvas of the service.
+        Line.service = { request, body in
+            let picture = picture(in: body)
+            sent = (request, body, picture)
+            return .init(body: picture.map { answer(painted($0, CGRect(x: 0.7, y: 0.4, width: 0.15, height: 0.2))) } ?? Data(), seconds: 0.4)
+        }
+        _ = editor.testKey(toolKey("e", kVK_ANSI_E))
+        check("\(service): \u{2318}E asks what should change", state.askShown && !state.asksForKey)
+        state.askShown = false
+        let before = canvas.image, count = canvas.annotations.count
+        editor.change("Add a green box")
+        check("\(service): people see that it goes on, and can cancel", state.toast?.message == "\(service.name) is changing the picture\u{2026}" && state.toast?.action?.title == "Cancel")
+        state.showToast(icon: "checkmark", "Something else", seconds: 0.05)
+        await wait(1) { state.toast?.message != "Something else" }
+        check("\(service): also after another message", state.toast?.action?.title == "Cancel")
+        await wait { canvas.image !== before }
+        check("\(service): the changed picture is there", canvas.image !== before && canvas.image.size == before.size && cgImage(canvas.image).width == 800 && isGreen(color(cgImage(canvas.image), 0.775, 0.5)), "\(state.toast?.message ?? "")")
+        let kept = same(cgImage(canvas.image), cgImage(before))
+        check("\(service): the rest is as it was", kept > 0.9, "\(kept)")
+        check("\(service): the marks are still marks", canvas.annotations.count == count && arrow.startPoint == CGPoint(x: 200, y: 40) && state.standing == nil)
+        // What went out.
+        let words = service == .google ? ((sent?.body["input"] as? [[String: Any]])?.last?["text"] as? String) : sent?.body["prompt"] as? String
+        check("\(service): the words are asked", words?.contains("Add a green box") == true)
+        check("\(service): what is covered goes out covered", readable(cgImage(secret), area) > 200 && readable(sent?.picture, area) < 12, "\(readable(sent?.picture, area))")
+        check("\(service): the arrow stays here", sent?.picture.map { image in
+            let bytes = RegressionTests.pixels(image)
+            return !stride(from: 0, to: bytes.count, by: 4).contains { Int(bytes[$0]) - Int(bytes[$0 + 1]) > 60 }
+        } == true)
+        check("\(service): it is asked not to store the picture", sent?.body["store"] as? Bool == false)
+        if service == .google {
+            check("google gets the picture at the right address", sent?.request.url?.absoluteString == "https://generativelanguage.googleapis.com/v1beta/interactions" && sent?.request.value(forHTTPHeaderField: "x-goog-api-key") == googleKey)
+        } else {
+            check("openAI gets a size that it can make", sent?.body["size"] as? String == sent?.picture.map { "\($0.width)x\($0.height)" } && sent?.request.value(forHTTPHeaderField: "Authorization") == "Bearer \(openAIKey)")
+        }
+
+        // Recents: the changed one, and the one from before beside it.
+        await wait { history.items.count == 2 && NSImage(contentsOf: item.url).map { isGreen(color(cgImage($0), 0.775, 0.5)) } == true }
+        let original = history.items.last
+        check("\(service): the original stays in Recents", history.items.first?.id == item.id && original?.id == item.id.replacingOccurrences(of: ".png", with: " original.png"), "\(history.items.map(\.id))")
+        check("\(service): with its covers", original.flatMap(history.finished).map { readable(cgImage($0), area) < 12 && !isGreen(color(cgImage($0), 0.775, 0.5)) } == true)
+        canvas.performUndo()
+        check("\(service): undo brings the old one back", canvas.image === before && canvas.annotations.count == count)
+        await wait { history.items.count == 1 && NSImage(contentsOf: item.url).map { !isGreen(color(cgImage($0), 0.775, 0.5)) } == true }
+        await RunningWrites.finish()
+        check("\(service): and then there is only one again", history.items.count == 1 && box.names(box.directory).filter { $0.contains("original") }.isEmpty, "\(box.left)")
+        canvas.performRedo()
+        // Closed before anything was written.
+        editor.window?.close()
+        await RunningWrites.finish()
+        await wait { history.items.count == 2 }
+        check("\(service): redo and close: both are there", history.items.count == 2 && history.finished(item).map { isGreen(color(cgImage($0), 0.775, 0.5)) && readable(cgImage($0), area) < 12 } == true, "\(history.items.map(\.id))")
+        let again = open(item)
+        check("\(service): the marks can still be moved the next time", again.testCanvas.annotations.count == count && isGreen(color(cgImage(again.testCanvas.image), 0.775, 0.5)))
+        again.window?.close()
+        AIKey.shared.remove()
+    }
+
+    /// Everything that can come between.
+    private static func inTheWay(_ preferences: Preferences) async {
+        func open() -> EditorWindowController {
+            let editor = EditorWindowController(image: SamplePicture.page, ocrService: OCRService(), preferences: preferences, copiesOnOpen: false)
+            editor.window?.layoutIfNeeded()
+            return editor
+        }
+        let editor = open(), state = editor.testState, image = editor.testCanvas.image
+        _ = editor.testKey(toolKey("e", kVK_ANSI_E))
+        check("without a key it asks for one", state.askShown && state.asksForKey)
+        state.askShown = false
+        editor.change("Something")
+        check("and nothing is sent", state.toast == nil)
+
+        await setUp(.google)
+        func ask(_ status: Int, _ body: Data, seconds: Double = 0) async -> String {
+            Line.service = { _, _ in .init(status: status, body: body, seconds: seconds) }
+            state.hideToast()
+            editor.change("Something")
+            await wait { state.toast?.icon != EditorState.Toast.busy }
+            return state.toast?.message ?? ""
+        }
+        var said = await ask(400, json([["error": ["details": [["reason": "API_KEY_INVALID"]]]]]))
+        check("a key that stopped working can be changed at once", said == "Google does not accept the key" && state.toast?.action?.title == "New key", said)
+        state.toast?.action?.run()
+        check("with the form for it", state.askShown && state.asksForKey)
+        state.askShown = false
+        said = await ask(402, json(["error": ["status": "payment_required"]]))
+        check("no credit is said", said == "There is no credit left at Google" && state.toast?.action?.title == "Open Google", said)
+        said = await ask(200, json(["status": "completed", "steps": [["type": "model_output", "content": [["type": "text", "text": "I cannot"]]]]]))
+        check("an answer without a picture is said", said.hasPrefix("Google sent no picture back"), said)
+        said = await ask(200, json(["status": "failed", "errors": [["code": "image_safety", "message": "No"]]]))
+        check("a refusal is said", said.hasPrefix("Google does not want"), said)
+        Line.service = nil
+        state.hideToast()
+        editor.change("Something")
+        await wait { state.toast?.icon != EditorState.Toast.busy }
+        check("no internet is said", state.toast?.message == "Could not reach Google. Is there internet?", state.toast?.message ?? "")
+        check("after all this the picture is the same", editor.testCanvas.image === image && state.standing == nil)
+
+        Line.service = { _, body in .init(body: picture(in: body).map { answer(painted($0, CGRect(x: 0.1, y: 0.7, width: 0.1, height: 0.1))) } ?? Data(), seconds: 1) }
+        editor.change("Something")
+        try? await Task.sleep(for: .milliseconds(300))
+        state.toast?.action?.run()
+        check("cancel says so", state.toast?.message == "Canceled")
+        try? await Task.sleep(for: .seconds(1.2))
+        check("and nothing comes afterwards", editor.testCanvas.image === image && state.standing == nil)
+        editor.change("Something")
+        editor.testCanvas.mode = .crop
+        editor.testCanvas.setCropSelection(CGRect(x: 40, y: 40, width: 300, height: 200))
+        editor.testCanvas.applyCrop()
+        let cropped = editor.testCanvas.image
+        check("a crop meanwhile stops it, and it says why", state.toast?.message.hasPrefix("Stopped") == true && state.standing == nil, state.toast?.message ?? "")
+        try? await Task.sleep(for: .seconds(1.4))
+        check("the crop stays", editor.testCanvas.image === cropped)
+        // The crop counts: only what is shown goes out, and is what comes back.
+        editor.change("Something")
+        await wait { editor.testCanvas.image !== cropped }
+        check("a cropped picture can be changed", editor.testCanvas.image !== cropped && editor.testCanvas.image.size == cropped.size && editor.testCanvas.capture === editor.testCanvas.image)
+        editor.testCanvas.performUndo()
+        editor.testCanvas.performUndo()
+        check("and undo goes back through all of it", editor.testCanvas.image === image && editor.testCanvas.capture === image)
+        editor.change("Something")
+        weak var closed = editor
+        editor.window?.close()
+        try? await Task.sleep(for: .seconds(1.4))
+        check("closing the window stops it", closed.map { $0.testCanvas.image === image } ?? true)
+        AIKey.shared.remove()
+    }
+}
+#endif

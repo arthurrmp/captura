@@ -16,8 +16,8 @@ enum TextHelper {
         /// known, or only building the reader.
         case lines, details, check, prepare
         /// These answer at once. `places` is where the QR codes are, for the
-        /// editor.
-        case quickLines, quickDetails, codes, places, faces
+        /// editor, and `things` what its background can be taken away from.
+        case quickLines, quickDetails, codes, places, faces, things
     }
     /// Not the fault of the reader.
     struct Stopped: Error { var hasStarted = true }
@@ -52,6 +52,7 @@ enum TextHelper {
             case .codes: answer = try JSONEncoder().encode(OCRService.codes(in: received(words, index).picture))
             case .places: answer = try JSONEncoder().encode(OCRService.places(ofCodesIn: received(words, index).picture))
             case .faces: answer = try JSONEncoder().encode(PrivateDetails.faces(in: received(words, index).picture))
+            case .things: answer = try PropertyListEncoder.binary.encode(PictureThings.look(at: received(words, index).picture))
             }
             try FileHandle.standardOutput.write(contentsOf: mark + answer)
             exit(0)
@@ -72,6 +73,11 @@ enum TextHelper {
     static func details(in page: TextPage) async throws -> PrivateDetails.Found { try JSONDecoder().decode(PrivateDetails.Found.self, from: await run(.details, page)) }
     static func places(ofCodesIn page: TextPage) async throws -> [FoundCode] {
         try await Task.detached(priority: .utility) { try now(.places, page) { try OCRService.places(ofCodesIn: page.picture) } }.value
+    }
+    static func things(in page: TextPage) async throws -> PictureThings {
+        try await Task.detached(priority: .userInitiated) {
+            do { return try PropertyListDecoder().decode(PictureThings.self, from: answer(.things, page)) } catch let problem as Stopped where !problem.hasStarted { return try PictureThings.look(at: page.picture) }
+        }.value
     }
     static func isHealthy() async -> Bool { (try? await run(.check)) != nil }
 
@@ -198,6 +204,15 @@ enum TextHelper {
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
         (text as NSString).draw(in: NSRect(x: 30, y: 10, width: 1_250, height: 880), withAttributes: [.font: NSFont.systemFont(ofSize: 20)])
         return context.makeImage()
+    }
+}
+
+private extension PropertyListEncoder {
+    /// For what is mostly bytes: JSON would write them as text.
+    static var binary: PropertyListEncoder {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        return encoder
     }
 }
 

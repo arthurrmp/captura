@@ -144,6 +144,12 @@ Never put squarish corners on a one-row glass bar.
   can be dragged.
 - **A picture that fits stays in the middle.** Only a larger one scrolls, and it stops
   when its edge is in sight (`ScrollRange`).
+- **A letter draws, ⌘ with a letter does something.** The tools at the bottom are single
+  letters. Everything in the toolbar has ⌘, and its hint shows it. No exceptions.
+- **A button is lit only when it can do something.** "Remove background" looks for people
+  and things while the editor opens (`lookAhead`), so it knows, and then it is instant. It
+  keeps all of them and offers "Choose", instead of asking first.
+- **What should stay stands in the light** when somebody chooses, and the rest is dark.
 - **The dot is about the chosen tool.** For covers it shows the blur sign or the
   solid color, and its popover starts with Blur.
 - **A cover is a cover.** Whatever reads the picture reads
@@ -157,6 +163,8 @@ Never put squarish corners on a one-row glass bar.
 
 ## Promises
 
+- **No picture leaves this Mac by itself.** Only editing with AI sends one, when somebody asks
+  for a change (see above).
 - **The untouched original never leaves the app.** Everything that hands out a
   picture uses `HistoryService.finished(_:)` or `exportURL(for:)`, and stops with a
   message when that is nil. An edit that the marks cannot store sets
@@ -191,6 +199,24 @@ Never put squarish corners on a one-row glass bar.
 - **An update never takes away what people have.** `--only old` in the gallery
   checks a copy of a real Recents folder.
 - **Less motion** (`Design.reducesMotion`): short fades only.
+
+## Editing with AI
+
+- **The person's own key, or nothing.** `PictureAI` is the only code that sends a picture
+  anywhere. Without a key (`AIKey`) it cannot, and the popover asks for one with where to
+  get it and who is paid. The key is in the keychain, never in the settings or in an address.
+- **One question: "What should change?"** No sliders and no list of models there. The model
+  is in Settings. The popover says every time where the picture goes.
+- **It goes out covered, and without the marks.** Arrows and text stay here and stay marks.
+- **Only what changed comes in** (`PictureMerge`). A service paints everything again, a little
+  softer. So the answer is laid on the picture exactly, and what looks the same keeps its
+  own pixels.
+- **The original stays.** A change is one step to undo, and the picture from before gets its
+  own place in Recents ("... original"), which goes away again when the change is undone.
+- **Waiting has a Cancel**, and people can go on drawing meanwhile. Cropping stops it.
+- **A problem says whose it is and what to do**: a new key, credit, other words. It never says
+  "Error".
+- **Tests have their own service** (`AITests.Line`), so that no test can cost money.
 
 ## Type
 

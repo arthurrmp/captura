@@ -220,6 +220,8 @@ private struct GeneralPage: View {
     @State private var usedBytes = 0
     @ObservedObject var preferences: Preferences
     @ObservedObject private var updates = Updates.shared
+    @ObservedObject private var key = AIKey.shared
+    @State private var asksForKey = false
 
     private static let languages = [
         ("auto", "The language of this Mac"), ("en", "English"), ("pt-BR", "Portugu\u{00EA}s (Brasil)"),
@@ -263,6 +265,22 @@ private struct GeneralPage: View {
             SettingsGroup(title: "Translation") {
                 SettingsRow(title: "Default language", detail: "For Translate, until you choose another there.") {
                     InkMenu(label: "Default language", options: Self.languages, selection: $preferences.translationTarget)
+                }
+            }
+            SettingsGroup(title: "Edit with AI") {
+                if let kept = key.kept {
+                    SettingsRow(title: "Your key from \(kept.service.name)", detail: "Ends in \(kept.ending). It is in the keychain of this Mac.") {
+                        Button("Remove", action: key.remove).buttonStyle(.quiet)
+                    }
+                    SettingsRow(title: "Model", detail: "A better one can cost more.") {
+                        InkMenu(label: "Model", options: kept.models.map { ($0.id, $0.title) }, selection: $key.model)
+                    }
+                } else {
+                    SettingsRow(title: "Your own key", detail: "For changing pictures with your words. Without a key, no picture leaves this Mac.") {
+                        Button("Add a key\u{2026}") { asksForKey = true }
+                            .buttonStyle(.quiet)
+                            .popover(isPresented: $asksForKey, arrowEdge: .bottom) { AIKeyForm { asksForKey = false }.padding(14).frame(width: 300) }
+                    }
                 }
             }
         }

@@ -51,15 +51,16 @@ The full list. For a short tour, see the [start page](../README.md).
 - **Annotations**: arrow, line, rectangle, ellipse, pen, text, blur, highlight, and numbered badges, all with soft drop shadows. Each tool remembers its color and thickness
 - **Everything stays editable**: a drag always draws, a click selects what is there
 - **Covers**: blur something, or pick a color to put a solid cover over it. The blur gets stronger with the size of the area. Use a solid cover for passwords and keys: nothing of the original is in it. Copy text, Translate and the QR check never see what is covered
-- **Hide private details** (<kbd>F</kbd>): puts solid covers over emails (also cut off, in links and in a translation), phone numbers, card and bank account numbers and long keys, and blurs faces, all on your Mac. Most of it is covered at once, the rest a moment later. It cannot find everything, so please check the rest, and it says so when something could not be read
+- **Hide private details** (<kbd>⌘F</kbd>): puts solid covers over emails (also cut off, in links and in a translation), phone numbers, card and bank account numbers and long keys, and blurs faces, all on your Mac. Most of it is covered at once, the rest a moment later. It cannot find everything, so please check the rest, and it says so when something could not be read
 - **Two pictures in one**: paste a picture or drop one on the open editor, on the side where you want it
 - **Curved arrows**: drag the middle of an arrow to bend it, and drag it back to make it straight
 - **A canvas that grows**: draw past the edge and the picture gets larger, in the color of its own border, so it looks like the page simply continues
 - **Crop** with rule-of-thirds grid, <kbd>⏎</kbd> applies, fully undoable
 - **Copy text**: <kbd>⌘R</kbd> shows the text in the picture; drag over exactly what you want to copy
 - **Export backgrounds**: wrap the capture in a flat color or gradient with padding, rounded corners, and a soft shadow, ready for posting
-- **Remove background** (<kbd>U</kbd>): cuts out a person or a thing, on your Mac, and leaves the rest see-through. Goes well with a new background
-- **QR aware**: captures containing a QR code get an Open button (<kbd>Q</kbd>) that launches links or copies the payload
+- **Remove background** (<kbd>⌘U</kbd>): cuts out the people and things in the picture at once, on your Mac, and leaves the rest see-through. Press Choose to keep only some of them. The button is only lit when there is something to cut out. Goes well with a new background
+- **Edit with AI** (<kbd>⌘E</kbd>): write what should change, for example "Remove the car". Google or OpenAI does it, with a key of your own, and you pay them directly, a few cents for each picture. Only what changed is taken over: everything else keeps its own pixels, and arrows and text stay as they are. The original stays in Recents. The picture goes to that service, always with your covers on it. Without a key nothing is ever sent. The key is in the keychain of your Mac (Settings, General)
+- **QR aware**: captures containing a QR code get an Open button (<kbd>⌘O</kbd>) that launches links or copies the payload
 - **Translate in place** (<kbd>⌘T</kbd>): the text of the picture is translated on your Mac and takes the place of the original, in the same size and colors. Press again to go back. The translated text is on the clipboard too
 - Undo and redo for everything, also for a crop
 

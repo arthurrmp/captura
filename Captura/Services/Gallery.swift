@@ -17,6 +17,7 @@ enum Gallery {
     private static var folder = URL(fileURLWithPath: "/tmp")
     private static var backdrop: NSWindow?
     private static var only: Set<String> = []
+    private(set) static var isForReadme = false
     fileprivate static let floor = Int(CGWindowLevelForKey(.minimumWindow)) + 10
 
     static func run(_ state: AppState, folder: URL) async {
@@ -32,6 +33,7 @@ enum Gallery {
         keepWindowsBehindTheDesktop()
         // Only by name, and then nothing else: the pictures of README.md.
         if only.contains("readme") {
+            isForReadme = true
             return await readme(state)
         }
         showBackdrop()
@@ -57,6 +59,8 @@ enum Gallery {
         }
         if wants("editor") { await editor(state) }
         if wants("covers") { await covers(state) }
+        if wants("lift") { await lift(state) }
+        if wants("ask") { await ask(state) }
         if wants("marks") { await marks(state) }
         if wants("look") { await look(state) }
         if wants("scrolling") { await scrolling(state) }
@@ -460,6 +464,95 @@ enum Gallery {
         framed.window?.close()
     }
 
+    /// Changing a picture with words: the key, the question, waiting, the
+    /// result, and a problem. The service is in `AITests`.
+    private static func ask(_ state: AppState) async {
+        let editor = EditorWindowController(image: SamplePicture.page, ocrService: OCRService(), preferences: state.preferences, copiesOnOpen: false), look = editor.testState
+        editor.window?.setContentSize(NSSize(width: 1080, height: 700))
+        editor.showWindow(nil)
+        guard let window = editor.window else { return }
+        func picture(_ name: String) async {
+            await wait(0.7)
+            await self.picture("ask-\(name)", around: window.frame.insetBy(dx: -40, dy: -40))
+        }
+        await wait(0.6)
+        editor.askForChange()
+        await picture("1-key")
+        look.askShown = false
+        await AITests.setUp(.google)
+        editor.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 170, y: 78, width: 104, height: 28)))
+        editor.testCanvas.addAnnotation(ArrowAnnotation(start: CGPoint(x: 216, y: 176), end: CGPoint(x: 357, y: 163), color: .systemRed, strokeWidth: 4))
+        editor.testCanvas.deselectAll()
+        await wait(0.4)
+        editor.askForChange()
+        await picture("2-question")
+        look.askWords = "Make the button green"
+        await picture("3-words")
+        look.askShown = false
+        AITests.paintsButton()
+        await wait(0.4)
+        editor.change(look.askWords)
+        await picture("4-waiting")
+        for _ in 0..<200 where look.toast?.icon == EditorState.Toast.busy { await wait(0.05) }
+        await picture("5-done")
+        AITests.Line.service = { _, _ in .init(status: 402, body: Data(#"{"error":{"status":"payment_required"}}"#.utf8)) }
+        editor.change("Something")
+        await wait(0.3)
+        await picture("6-credit")
+        window.setContentSize(NSSize(width: 640, height: 440))
+        await picture("7-small")
+        editor.window?.close()
+        for name in ["with", "without"] {
+            if name == "without" { AIKey.shared.remove() }
+            let page = settings(state, tab: 0)
+            page.setFrameOrigin(NSPoint(x: 200, y: 200))
+            page.orderFrontRegardless()
+            await wait(0.8)
+            func scroll(_ view: NSView) {
+                if let view = view as? NSScrollView, let all = view.documentView { all.scroll(NSPoint(x: 0, y: all.isFlipped ? all.frame.height : 0)) }
+                view.subviews.forEach(scroll)
+            }
+            page.contentView.map(scroll)
+            await wait(0.6)
+            await self.picture("ask-settings-\(name)", around: page.frame.insetBy(dx: -40, dy: -40))
+            page.close()
+        }
+        AIKey.shared.remove()
+    }
+
+    /// Without the background: one thing, several, and choosing.
+    private static func lift(_ state: AppState) async {
+        for names in [["Parrot"], ["Owl", "Penguin", "Zebra"]] {
+            guard let image = SpeedTests.animals(names, NSSize(width: 960, height: 600)) else { return print("no pictures of animals on this Mac") }
+            let editor = EditorWindowController(image: image, ocrService: OCRService(), preferences: state.preferences, copiesOnOpen: false), look = editor.testState
+            editor.window?.setContentSize(NSSize(width: 1080, height: 700))
+            editor.showWindow(nil)
+            for _ in 0..<200 where !look.canLift { await wait(0.05) }
+            func picture(_ name: String) async {
+                await wait(0.6)
+                if let window = editor.window { await self.picture("lift-\(names.count)-\(name)", around: window.frame.insetBy(dx: -40, dy: -40)) }
+            }
+            await picture("before")
+            editor.liftSubject()
+            for _ in 0..<200 where !look.isSubjectLifted { await wait(0.02) }
+            await picture("after")
+            if names.count > 1 {
+                look.toast?.action?.run()
+                let canvas = editor.testCanvas
+                if let second = canvas.pickTargets?.last?.rect {
+                    for (type, act) in [(NSEvent.EventType.leftMouseDown, canvas.mouseDown), (.leftMouseUp, canvas.mouseUp)] {
+                        NSEvent.mouseEvent(
+                            with: type, location: canvas.convert(CGPoint(x: second.midX, y: second.midY), to: nil), modifierFlags: [], timestamp: 0,
+                            windowNumber: editor.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                        ).map(act)
+                    }
+                }
+                await picture("choose")
+            }
+            editor.window?.close()
+        }
+    }
+
     /// The pictures at the top of README.md: the tools at work, nothing in the way.
     private static func readme(_ state: AppState) async {
         func look(_ name: String, _ window: NSWindow) async { await picture(name, around: window.frame.insetBy(dx: -40, dy: -40)) }
@@ -500,8 +593,8 @@ enum Gallery {
         editor.window?.setContentSize(NSSize(width: 1080, height: 700))
         editor.showWindow(nil)
         await wait(0.8)
-        let arrow = ArrowAnnotation(start: CGPoint(x: 216, y: 176), end: CGPoint(x: 330, y: 166), color: .systemRed, strokeWidth: 4)
-        arrow.midPoint = CGPoint(x: 272, y: 185)
+        let arrow = ArrowAnnotation(start: CGPoint(x: 216, y: 176), end: CGPoint(x: 357, y: 163), color: .systemRed, strokeWidth: 4)
+        arrow.midPoint = CGPoint(x: 284, y: 186)
         editor.testCanvas.addAnnotations([
             HighlightAnnotation(bounds: CGRect(x: 55, y: 267, width: 202, height: 25), color: .systemYellow),
             PenAnnotation(points: (0...40).map { step in
@@ -586,7 +679,7 @@ enum Gallery {
             return CGPoint(x: all.minX + x * all.width, y: all.maxY - y * all.height)
         }
         func area(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect { CGRect(origin: place(x, y + height), size: CGSize(width: width * film.canvas.imageRect.width, height: height * film.canvas.imageRect.height)) }
-        let pointer = ArrowAnnotation(start: place(0.3, 0.71), end: place(0.45, 0.667), color: .systemRed, strokeWidth: 5)
+        let pointer = ArrowAnnotation(start: place(0.3, 0.71), end: place(0.473, 0.664), color: .systemRed, strokeWidth: 5)
         pointer.time = 2...6
         film.canvas.addAnnotations([HighlightAnnotation(bounds: area(0.146, 0.456, 0.208, 0.044), color: .systemYellow), BlurAnnotation(bounds: area(0.262, 0.752, 0.1, 0.05))])
         // Added last: the line below shows when it is there.

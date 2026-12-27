@@ -280,11 +280,65 @@ final class HistoryService: ObservableObject {
         editor.onDelete = { [weak self] in self?.delete(item) }
         editor.onHold = { [weak self] in self?.hold(item, $0) }
         editor.onWhole = { [weak self] in self?.keepWhole(item, $0) }
+        var original: HistoryItem?
+        editor.onRemade = { [weak self] isRemade in
+            guard let self else { return false }
+            guard isRemade else {
+                if let original { forget(original) }
+                original = nil
+                return true
+            }
+            original = keepAsItWas(item)
+            return original != nil
+        }
         editor.onWrite = { [weak self] file in
             // Saved over the file that Captura made: it still gets later edits.
             guard let self, savedFiles(of: item).contains(where: { $0.url.standardizedFileURL == file.standardizedFileURL }) else { return nil }
             return { self.remember(SavedFile(file, marks: self.version(of: item)), of: item) }
         }
+    }
+
+    /// Somebody else is about to change this picture for good. As it is on the
+    /// disk now, with its marks, it becomes an entry of its own beside it. Nil
+    /// when that did not work. The editor makes sure that the marks are there.
+    private func keepAsItWas(_ item: HistoryItem) -> HistoryItem? {
+        guard let place = items.firstIndex(where: { $0.id == item.id }) else { return nil }
+        let manager = FileManager.default, base = item.url.deletingPathExtension().lastPathComponent
+        var name = "\(base) original.png", counter = 2
+        while items.contains(where: { $0.id.caseInsensitiveCompare(name) == .orderedSame }) || manager.fileExists(atPath: directory.appendingPathComponent(name).path) {
+            name = "\(base) original \(counter).png"
+            counter += 1
+        }
+        let copy = HistoryItem(id: name, url: directory.appendingPathComponent(name), date: item.date.addingTimeInterval(-0.001), isScreenshot: item.isScreenshot)
+        // Of an older picture with this name.
+        for file in [documentURL(for: copy), wholeFile(for: copy), exportFile(for: copy)] { try? manager.removeItem(at: file) }
+        do {
+            if let waiting = unsaved[item.id] {
+                guard let picture = waiting.image.cgImage(forProposedRect: nil, context: nil, hints: nil), let data = ImageEncoder.losslessPNG(for: picture, pointSize: waiting.image.size) else { return nil }
+                try data.write(to: copy.url)
+                Self.rememberShadowMargin(waiting.shadowMargin, of: copy.url)
+                if !item.isScreenshot { setxattr(copy.url.path, Self.openedKey, "1", 1, 0, 0) }
+            } else {
+                try manager.copyItem(at: item.url, to: copy.url)
+                // The files in the person's folder belong to the other one.
+                removexattr(copy.url.path, Self.savedKey, 0)
+            }
+            for (old, new) in [(documentURL(for: item), documentURL(for: copy)), (wholeFile(for: item), wholeFile(for: copy))] where manager.fileExists(atPath: old.path) { try manager.copyItem(at: old, to: new) }
+        } catch {
+            erase(copy)
+            return nil
+        }
+        try? manager.setAttributes([.modificationDate: copy.date], ofItemAtPath: copy.url.path)
+        items.insert(copy, at: place + 1)
+        return copy
+    }
+
+    /// The change was undone, so there would be two of the same.
+    private func forget(_ copy: HistoryItem) {
+        guard items.contains(where: { $0.id == copy.id }), !EditorWindowController.isOpen(documentURL: documentURL(for: copy)), savedFiles(of: copy).isEmpty else { return }
+        PinnedPicture.close(copy.id)
+        items.removeAll { $0.id == copy.id }
+        inOrder(copy.id) { [self] in erase(copy) }
     }
 
     /// Until its edits are stored, `image` is what this picture is. Nil: they

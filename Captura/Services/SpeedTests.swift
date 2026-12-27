@@ -25,6 +25,7 @@ enum SpeedTests {
         if wants("picker") { await picker() }
         if wants("loupe") { await loupe() }
         if wants("editor") { await editor(state) }
+        if wants("lift") { await lift(state) }
         if wants("tall") { await tall(state) }
         if wants("menu") { await menu(state) }
         if wants("capture") { await capture(state) }
@@ -303,6 +304,57 @@ enum SpeedTests {
         await RunningWrites.finish()
         await wait(2)
         say("the editor", "memory it leaves", memory() - before, "MB")
+    }
+
+    /// Removing the background: from the press until it is gone. The animals
+    /// are the pictures for accounts that every Mac has.
+    private static func lift(_ state: AppState) async {
+        for names in [["Parrot"], ["Owl", "Penguin", "Zebra"]] {
+            let image = animals(names), before = memory(), scene = "background, \(names.count) in the picture"
+            await wait(0.5)
+            guard names.isEmpty || image != nil, let image else { return print("no pictures of animals on this Mac") }
+            var editor: EditorWindowController? = await open(image, state)
+            guard let window = editor?.window, let look = editor?.testState else { return }
+            let opened = CACurrentMediaTime()
+            while !look.canLift, CACurrentMediaTime() - opened < 20 { await wait(0.005) }
+            say(scene, "until the button is there", (CACurrentMediaTime() - opened) * 1000, "ms")
+            await wait(1)
+            say(scene, "memory when open", memory() - before, "MB")
+            for time in ["first press", "second press, back", "third press"] {
+                let peak = Peak(), stalls = Stalls(), started = CACurrentMediaTime(), wasLifted = look.isSubjectLifted
+                editor?.liftSubject()
+                while look.isSubjectLifted == wasLifted, CACurrentMediaTime() - started < 20 {
+                    await wait(0.001)
+                }
+                say(scene, time, (CACurrentMediaTime() - started) * 1000, "ms")
+                await wait(0.6)
+                stalls.stop()
+                say(scene, "\(time): longest stall", stalls.longest * 1000, "ms")
+                say(scene, "\(time): highest memory", peak.stop() - before, "MB")
+            }
+            window.close()
+            editor = nil
+            await RunningWrites.finish()
+            await wait(2.5)
+            say(scene, "memory it leaves", memory() - before, "MB")
+        }
+    }
+
+    static func animals(_ names: [String], _ size: NSSize = NSSize(width: 1728, height: 1117)) -> NSImage? {
+        let pictures = names.compactMap { NSImage(contentsOfFile: "/Library/User Pictures/Animals/\($0).heic") }
+        guard pictures.count == names.count, let context = CGContext(
+            data: nil, width: Int(size.width * 2), height: Int(size.height * 2), bitsPerComponent: 8, bytesPerRow: 0, space: ImageEncoder.sRGB,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.scaleBy(x: 2, y: 2)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        NSColor(white: 0.96, alpha: 1).setFill()
+        NSRect(origin: .zero, size: size).fill()
+        let side = min(size.height * 0.7, size.width / CGFloat(max(names.count, 1)) - 40)
+        for (index, picture) in pictures.enumerated() { picture.draw(in: NSRect(x: 20 + CGFloat(index) * (side + 40), y: size.height * 0.15, width: side, height: side)) }
+        NSGraphicsContext.restoreGraphicsState()
+        return context.makeImage().map { NSImage(cgImage: $0, size: size) }
     }
 
     /// A long scrolling picture.

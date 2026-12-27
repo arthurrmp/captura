@@ -54,9 +54,11 @@ Arrows that bend, a pen, a marker, text, shapes and numbers. Everything can be m
 
 There is more when you need it: cut out a person, put the picture on a background, translate a page in place, copy text out of a picture, or join two pictures into one.
 
+You can also say in your own words what should change, like "Remove the car". Google or OpenAI does that part, with your own key. You pay them directly, a few cents for each picture.
+
 ## Hide what is private
 
-Press <kbd>F</kbd> in the editor. Captura looks for emails, phone numbers, card numbers and keys, and puts a solid cover over them. What was under it is not in the picture you share. Faces are blurred.
+Press <kbd>⌘F</kbd> in the editor. Captura looks for emails, phone numbers, card numbers and keys, and puts a solid cover over them. What was under it is not in the picture you share. Faces are blurred.
 
 It cannot find everything, so it asks you to check the rest.
 
@@ -102,7 +104,7 @@ You can change all of them, even to keys that macOS uses itself. [All shortcuts]
 
 Captura uses no processor time while it waits, and little memory: usually under 60 MB. Its screenshots are much smaller files than usual, and look the same.
 
-Everything happens on your Mac. There is no account and no tracking, and nothing is uploaded. Once a day Captura asks GitHub if there is a new version, and you can turn that off in Settings.
+Everything happens on your Mac. There is no account and no tracking, and nothing is uploaded. The one exception is editing with AI: it is off until you add your own key, and then a picture goes out only when you ask for a change, with your covers on it. Once a day Captura asks GitHub if there is a new version, and you can turn that off in Settings.
 
 ## Something wrong, or an idea?
 

@@ -66,9 +66,9 @@ final class EditorCanvasView: NSView {
     struct PickTarget {
         let rect: CGRect        // canvas coordinates
         let mask: CGImage?      // optional silhouette (subjects)
-        let label: String
+        var label = ""
     }
-    private var pickTargets: [PickTarget]?
+    private(set) var pickTargets: [PickTarget]?
     private var pickAllowsMultiple = false
     private var pickedIndices: Set<Int> = []
     private var hoveredPickIndex: Int?
@@ -90,7 +90,11 @@ final class EditorCanvasView: NSView {
         refreshCursor()
     }
 
+    /// Chosen, or not wanted any more.
+    var onPickingEnded: (() -> Void)?
+
     func exitPicking() {
+        if isPickingActive { onPickingEnded?() }
         pickTargets = nil
         pickedIndices = []
         hoveredPickIndex = nil
@@ -480,7 +484,7 @@ final class EditorCanvasView: NSView {
         return own
     }
     /// Pixels per point.
-    private var pixelScale: CGFloat { pixels.map { CGFloat($0.width) / max(image.size.width, 1) } ?? 1 }
+    var pixelScale: CGFloat { pixels.map { CGFloat($0.width) / max(image.size.width, 1) } ?? 1 }
 
     /// Whole pixels, or the picture would land between them and get soft.
     private var framePadding: CGFloat {
@@ -534,7 +538,7 @@ final class EditorCanvasView: NSView {
     /// Fill for canvas area exposed by overhanging annotations, the
     /// dominant color of the image's border, so the growth looks like the
     /// screenshot simply continues (a white page grows white).
-    private lazy var edgeFillColor: NSColor = pixels.map(Self.dominantEdgeColor) ?? .white
+    private(set) lazy var edgeFillColor: NSColor = pixels.map(Self.dominantEdgeColor) ?? .white
 
     /// The rect the export will cover: the picture plus the ink of marks that
     /// hang over its edge.
@@ -756,6 +760,8 @@ final class EditorCanvasView: NSView {
     }
 
     #if DEBUG
+    /// For the pictures of the README: only the marks.
+    var hidesHandles: Bool { Gallery.isForReadme }
     func testIsOverChrome(_ point: NSPoint) -> Bool { pointerIsOverChrome(locationInWindow: point) }
     #endif
 
@@ -1001,6 +1007,9 @@ final class EditorCanvasView: NSView {
     /// Arrow/line handles are always visible (dimmed until selected); shape
     /// handles appear on selection. Hidden while cropping.
     private var handleInk: [Ink] {
+        #if DEBUG
+        if hidesHandles { return [] }
+        #endif
         if case .crop = mode { return [] }
         let unit = screenPoint, dot = ResizeHandle.unit
         return reachable.filter(hasHandles).compactMap { mark in
@@ -1206,11 +1215,33 @@ final class EditorCanvasView: NSView {
 
     private var pickInk: [Ink] {
         guard let targets = pickTargets else { return [] }
-        return [shade(0.4)] + targets.enumerated().map { index, target in
-            // A silhouette can be anywhere in the picture.
-            let area = (target.mask == nil ? target.rect : imageRect).union(target.rect.insetBy(dx: -120, dy: -40))
-            let isHovered = hoveredPickIndex == index, isPicked = pickedIndices.contains(index), top = bounds.maxY
-            return Ink(area, Self.number(index, target.rect, isHovered, isPicked)) { [self] in drawPick(target, isHovered, isPicked, below: top, in: $0) }
+        let top = bounds.maxY, all = targets.enumerated().map { index, target in (target: target, isHovered: hoveredPickIndex == index, isPicked: pickedIndices.contains(index)) }
+        let ground = targets.contains { $0.mask != nil } ? spotlight(all.compactMap { pick in
+            pick.target.mask.map { ($0, pick.isPicked ? 1 : pick.isHovered ? 0.45 : 0) }
+        }) : shade(0.4)
+        return [ground] + all.enumerated().map { index, pick in
+            Ink(pick.target.rect.insetBy(dx: -120, dy: -40), Self.number(index, pick.target.rect, pick.isHovered, pick.isPicked)) { [self] in
+                drawPick(pick.target, pick.isHovered, pick.isPicked, below: top, in: $0)
+            }
+        }
+    }
+
+    /// Dark over all of the canvas. What is chosen stands in the light, and is
+    /// seen as it will be.
+    private func spotlight(_ shapes: [(mask: CGImage, light: CGFloat)]) -> Ink {
+        Ink(bounds, Self.number(shapes.map(\.light), imageRect)) { [bounds, imageRect] ctx in
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            ctx.setFillColor(CGColor(gray: 0, alpha: 0.7))
+            ctx.fill(bounds)
+            ctx.setBlendMode(.destinationOut)
+            for (mask, light) in shapes where light > 0 {
+                ctx.saveGState()
+                ctx.clip(to: imageRect, mask: mask)
+                ctx.setFillColor(CGColor(gray: 0, alpha: light))
+                ctx.fill(imageRect)
+                ctx.restoreGState()
+            }
+            ctx.endTransparencyLayer()
         }
     }
 
@@ -1231,17 +1262,22 @@ final class EditorCanvasView: NSView {
     private func drawPick(_ target: PickTarget, _ isHovered: Bool, _ isPicked: Bool, below top: CGFloat, in ctx: CGContext) {
         let accent = NSColor.white
 
-        if let mask = target.mask {
-            // Silhouette highlight: tint exactly the subject's pixels.
-            ctx.saveGState()
-            ctx.clip(to: imageRect, mask: mask)
-            if isPicked || isHovered {
-                ctx.setFillColor(accent.withAlphaComponent(isPicked ? 0.5 : 0.35).cgColor)
-            } else {
-                ctx.setFillColor(NSColor.white.withAlphaComponent(0.12).cgColor)
+        if target.mask != nil {
+            // Its shape stands in the light already: only whether it stays.
+            let side: CGFloat = 24, spot = NSRect(x: target.rect.midX - side / 2, y: min(target.rect.maxY + 6, top - side - 6), width: side, height: side)
+            ctx.setFillColor(isPicked ? CGColor(gray: 1, alpha: 1) : Design.hex(0x17181B, 0.7).cgColor)
+            ctx.fillEllipse(in: spot)
+            guard isPicked else {
+                ctx.setStrokeColor(CGColor(gray: 1, alpha: isHovered ? 1 : 0.7))
+                ctx.setLineWidth(1.5)
+                return ctx.strokeEllipse(in: spot.insetBy(dx: 0.75, dy: 0.75))
             }
-            ctx.fill(imageRect)
-            ctx.restoreGState()
+            ctx.setStrokeColor(Design.hex(0x17181B).cgColor)
+            ctx.setLineWidth(2)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            ctx.addLines(between: [CGPoint(x: spot.minX + 7, y: spot.midY), CGPoint(x: spot.minX + 10.5, y: spot.midY - 3.5), CGPoint(x: spot.minX + 17, y: spot.midY + 4)])
+            return ctx.strokePath()
         } else {
             let rect = target.rect.insetBy(dx: -4, dy: -4)
             let path = CGPath(roundedRect: rect, cornerWidth: 6, cornerHeight: 6, transform: nil)
@@ -2282,6 +2318,7 @@ final class EditorCanvasView: NSView {
     }
 
     private func replaceImage(with newImage: NSImage) {
+        let isAsLarge = image.size == newImage.size
         image = newImage
         edition += 1
         // The blurs were made from the old pixels.
@@ -2304,7 +2341,7 @@ final class EditorCanvasView: NSView {
         placeLayers()
         needsDisplay = true
         // Cropped or cut out: it goes back to the middle.
-        onFitRequested?()
+        if !isAsLarge { onFitRequested?() }
         onImageChanged?(newImage)
     }
 
@@ -2312,7 +2349,8 @@ final class EditorCanvasView: NSView {
 
     enum Side { case left, right, top, bottom }
 
-    /// What is on the canvas apart from the zoom, before and after a join.
+    /// What is on the canvas apart from the zoom, before and after another
+    /// picture took the place of this one.
     struct Page {
         let image: NSImage, capture: NSImage, origin: CGPoint, shadowMargin: CGFloat
         let marks: [Annotation]
@@ -2337,7 +2375,6 @@ final class EditorCanvasView: NSView {
         shadowMargin = page.shadowMargin
         cutMarks = page.cutMarks
         replaceImage(with: page.image)
-        onFitRequested?()
     }
 
     /// Where `size` lands beside the picture, in the same points. Tops, or
@@ -2383,10 +2420,25 @@ final class EditorCanvasView: NSView {
         NSGraphicsContext.restoreGraphicsState()
         guard let joined = ctx.makeImage() else { return false }
 
+        become(NSImage(cgImage: joined, size: CGSize(width: CGFloat(width) / scale, height: CGFloat(height) / scale)), shift: CGSize(width: -all.minX, height: -all.minY))
+        return true
+    }
+
+    /// The same picture, but something on it was changed by somebody else. The
+    /// marks stay marks. One undo step.
+    func replace(with picture: NSImage) {
+        commitTextEditing()
+        exitPicking()
+        exitTextSelection()
+        become(picture, shift: .zero, shadowMargin: frameInCapture == CGRect(origin: .zero, size: capture.size) ? shadowMargin : 0)
+    }
+
+    /// From now on `picture` is all there is: not only what is shown, also the
+    /// capture behind it. The marks move by `shift`.
+    private func become(_ picture: NSImage, shift: CGSize, shadowMargin: CGFloat = 0) {
         // What a crop cut off is gone, it must not come back on top of the
         // new picture. The same for the part of a cover beside the old one.
         let before = page, seen = Set(reachable.map(\.id)), cut = cutMarks(in: frameInCapture)
-        let shift = CGSize(width: -all.minX, height: -all.minY)
         var moving: [Annotation] = [], marks: [Annotation] = []
         for mark in annotations where seen.contains(mark.id) {
             if mark.staysInPicture, !imageRect.contains(mark.bounds) {
@@ -2399,17 +2451,15 @@ final class EditorCanvasView: NSView {
                 marks.append(mark)
             }
         }
-        let size = CGSize(width: CGFloat(width) / scale, height: CGFloat(height) / scale), picture = NSImage(cgImage: joined, size: size)
         let places = marks.filter { cut.contains($0.id) }.map { ($0.id, $0.bounds.offsetBy(dx: shift.width, dy: shift.height)) }
         let after = Page(
-            image: picture, capture: picture, origin: .zero, shadowMargin: 0, marks: marks,
-            cutMarks: places.isEmpty ? [] : [(CGRect(origin: .zero, size: size), Dictionary(uniqueKeysWithValues: places))]
+            image: picture, capture: picture, origin: .zero, shadowMargin: shadowMargin, marks: marks,
+            cutMarks: places.isEmpty ? [] : [(CGRect(origin: .zero, size: picture.size), Dictionary(uniqueKeysWithValues: places))]
         )
         let join = Join(before: before, after: after, moving: moving, shift: shift)
         recordUndo(.join(join))
         show(after, moving: join, by: shift)
         onAnnotationsChanged?()
-        return true
     }
 
     /// Pixels per point, also for a photo that is stored on its side.

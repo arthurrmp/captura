@@ -110,6 +110,8 @@ final class EditorState: ObservableObject {
     @Published var qrPayload: String?
     /// True while the capture currently shows a lifted subject (toggle state).
     @Published var isSubjectLifted = false
+    /// Something in the picture stands out, so its background can go.
+    @Published var canLift = false
     /// Paragraphs pending translation plus the session trigger (Translation
     /// framework sessions live on a SwiftUI task modifier). Results come
     /// back in order via the completion; nil means the framework declined.
@@ -122,6 +124,12 @@ final class EditorState: ObservableObject {
     @Published var translationPickerShown = false
     var translationDefaultSource: Locale.Language?
     var translationDefaultTarget: Locale.Language?
+
+    /// What should change in the picture, and whether somebody is writing it.
+    /// The words stay until the change is there.
+    @Published var askShown = false
+    @Published var askWords = ""
+    @Published var asksForKey = false
 
     private var lastTranslationSource: Locale.Language?
     private var lastTranslationTarget: Locale.Language?
@@ -142,6 +150,17 @@ final class EditorState: ObservableObject {
     struct Toast: Equatable {
         let icon: String
         let message: String
+        /// What somebody may want next, as a button in the message.
+        var action: Action?
+
+        struct Action: Equatable {
+            let title: String
+            let run: @MainActor () -> Void
+            static func == (one: Action, other: Action) -> Bool { one.title == other.title }
+        }
+
+        /// In place of an icon: something turns while people wait.
+        static let busy = "busy"
 
         /// How far a message slides in. Only a fade for who wants less motion.
         static func slide(reducesMotion: Bool = Design.reducesMotion) -> CGFloat { reducesMotion ? 0 : -48 }
@@ -150,10 +169,10 @@ final class EditorState: ObservableObject {
     private var toastTask: Task<Void, Never>?
 
     /// `stays` until the next message, for work that can take a while.
-    func showToast(icon: String, _ message: String, stays: Bool = false, seconds: Double = 2.2) {
+    func showToast(icon: String, _ message: String, stays: Bool = false, seconds: Double = 2.2, action: Toast.Action? = nil) {
         toastTask?.cancel()
         withAnimation(Design.reducesMotion ? .easeOut(duration: 0.25) : .spring(duration: 0.35)) {
-            toast = Toast(icon: icon, message: message)
+            toast = Toast(icon: icon, message: message, action: action)
         }
         // For VoiceOver: the message is only drawn.
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
@@ -187,6 +206,9 @@ struct EditorActions {
     var openQR: () -> Void = {}
     var hideDetails: () -> Void = {}
     var translate: () -> Void = {}
+    var ask: () -> Void = {}
+    /// What should change, in the words of the person.
+    var performAsk: (String) -> Void = { _ in }
     /// Runs the translation with the pair picked in the popover
     /// (source nil = auto-detect).
     var performTranslate: (Locale.Language?, Locale.Language?) -> Void = { _, _ in }
@@ -762,12 +784,20 @@ struct ToastView: View {
     let toast: EditorState.Toast
 
     var body: some View {
-        Label(toast.message, systemImage: toast.icon)
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 17)
-            .frame(height: 40)
-            .floatingBar()
+        HStack(spacing: 14) {
+            Label { Text(toast.message) } icon: {
+                if toast.icon == EditorState.Toast.busy { ProgressView().controlSize(.small).environment(\.colorScheme, .dark) } else { Image(systemName: toast.icon) }
+            }
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.white)
+            if let action = toast.action {
+                Button(action.title, action: action.run).buttonStyle(.ink(.plain, height: 28)).environment(\.colorScheme, .dark)
+            }
+        }
+        .padding(.leading, 17)
+        .padding(.trailing, toast.action == nil ? 17 : 6)
+        .frame(height: 40)
+        .floatingBar()
     }
 }
 
