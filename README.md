@@ -84,7 +84,7 @@ Then trim it, crop it, draw on it, cover something in it, or make a GIF, all on 
 2. Move Captura to your Applications folder and open it. It lives in the menu bar.
 3. Allow Screen Recording when Captura asks, then let it reopen.
 
-Captura does not update itself yet. New versions appear on the [releases page](https://github.com/arthurrmp/captura/releases).
+Captura looks for a new version once a day and tells you in its menu. You decide when to install it. Every version is on the [releases page](https://github.com/arthurrmp/captura/releases).
 
 ## The keys worth knowing
 
@@ -102,7 +102,7 @@ You can change all of them, even to keys that macOS uses itself. [All shortcuts]
 
 Captura uses no processor time while it waits, and little memory: usually under 60 MB. Its pictures are about a quarter of the usual size and look the same.
 
-Everything happens on your Mac. There is no account and no tracking, and nothing is uploaded.
+Everything happens on your Mac. There is no account and no tracking, and nothing is uploaded. Once a day Captura asks GitHub if there is a new version, and you can turn that off in Settings.
 
 ## License
 

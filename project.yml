@@ -7,12 +7,13 @@ options:
 # Single source of truth for versioning: scripts/build.sh and
 # scripts/release.sh parse these two values.
 settings:
-  MARKETING_VERSION: "0.1.1"
-  CURRENT_PROJECT_VERSION: 27
+  MARKETING_VERSION: "0.2.0"
+  CURRENT_PROJECT_VERSION: 28
   DEVELOPMENT_TEAM: 7YSH7252WC
   SWIFT_VERSION: "5.10"
-  # Address of appcast.xml, the list of versions. Empty: updates are off.
-  UPDATE_FEED: ""
+  # Address of appcast.xml, which names the newest version. GitHub leads it to
+  # the latest release, so every release must carry one. Empty: updates are off.
+  UPDATE_FEED: "https://github.com/arthurrmp/captura/releases/latest/download/appcast.xml"
 packages:
   Sparkle:
     url: https://github.com/sparkle-project/Sparkle

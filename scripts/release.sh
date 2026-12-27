@@ -14,8 +14,12 @@
 #        build/xc/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys \
 #          --account captura -x <file>
 #
-# The result is build/release: upload the zip and appcast.xml to the folder
-# that UPDATE_FEED in project.yml points to.
+# What is new goes into build/notes-<version>.md first. The part above
+# "## You need" is also shown in the app, before somebody updates.
+#
+# The result is build/release. Put BOTH the zip and appcast.xml into the GitHub
+# release v<version>, and make it the latest one: without appcast.xml there,
+# installed copies find no updates.
 #
 # Usage: scripts/release.sh [--skip-notarize]
 set -euo pipefail
@@ -27,6 +31,12 @@ SKIP_NOTARIZE=false
 
 VERSION="$(sed -n 's/^ *MARKETING_VERSION: *"\([^"]*\)".*/\1/p' project.yml | head -1)"
 BUILD_NUM="$(sed -n 's/^ *CURRENT_PROJECT_VERSION: *\([0-9][0-9]*\).*/\1/p' project.yml | head -1)"
+
+NOTES="build/notes-$VERSION.md"
+if [[ ! -f "$NOTES" ]]; then
+  echo "ERROR: write $NOTES first: what is new in this version."
+  exit 1
+fi
 
 # 1. Release build (no DEBUG define: dev/preview hooks compiled out).
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
@@ -85,10 +95,17 @@ else
   spctl --assess --type execute --verbose=2 "$APP" || true
 fi
 
-# 4. The signed list of versions. It must be uploaded together with the zip.
+# 4. The signed list of versions, with only this one in it: the files of a
+# release have their own address on GitHub, with the version in it.
 if [[ -n "$FEED" ]]; then
+  LIST="$WORK/list"
+  mkdir -p "$LIST"
+  cp "$ZIP" "$LIST/"
+  sed '/^## You need/,$d' "$NOTES" > "$LIST/Captura-$VERSION.md"
   build/xc/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_appcast \
-    --account captura --download-url-prefix "${FEED%/*}/" "$OUT"
+    --account captura --embed-release-notes --maximum-deltas 0 \
+    --download-url-prefix "${FEED%/latest/download/*}/download/v$VERSION/" "$LIST"
+  mv "$LIST/appcast.xml" "$OUT/appcast.xml"
 else
   echo "No UPDATE_FEED in project.yml: this build cannot update itself."
 fi
@@ -97,3 +114,4 @@ echo ""
 echo "Release $VERSION (build $BUILD_NUM):"
 echo "  App: $APP"
 echo "  Zip: $ZIP"
+[[ -z "$FEED" ]] || echo "  List: $OUT/appcast.xml"
