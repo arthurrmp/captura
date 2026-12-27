@@ -244,6 +244,9 @@ private struct GeneralPage: View {
                     detail: "Shortcuts work without it. To bring it back, open Captura again.",
                     isOn: $preferences.showMenuBarIcon
                 )
+                SettingsRow(title: "See the welcome again", detail: "What Captura does, what it needs from macOS, and the main shortcut.") {
+                    Button("Show") { appState.showOnboarding(at: OnboardingModel.first) }.buttonStyle(.quiet)
+                }
             }
             if updates.isOn {
                 SettingsGroup(title: "Updates") {

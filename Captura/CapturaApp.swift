@@ -292,13 +292,12 @@ final class AppState: ObservableObject {
 
     // MARK: - Windows
 
-    func showOnboarding(startAtPermission: Bool = false) {
+    /// Starts at `step`, or without one where a previous run left off.
+    func showOnboarding(at step: Int? = nil) {
         if let existing = onboardingWindow, existing.isVisible {
-            if startAtPermission {
-                // A capture just failed: an existing window sitting on the
-                // welcome step would show marketing instead of the fix.
-                onboardingModel?.step = 1
-            }
+            // A capture just failed: an existing window sitting on the
+            // welcome step would show marketing instead of the fix.
+            if let step { onboardingModel?.step = step }
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -307,7 +306,7 @@ final class AppState: ObservableObject {
         // forces a relaunch mid-onboarding, and starting over at the welcome
         // step reads as lost progress.
         let savedStep = min(max(UserDefaults.captura.integer(forKey: OnboardingModel.stepKey), 0), 2)
-        let model = OnboardingModel(step: startAtPermission ? 1 : savedStep)
+        let model = OnboardingModel(step: step ?? savedStep)
         let window = OnboardingWindow.window(model: model, preferences: preferences) { [weak self] in
             self?.onboardingWindow?.close()
         }
@@ -385,7 +384,7 @@ final class AppState: ObservableObject {
             return
         }
         ScreenPermissions.request()
-        showOnboarding(startAtPermission: true)
+        showOnboarding(at: OnboardingModel.permission)
     }
 
     private func withDelay(_ take: @escaping () -> Void) {
@@ -419,7 +418,7 @@ final class AppState: ObservableObject {
         request?.answer = .problem(.failed)
         Task {
             if await ScreenPermissions.isReason(for: error) {
-                showOnboarding(startAtPermission: true)
+                showOnboarding(at: OnboardingModel.permission)
             } else {
                 // Without an error, what was chosen is not there any more.
                 HUD.show(icon: "exclamationmark.triangle", error == nil ? "That is not on the screen any more" : message, duration: 3)
@@ -1070,7 +1069,7 @@ final class AppState: ObservableObject {
             showOnboarding()
         }
         if arguments.contains("--preview-permissions") {
-            showOnboarding(startAtPermission: true)
+            showOnboarding(at: OnboardingModel.permission)
         }
         if arguments.contains("--preview-hud") {
             HUD.show(icon: "eyedropper.full", "#4A90D9 copied", swatch: .systemBlue, duration: 10)

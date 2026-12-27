@@ -70,4 +70,4 @@ The full list. For a short tour, see the [start page](../README.md).
 - Lives in the menu bar; global hotkeys take effect immediately when changed, also when other apps use the same keys
 - Starts with the Mac, if you like
 - **Updates itself**: it looks for a new version once a day, shows what is new, and installs it when you say so. You can turn this off in Settings, General. Every update is signed, and one that was changed on the way is refused
-- A short welcome leads through the Screen Recording permission
+- A short welcome leads through the Screen Recording permission. You can see it again in Settings, General

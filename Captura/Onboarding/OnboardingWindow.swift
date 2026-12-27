@@ -8,6 +8,7 @@ final class OnboardingModel: ObservableObject {
     /// Persisted so the relaunch a fresh Screen Recording grant requires
     /// resumes onboarding where the user left off, not at the welcome step.
     static let stepKey = "onboardingStep"
+    static let first = 0, permission = 1
 
     @Published var step: Int {
         didSet {
