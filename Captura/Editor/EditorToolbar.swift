@@ -85,7 +85,7 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSPopoverDelegate {
             return
         }
         let popover = popover(AskPopover(state: state, onAsk: actions.performAsk), at: ask)
-        // People go to their browser for the key, and come back.
+        // People look something up in another app, and come back.
         popover.behavior = .semitransient
         words = popover
     }

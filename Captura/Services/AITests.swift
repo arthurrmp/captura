@@ -53,7 +53,9 @@ enum AITests {
             await words()
         case .google: await editing(.google, preferences)
         case .openAI: await editing(.openAI, preferences)
-        case .between: await inTheWay(preferences)
+        case .between:
+            await form(preferences)
+            await inTheWay(preferences)
         }
         Line.service = nil
         AIKey.shared.remove()
@@ -495,6 +497,55 @@ enum AITests {
         AIKey.shared.remove()
     }
 
+    /// The key: it is typed, and then the question is there.
+    private static func form(_ preferences: Preferences) async {
+        // SwiftUI puts its own menu there soon after the start.
+        let edit = NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items) ?? []
+        for (name, action, key) in [("paste", #selector(NSText.paste), "v"), ("copy", #selector(NSText.copy(_:)), "c"), ("select all", #selector(NSText.selectAll), "a"), ("undo", Selector(("undo:")), "z")] {
+            check("\u{2318}\(key.uppercased()) can \(name) where people type", edit.filter { $0.action == action && $0.keyEquivalent == key }.count == 1)
+        }
+        let editor = EditorWindowController(image: SamplePicture.page, ocrService: blind, preferences: preferences, copiesOnOpen: false), state = editor.testState
+        editor.window?.orderFrontRegardless()
+        editor.askForChange()
+        await wait { editor.window?.attachedSheet != nil }
+        // Nothing beside a sheet closes it, so it is there after the browser.
+        guard let sheet = editor.window?.attachedSheet else { return check("the key has a sheet", false) }
+        func find(_ view: NSView) -> NSSecureTextField? { view as? NSSecureTextField ?? view.subviews.lazy.compactMap(find).first }
+        await wait { sheet.contentView.flatMap(find) != nil }
+        guard let field = sheet.contentView.flatMap(find) else { return check("the key has a place", false) }
+        Line.service = { _, _ in .init(body: models(.google)) }
+        sheet.makeFirstResponder(field)
+        (field.currentEditor() as? NSTextView)?.insertText(googleKey, replacementRange: NSRange(location: 0, length: 0))
+        await wait(1) { false }
+        func press(_ code: Int, _ letter: String, in window: NSWindow) {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: letter, charactersIgnoringModifiers: letter, isARepeat: false, keyCode: UInt16(code)).map(window.sendEvent)
+        }
+        press(kVK_Return, "\r", in: sheet)
+        await wait { state.askShown }
+        check("after the key comes the question", state.askShown && !state.asksForKey && AIKey.shared.kept?.service == .google && editor.window?.attachedSheet == nil)
+        guard let window = editor.window else { return }
+        /// Comes in the way of a real one, so that the popover sees it.
+        func post(_ event: NSEvent?) async {
+            event.map { NSApp.postEvent($0, atStart: false) }
+            await wait(0.8) { false }
+        }
+        func click() async {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                await post(.mouseEvent(with: type, location: NSPoint(x: 60, y: 200), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            }
+        }
+        await wait(0.5) { false }
+        state.askWords = "Remove the car"
+        await click()
+        check("a click on the picture leaves the question open", state.askShown)
+        if let question = window.childWindows?.first(where: { $0.firstResponder is NSTextView }) { press(kVK_Escape, "\u{1B}", in: question) }
+        await wait { !state.askShown }
+        check("Escape closes it, and the words stay", !state.askShown && state.askWords == "Remove the car")
+        state.askWords = ""
+        window.close()
+        AIKey.shared.remove()
+    }
+
     /// Everything that can come between.
     private static func inTheWay(_ preferences: Preferences) async {
         func open() -> EditorWindowController {
@@ -504,8 +555,8 @@ enum AITests {
         }
         let editor = open(), state = editor.testState, image = editor.testCanvas.image
         _ = editor.testKey(toolKey("e", kVK_ANSI_E))
-        check("without a key it asks for one", state.askShown && state.asksForKey)
-        state.askShown = false
+        check("without a key it asks for one", !state.askShown && state.asksForKey)
+        state.asksForKey = false
         editor.change("Something")
         check("and nothing is sent", state.toast == nil)
 
@@ -520,8 +571,8 @@ enum AITests {
         var said = await ask(400, json([["error": ["details": [["reason": "API_KEY_INVALID"]]]]]))
         check("a key that stopped working can be changed at once", said == "Google does not accept the key" && state.toast?.action?.title == "New key", said)
         state.toast?.action?.run()
-        check("with the form for it", state.askShown && state.asksForKey)
-        state.askShown = false
+        check("with the form for it", !state.askShown && state.asksForKey)
+        state.asksForKey = false
         said = await ask(402, json(["error": ["status": "payment_required"]]))
         check("no credit is said", said == "Google needs a way to pay first" && state.toast?.action?.title == "Set up payment", said)
         said = await ask(200, json(["status": "completed", "steps": [["type": "model_output", "content": [["type": "text", "text": "I cannot"]]]]]))

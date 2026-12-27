@@ -130,6 +130,7 @@ final class EditorState: ObservableObject {
     @Published var askShown = false
     @Published var askWords = ""
     @Published var asksForKey = false
+    var onNewKey: () -> Void = {}
     /// What the service will and will not see of it.
     var hasCovers = false, hasMarks = false
     /// A service is working on it.
@@ -259,6 +260,7 @@ struct EditorRootView: View {
             }
             .padding(.top, 8)
         }
+        .keyForm(isShown: $state.asksForKey) { state.onNewKey() }
         .tint(Design.ink)
         .frame(minWidth: 640, minHeight: 440) // below this the tools do not fit
         .translationTask(state.translationConfig) { session in

@@ -103,7 +103,7 @@ enum RunningWrites {
     }
 }
 
-/// Captura shows in the Dock only while it has a document window, and gives
+/// Captura shows in the Dock only while it has a window, and gives
 /// the keyboard back to the app you came from when the last one closes, so
 /// "copy, then paste" works without a click in between.
 @MainActor
@@ -136,5 +136,58 @@ enum AppPresence {
         }
         cameFrom = nil
         NSApp.setActivationPolicy(.accessory)
+    }
+}
+
+/// Without an Edit menu, ⌘V, ⌘C, ⌘A and ⌘Z do nothing where people type. Soon
+/// after the start SwiftUI puts its own menu in the place of any other, and that
+/// has none for an app that lives in the menu bar.
+@MainActor
+final class MainMenu {
+    static let shared = MainMenu()
+    private var changes: NSKeyValueObservation?
+
+    func keepComplete() {
+        // `NSApp` is there from the next moment on.
+        DispatchQueue.main.async { [self] in
+            complete()
+            // Later: whoever changes the menu may not be done with it.
+            changes = NSApp.observe(\.mainMenu) { _, _ in DispatchQueue.main.async { MainMenu.shared.complete() } }
+            NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { _ in
+                DispatchQueue.main.async { MainMenu.shared.complete() }
+            }
+        }
+    }
+
+    /// Adds what is not in the menu.
+    private func complete() {
+        let main = NSApp.mainMenu ?? NSMenu()
+        func has(_ action: Selector) -> Bool { main.items.contains { $0.submenu?.items.contains { $0.action == action } == true } }
+        func add(_ title: String, at place: Int, _ items: [NSMenuItem]) {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: ""), menu = NSMenu(title: title)
+            menu.items = items
+            item.submenu = menu
+            main.insertItem(item, at: min(place, main.items.count))
+        }
+        if !has(#selector(NSApplication.terminate)) {
+            add("Captura", at: 0, [
+                NSMenuItem(title: "About Captura", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: ""), .separator(),
+                NSMenuItem(title: "Quit Captura", action: #selector(NSApplication.terminate), keyEquivalent: "q"),
+            ])
+        }
+        if !has(#selector(NSText.paste)) {
+            add("Edit", at: 1, [
+                NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"),
+                NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z"), .separator(),
+                NSMenuItem(title: "Cut", action: #selector(NSText.cut), keyEquivalent: "x"),
+                NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"),
+                NSMenuItem(title: "Paste", action: #selector(NSText.paste), keyEquivalent: "v"),
+                NSMenuItem(title: "Select All", action: #selector(NSText.selectAll), keyEquivalent: "a"),
+            ])
+        }
+        if !has(#selector(NSWindow.performClose)) {
+            add("File", at: 1, [NSMenuItem(title: "Close Window", action: #selector(NSWindow.performClose), keyEquivalent: "w")])
+        }
+        if NSApp.mainMenu !== main { NSApp.mainMenu = main }
     }
 }

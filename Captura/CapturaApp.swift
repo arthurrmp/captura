@@ -184,10 +184,7 @@ final class AppState: ObservableObject {
             TextHelper.prepareNewVersion()
         }
 
-        // The app has no visible menu bar (LSUIElement), but an installed main
-        // menu still routes key equivalents, without it, ⌘C/⌘V/⌘A wouldn't
-        // work in any text field.
-        DispatchQueue.main.async { Self.installMainMenu() }
+        MainMenu.shared.keepComplete()
 
         // The shortcut-conflict alert must never land on top of onboarding
         // (a modal over the welcome step is the first thing a new user would
@@ -254,42 +251,6 @@ final class AppState: ObservableObject {
         }
     }
 
-    // MARK: - Main menu
-
-    private static func installMainMenu() {
-        let main = NSMenu()
-
-        let appItem = NSMenuItem()
-        let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "About Captura", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
-        appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit Captura", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        appItem.submenu = appMenu
-        main.addItem(appItem)
-
-        let fileItem = NSMenuItem(title: "File", action: nil, keyEquivalent: "")
-        let file = NSMenu(title: "File")
-        file.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        fileItem.submenu = file
-        main.addItem(fileItem)
-
-        let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
-        let edit = NSMenu(title: "Edit")
-        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
-        let redo = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
-        redo.keyEquivalentModifierMask = [.command, .shift]
-        edit.addItem(redo)
-        edit.addItem(.separator())
-        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-        editItem.submenu = edit
-        main.addItem(editItem)
-
-        NSApp.mainMenu = main
-    }
-
     // MARK: - Windows
 
     /// Starts at `step`, or without one where a previous run left off.
@@ -318,7 +279,7 @@ final class AppState: ObservableObject {
             forName: NSWindow.willCloseNotification,
             object: window,
             queue: .main
-        ) { [weak self, weak model] _ in
+        ) { [weak self, weak model, weak window] _ in
             if let closeObserver {
                 NotificationCenter.default.removeObserver(closeObserver)
             }
@@ -326,8 +287,11 @@ final class AppState: ObservableObject {
                 UserDefaults.captura.set(true, forKey: "onboardingCompleted")
                 UserDefaults.captura.removeObject(forKey: OnboardingModel.stepKey)
             }
+            window.map(AppPresence.closed)
             self?.letGo(\.onboardingWindow)
         }
+        // People go to System Settings, and come back.
+        AppPresence.opened(window)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         onboardingWindow = window
@@ -360,12 +324,16 @@ final class AppState: ObservableObject {
         let window = PreferencesView.window(
             self, page: ProcessInfo.processInfo.arguments.contains("--preview-hotkeys") ? .shortcuts : .general
         )
+        // Without a place in the Dock it cannot be found again behind the
+        // browser, where people get their key.
+        AppPresence.opened(window)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         preferencesWindow = window
         var closeObserver: NSObjectProtocol?
-        closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+        closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self, weak window] _ in
             closeObserver.map(NotificationCenter.default.removeObserver)
+            window.map(AppPresence.closed)
             self?.letGo(\.preferencesWindow)
         }
     }

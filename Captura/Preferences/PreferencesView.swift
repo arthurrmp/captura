@@ -299,8 +299,7 @@ private struct GeneralPage: View {
                     SettingsRow(title: "Your own key", detail: "For changing pictures with your words. Without a key, no picture leaves this Mac.") {
                         Button("Add a key\u{2026}") { asksForKey = true }
                             .buttonStyle(.quiet)
-                            // Stays while people get the key in their browser.
-                            .sheet(isPresented: $asksForKey) { AIKeyForm(onCancel: { asksForKey = false }, onDone: { asksForKey = false }).padding(20).frame(width: 360) }
+                            .keyForm(isShown: $asksForKey)
                     }
                 }
             }

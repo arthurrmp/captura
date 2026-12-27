@@ -478,7 +478,8 @@ enum Gallery {
         await wait(0.6)
         editor.askForChange()
         await picture("1-key")
-        look.askShown = false
+        look.asksForKey = false
+        await wait(0.6)
         await AITests.setUp(.google)
         editor.testCanvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 170, y: 78, width: 104, height: 28)))
         editor.testCanvas.addAnnotation(ArrowAnnotation(start: CGPoint(x: 216, y: 176), end: CGPoint(x: 357, y: 163), color: .systemRed, strokeWidth: 4))

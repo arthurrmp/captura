@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// What should change in the picture, in plain words. Without a key it asks for
-/// that first.
+/// What should change in the picture, in plain words.
 struct AskPopover: View {
     @ObservedObject var state: EditorState
     @ObservedObject private var key = AIKey.shared
@@ -11,13 +10,12 @@ struct AskPopover: View {
     private var words: String { state.askWords.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        Group {
-            if let kept = key.kept, !state.asksForKey { question(kept) } else {
-                AIKeyForm { state.asksForKey = false }
-            }
-        }
-        .padding(16)
-        .frame(width: 340)
+        Group { if let kept = key.kept { question(kept) } }
+            .padding(16)
+            .frame(width: 340)
+            .onExitCommand { state.askShown = false }
+            // It was removed in Settings.
+            .onChange(of: key.kept == nil) { _, isGone in if isGone { state.askShown = false } }
     }
 
     private func question(_ kept: AIKey.Kept) -> some View {
@@ -57,10 +55,32 @@ struct AskPopover: View {
     }
 }
 
+extension View {
+    /// Asks for the person's own key. A sheet: people get the key in their
+    /// browser, and it has to be there when they come back. `onNew` comes when
+    /// it is gone again.
+    func keyForm(isShown: Binding<Bool>, onNew: @escaping () -> Void = {}) -> some View { modifier(KeyForm(isShown: isShown, onNew: onNew)) }
+}
+
+private struct KeyForm: ViewModifier {
+    @Binding var isShown: Bool
+    let onNew: () -> Void
+    @State private var isNew = false
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $isShown) {
+            guard isNew else { return }
+            isNew = false
+            onNew()
+        } content: {
+            AIKeyForm(onCancel: { isShown = false }, onDone: { (isNew, isShown) = (true, false) }).padding(20).frame(width: 360)
+        }
+    }
+}
+
 /// Takes the person's own key, asks the service if it is good, and keeps it.
-struct AIKeyForm: View {
-    /// Where no click beside it closes it.
-    var onCancel: (() -> Void)?
+private struct AIKeyForm: View {
+    let onCancel: () -> Void
     let onDone: () -> Void
     @State private var typed = ""
     @State private var chosen: PictureAI.Service?
@@ -118,7 +138,7 @@ struct AIKeyForm: View {
             }
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
-                if let onCancel { Button("Cancel", action: onCancel).buttonStyle(.quiet).keyboardShortcut(.cancelAction) }
+                Button("Cancel", action: onCancel).buttonStyle(.quiet).keyboardShortcut(.cancelAction)
                 Button(check == nil ? "Use this key" : "Checking\u{2026}", action: use)
                     .buttonStyle(.ink)
                     .keyboardShortcut(.defaultAction)

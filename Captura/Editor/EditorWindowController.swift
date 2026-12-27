@@ -191,6 +191,7 @@ final class EditorWindowController: NSWindowController {
         state.backgroundPadding = min(128, max(16, preferences.backgroundPadding))
         canvasView.backgroundPadding = CGFloat(state.backgroundPadding)
 
+        state.onNewKey = { [weak self] in if self?.state.askShown == false { self?.askForChange() } }
         state.makeBackdrop = { [weak self] in self.map { Self.small($0.canvasView.pictureForBackground, side: 480, quality: .high) } }
         state.glow = Self.glow(canvasView.image)
 
@@ -896,7 +897,7 @@ final class EditorWindowController: NSWindowController {
 
     func askForChange() {
         guard goingOn == nil else { return }
-        state.asksForKey = AIKey.shared.kept == nil
+        guard AIKey.shared.kept != nil else { return state.asksForKey = true }
         (state.hasCovers, state.hasMarks) = (!canvasView.coveredAreas.isEmpty, canvasView.annotations.contains { !($0 is BlurAnnotation) })
         state.askShown.toggle()
         if state.askShown { Task { await AIKey.shared.look() } }
@@ -1032,7 +1033,7 @@ final class EditorWindowController: NSWindowController {
         }
         /// The words are still there.
         func again(_ message: String) { say(message, "Try again") { [weak self] in if self?.state.askShown == false { self?.askForChange() } } }
-        func newKey(_ message: String) { say(message, "New key") { [state] in (state.asksForKey, state.askShown) = (true, true) } }
+        func newKey(_ message: String) { say(message, "New key") { [state] in state.asksForKey = true } }
         switch problem {
         case .offline: again("Could not reach \(name). Please check your internet connection")
         case .slow: again("\(name) took too long")
