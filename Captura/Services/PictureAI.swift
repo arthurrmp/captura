@@ -24,9 +24,6 @@ enum PictureAI {
             if key.hasPrefix("sk-") { self = .openAI } else if key.hasPrefix("AIza") || key.hasPrefix("AQ.") { self = .google } else { return nil }
         }
 
-        /// Whether it says where marks go. For now only Google does.
-        var findsPlaces: Bool { self == .google }
-
         fileprivate var address: URL { URL(string: self == .google ? "https://generativelanguage.googleapis.com/v1beta/" : "https://api.openai.com/v1/")! }
     }
 
@@ -44,7 +41,7 @@ enum PictureAI {
         var version: [Int] {
             title.matches(of: /\d+(\.\d+)*/).last.map { $0.output.0.split(separator: ".").compactMap { Int($0) } } ?? []
         }
-        fileprivate var idVersion: [Int] { id.firstMatch(of: /\d+(\.\d+)*/).map { $0.output.0.split(separator: ".").compactMap { Int($0) } } ?? [] }
+        var idVersion: [Int] { id.firstMatch(of: /\d+(\.\d+)*/).map { $0.output.0.split(separator: ".").compactMap { Int($0) } } ?? [] }
         var isSpecial: Bool {
             let words = (id + " " + title).lowercased().split { !$0.isLetter }
             return ["lite", "mini", "pro", "ultra", "max", "preview", "experimental", "exp"].contains { words.contains($0) }
@@ -64,7 +61,7 @@ enum PictureAI {
     /// The models that can change pictures, the newest first. No name of one is
     /// in this app: they come and go every few months. Costs nothing, so it is
     /// also how a key is checked.
-    static func models(of service: Service, key: String) async throws -> (pictures: [Model], reader: Model?) {
+    static func models(of service: Service, key: String) async throws -> (pictures: [Model], readers: [Model]) {
         let data: Data
         do {
             data = try await answer(to: request(service, service == .google ? "models?pageSize=1000" : "models", key: key))
@@ -89,17 +86,15 @@ enum PictureAI {
             let (a, b) = (one.element.version, other.element.version)
             return a == b ? one.offset < other.offset : b.lexicographicallyPrecedes(a)
         }.map(\.element)
-        return (pictures, service == .google ? reader(in: list?.models ?? []) : nil)
+        return (pictures, readers(service == .google ? (list?.models ?? []).map { ($0.name.replacingOccurrences(of: "models/", with: ""), $0.displayName) } : (list?.data ?? []).map { ($0.id, nil) }, service))
     }
 
-    /// The newest that looks at a picture and answers with words: quick, exact,
-    /// and less than a cent. Not the small ones, not a trial, and none for sound
-    /// or films.
-    private static func reader(in all: [ModelList.Google]) -> Model? {
-        all.compactMap { model -> Model? in
-            let id = model.name.replacingOccurrences(of: "models/", with: "")
-            return id.wholeMatch(of: /gemini-\d+(\.\d+)*-flash/) == nil ? nil : Model(id: id, title: model.displayName ?? title(id))
-        }.max { $0.idVersion.lexicographicallyPrecedes($1.idVersion) }
+    /// Those that look at a picture and answer with words, the newest first. At
+    /// Google the quick one is good at it, and less than a cent. OpenAI calls
+    /// them all in another way, so there the price decides (`AIPrices.reader`).
+    private static func readers(_ all: [(id: String, title: String?)], _ service: Service) -> [Model] {
+        all.filter { $0.id.wholeMatch(of: service == .google ? /gemini-\d+(?:\.\d+)*-flash/ : /gpt-\d+(?:\.\d+)*(?:-[a-z]+)?/) != nil }
+            .map { Model(id: $0.id, title: $0.title ?? title($0.id)) }.sorted { $1.idVersion.lexicographicallyPrecedes($0.idVersion) }
     }
 
     /// The newest of the usual kind. The small ones do worse and the large ones
@@ -178,7 +173,7 @@ enum PictureAI {
     /// Looks at the picture, for "an arrow on each file". `picture` must have its
     /// covers on it. The lines are what Captura has read in it, with their
     /// places: so the service only chooses, and the marks are exact.
-    static func places(for words: String, on picture: CGImage, lines: [RecognizedTextBlock], model: String, key: String) async throws -> Places {
+    static func places(for words: String, on picture: CGImage, lines: [RecognizedTextBlock], service: Service, model: String, key: String) async throws -> Places {
         let size = CGSize(width: picture.width, height: picture.height), zoom = min(1, 2_048 / max(size.width, size.height))
         let width = max(1, Int(size.width * zoom)), height = max(1, Int(size.height * zoom))
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: ImageEncoder.sRGB, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw Problem.other("") }
@@ -187,18 +182,27 @@ enum PictureAI {
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         context.draw(picture, in: CGRect(x: 0, y: 0, width: width, height: height))
         guard let small = context.makeImage(), let file = NSBitmapImageRep(cgImage: small).representation(using: .jpeg, properties: [.compressionFactor: 0.9]) else { throw Problem.other("") }
-        let number: [String: Any] = ["type": "integer"]
-        func object(_ fields: [String: Any]) -> [String: Any] { ["type": "object", "properties": fields, "required": fields.keys.sorted()] }
+        let number: [String: Any] = ["type": "integer"], isGoogle = service == .google
+        func object(_ fields: [String: Any]) -> [String: Any] {
+            // OpenAI wants to hear that there is nothing else.
+            ["type": "object", "properties": fields, "required": fields.keys.sorted()].merging(isGoogle ? [:] : ["additionalProperties": false]) { $1 }
+        }
         func many(_ one: [String: Any]) -> [String: Any] { ["type": "array", "items": one] }
-        var body: [String: Any] = [
+        let form = object([
+            "mark": ["type": "string", "enum": MarkWords.Kind.allCases.map(\.rawValue) + ["none"]],
+            "texts": many(object(["line": number, "words": ["type": "string"]])), "things": many(object(["box": many(number)])),
+        ])
+        let ask = question(for: words, lines, size), bytes = file.base64EncodedString()
+        var body: [String: Any] = isGoogle ? [
             "model": model, "store": false, "generation_config": ["thinking_level": "low"],
-            "input": [["type": "image", "mime_type": "image/jpeg", "data": file.base64EncodedString()], ["type": "text", "text": question(for: words, lines, size)]],
-            "response_format": ["type": "text", "mime_type": "application/json", "schema": object([
-                "mark": ["type": "string", "enum": MarkWords.Kind.allCases.map(\.rawValue) + ["none"]],
-                "texts": many(object(["line": number, "words": ["type": "string"]])), "things": many(object(["box": many(number)])),
-            ])],
+            "input": [["type": "image", "mime_type": "image/jpeg", "data": bytes], ["type": "text", "text": ask]],
+            "response_format": ["type": "text", "mime_type": "application/json", "schema": form],
+        ] : [
+            "model": model, "store": false, "reasoning": ["effort": "low"],
+            "input": [["role": "user", "content": [["type": "input_image", "image_url": "data:image/jpeg;base64,\(bytes)", "detail": "high"], ["type": "input_text", "text": ask]]]],
+            "text": ["format": ["type": "json_schema", "name": "marks", "strict": true, "schema": form]],
         ]
-        var request = request(.google, "interactions", key: key)
+        var request = request(service, isGoogle ? "interactions" : "responses", key: key)
         request.httpMethod = "POST"
         request.timeoutInterval = 40
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -206,16 +210,21 @@ enum PictureAI {
         let data: Data
         do { data = try await answer(to: request) } catch Problem.unfit {
             // A new model may think in another way.
-            body["generation_config"] = nil
+            body[isGoogle ? "generation_config" : "reasoning"] = nil
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
             data = try await answer(to: request)
         }
-        let answer = try? JSONDecoder().decode(Interaction.self, from: data)
-        let said = answer?.steps?.filter { $0.type == "model_output" }.flatMap { $0.content ?? [] }.compactMap(\.text).joined() ?? ""
-        guard let found = try? JSONDecoder().decode(Found.self, from: Data(said.utf8)) else {
-            if let error = answer?.errors?.first { throw problem(200, code: error.code ?? "", message: error.message ?? "") }
-            throw Problem.other("")
+        let said: String
+        if isGoogle {
+            let answer = try? JSONDecoder().decode(Interaction.self, from: data)
+            said = answer?.steps?.filter { $0.type == "model_output" }.flatMap { $0.content ?? [] }.compactMap(\.text).joined() ?? ""
+            if said.isEmpty, let error = answer?.errors?.first { throw problem(200, code: error.code ?? "", message: error.message ?? "") }
+        } else {
+            let parts = (try? JSONDecoder().decode(Response.self, from: data))?.output.filter { $0.type == "message" }.flatMap { $0.content ?? [] } ?? []
+            if parts.contains(where: { $0.type == "refusal" }) { throw Problem.refused }
+            said = parts.compactMap(\.text).joined()
         }
+        guard let found = try? JSONDecoder().decode(Found.self, from: Data(said.utf8)) else { throw Problem.other("") }
         var places = Places(kind: MarkWords.Kind(rawValue: found.mark)), seen = Set<String>()
         places.texts = found.texts.filter { lines.indices.contains($0.line) && seen.insert("\($0.line) \($0.words)").inserted }.map { ($0.line, $0.words) }
         places.things = found.things.map(\.box).filter { $0.count == 4 }.map { box in
@@ -261,6 +270,11 @@ enum PictureAI {
             }
         }
         let steps: [Step]?, errors: [Failure]?, usage: Usage?
+    }
+    private struct Response: Decodable {
+        struct Item: Decodable { let type: String?, content: [Part]? }
+        struct Part: Decodable { let type: String?, text: String? }
+        let output: [Item]
     }
     private struct Pictures: Decodable {
         struct One: Decodable { let b64_json: String? }

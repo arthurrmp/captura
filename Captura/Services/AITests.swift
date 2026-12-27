@@ -139,6 +139,7 @@ enum AITests {
             : json(["data": ([
                 ["id": "gpt-6", "created": 9], ["id": "gpt-image-1", "created": 0, "shutdown_date": "2026-10-23"], ["id": "gpt-image-2.5-flare", "created": 1],
                 ["id": "gpt-image-2.6-sunburst", "created": 3], ["id": "gpt-image-2.6-sunburst-2026-10-01", "created": 3], ["id": "gpt-image-2.6-mini", "created": 4],
+                ["id": "gpt-6-luna", "created": 9], ["id": "gpt-6.1-luna", "created": 9], ["id": "gpt-6.1-terra", "created": 9], ["id": "gpt-6.1-terra-healthcare", "created": 9], ["id": "gpt-6.2-sol", "created": 9], ["id": "gpt-6.3-nobody-knows", "created": 9], ["id": "gpt-6.4-new", "created": 9],
             ] + more).filter { $0["id"] as? String != gone }])
     }
 
@@ -181,7 +182,9 @@ enum AITests {
             all["input_cost_per_image_token"] = gotPicture
             return all
         }
+        func looks(_ got: Double, _ made: Double, _ sees: Bool = true) -> [String: Any] { ["litellm_provider": "openai", "input_cost_per_token": got, "output_cost_per_token": made, "supports_vision": sees, "supports_response_schema": true] }
         return json([
+            "gpt-6-luna": looks(1e-7, 5e-7), "gpt-6.1-luna": looks(1e-7, 5e-7), "gpt-6.1-terra": looks(1e-6, 5e-6), "gpt-6.1-terra-healthcare": looks(1e-6, 5e-6), "gpt-6.2-sol": looks(2e-6, 1e-5), "gpt-6": looks(1e-7, 1e-7, false),
             "sample_spec": ["litellm_provider": "one of many", "output_cost_per_image_token": "a number"], "strange": 3, "gemini/gemini-3-flash": ["litellm_provider": "gemini", "output_cost_per_token": 3e-6, "input_cost_per_token": 5e-7],
             "gemini/gemini-nano-banana-3": one("gemini", 3e-5, 0.0336, words: 7.5e-6, got: 1.5e-6), "gemini-nano-banana-3": one("vertex_ai-language-models", 9),
             "gemini/gemini-3-pro-image": one("gemini", 1.2e-4, 0.134), "gemini/gemini-2.5-flash-image": one("gemini", 3e-5, 0.039), "gpt-image-2.6-sunburst": one("openai", 3e-5, got: 5e-6, gotPicture: 8e-6),
@@ -603,7 +606,8 @@ enum AITests {
         // Twice the same, and one that is not there.
         plan(.arrow, [0, 1, 2, 1, 77])
         _ = editor.testKey(toolKey("e", kVK_ANSI_E))
-        check("the box names no model before somebody has looked", state.askShown && state.pictureWords == nil && AIKey.shared.kept?.reader?.id == "gemini-3-flash")
+        let quick = try? await AIKey.shared.reader()
+        check("the box names no model before somebody has looked", state.askShown && state.pictureWords == nil && quick?.id == "gemini-3-flash")
         state.askShown = false
         state.askWords = "put an arrow on each name"
         editor.ask(state.askWords)
@@ -719,13 +723,40 @@ enum AITests {
         check("without a key it asks for one", state.asksForKey && !state.isChanging)
         state.asksForKey = false
 
-        // Nobody looks for marks at OpenAI yet.
+        // The same at OpenAI, which has other names for everything.
         await setUp(.openAI)
-        Line.service = { _, _ in .init(status: 429, body: json(["error": ["message": "Rate limit reached", "code": "rate_limit_exceeded"]])) }
+        nonisolated(unsafe) var path = "", part: [String: Any] = [:]
         Line.asked = 0
+        Line.service = { request, body in
+            guard request.httpMethod == "POST" else { return .init(body: models(.openAI)) }
+            (path, sent) = (request.url!.path, body)
+            return .init(body: json(["status": "completed", "output": [["type": "reasoning", "content": []], ["type": "message", "content": [part]]]]))
+        }
+        func says(_ what: [String: Any]) { part = ["type": "output_text", "text": String(decoding: json(what), as: UTF8.self)] }
+        says(["mark": "arrow", "texts": [text(0), text(1), text(2)], "things": []])
+        canvas.addAnnotation(BlurAnnotation(bounds: CGRect(x: 440, y: 70, width: 200, height: 50), color: .white))
         editor.ask("arrow on each")
-        await wait { state.toast?.message == "OpenAI is busy" }
-        check("at OpenAI it is a new picture", Line.asked == 1 && state.toast?.message == "OpenAI is busy", state.toast?.message ?? "")
+        check("OpenAI looks, too", state.toast?.message == "OpenAI is looking at the picture\u{2026}", state.toast?.message ?? "")
+        await wait { canvas.annotations.count > 1 }
+        check("and the arrows are the same", canvas.annotations.count == 4 && zip(canvas.annotations.dropFirst().compactMap { $0 as? ArrowAnnotation }, places).allSatisfy { $1.insetBy(dx: -8, dy: -8).contains($0.endPoint) } && state.toast?.message == "3 arrows added", state.toast?.message ?? "")
+        check("the newest that costs less than a cent does it", path == "/v1/responses" && sent["model"] as? String == "gpt-6.1-terra" && sent["store"] as? Bool == false, "\(path) \(sent["model"] ?? "")")
+        let given = ((sent["input"] as? [[String: Any]])?.first?["content"] as? [[String: Any]]) ?? []
+        let shown = (given.first?["image_url"] as? String)?.components(separatedBy: "base64,").last.flatMap { Data(base64Encoded: $0) }.flatMap { NSBitmapImageRep(data: $0)?.cgImage }
+        check("with the words, and covered", (given.last?["text"] as? String)?.contains("0 (450, 210): Name") == true && shown.map { color($0, 0.675, 0.81)[0] > 240 && color($0, 0.45, 0.21)[0] < 20 } == true)
+        let form = ((sent["text"] as? [String: Any])?["format"] as? [String: Any]) ?? [:]
+        check("it may answer in one form only", form["strict"] as? Bool == true && (form["schema"] as? [String: Any])?["additionalProperties"] as? Bool == false)
+        clear()
+        part = ["type": "refusal", "refusal": "No"]
+        editor.ask("arrow on each")
+        await wait { state.toast?.action?.title == "Try again" }
+        check("a refusal is said", state.toast?.message == "OpenAI refused this change", state.toast?.message ?? "")
+        says(["mark": "none", "texts": [], "things": []])
+        state.hideToast()
+        state.askWords = "make it blue"
+        editor.ask(state.askWords)
+        await wait { state.askShown }
+        check("and for a new picture the box says who does it", state.askShown && state.pictureWords == "make it blue" && !state.isChanging)
+        state.askShown = false
         AIKey.shared.remove()
         editor.window?.close()
     }

@@ -11,7 +11,7 @@ struct AskPopover: View {
     private var words: String { state.askWords.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     /// Nobody knows it before somebody has looked at the picture.
-    private var isForPicture: Bool { !words.isEmpty && (key.kept?.service.findsPlaces == false || state.pictureWords == words) }
+    private var isForPicture: Bool { !words.isEmpty && state.pictureWords == words }
 
     var body: some View {
         question(key.kept)

@@ -24,6 +24,9 @@ final class AIPrices: ObservableObject {
         var rates: [String: Rate] = [:], day = Date.distantPast
         /// The last change with each model, and the last one of each service.
         var uses: [String: Use] = [:]
+        /// What it costs when one of OpenAI looks at a picture. Nil: from an
+        /// older Captura.
+        var looks: [String: Double]?
     }
 
     @Published private var kept: Kept {
@@ -34,8 +37,17 @@ final class AIPrices: ObservableObject {
 
     /// Gets the list again, once a day at most, when somebody is about to see it.
     func look() async {
-        guard Date().timeIntervalSince(kept.day) > 86_400, let rates = try? await Self.rates(in: PictureAI.answer(to: URLRequest(url: Self.list))), !rates.isEmpty else { return }
-        (kept.rates, kept.day) = (rates, Date())
+        guard Date().timeIntervalSince(kept.day) > 86_400 || kept.looks == nil, let (rates, looks) = try? await Self.rates(in: PictureAI.answer(to: URLRequest(url: Self.list))), !rates.isEmpty else { return }
+        (kept.rates, kept.looks, kept.day) = (rates, looks, Date())
+    }
+
+    /// The newest that looks at a picture for less than a cent. Of two that are
+    /// as new, the better one costs more.
+    func reader(among all: [PictureAI.Model]) -> PictureAI.Model? {
+        let looks = kept.looks ?? [:]
+        return all.filter { looks[$0.id].map { $0 < 0.01 } == true }.max { one, other in
+            one.idVersion == other.idVersion ? looks[one.id]! < looks[other.id]! : one.idVersion.lexicographicallyPrecedes(other.idVersion)
+        }
     }
 
     func learn(_ use: Use?, _ model: PictureAI.Model, _ service: PictureAI.Service) {
@@ -60,9 +72,9 @@ final class AIPrices: ObservableObject {
     }
 
     /// Those that make pictures, by the name that their service has for them.
-    nonisolated private static func rates(in data: Data) async throws -> [String: Rate] {
+    nonisolated private static func rates(in data: Data) async throws -> (pictures: [String: Rate], looks: [String: Double]) {
         struct Entry: Decodable {
-            var numbers: [String: Double] = [:], maker = ""
+            var numbers: [String: Double] = [:], maker = "", looks = false
             init(from decoder: Decoder) throws {
                 // The list has hundreds of makers, and not all write it the same way.
                 guard let all = try? decoder.container(keyedBy: Name.self) else { return }
@@ -71,6 +83,7 @@ final class AIPrices: ObservableObject {
                 for key in ["output_cost_per_image_token", "output_cost_per_token", "input_cost_per_image_token", "input_cost_per_token", "output_cost_per_image"] {
                     numbers[key] = try? all.decode(Double.self, forKey: Name(key))
                 }
+                looks = maker == "openai" && (try? all.decode(Bool.self, forKey: Name("supports_vision"))) == true && (try? all.decode(Bool.self, forKey: Name("supports_response_schema"))) == true
             }
         }
         struct Name: CodingKey {
@@ -80,8 +93,10 @@ final class AIPrices: ObservableObject {
             init?(stringValue: String) { self.init(stringValue) }
             init?(intValue: Int) { nil }
         }
-        var rates: [String: Rate] = [:]
+        var rates: [String: Rate] = [:], looks: [String: Double] = [:]
         for (name, entry) in try JSONDecoder().decode([String: Entry].self, from: data) {
+            // A picture and a page of text, and a short answer.
+            if entry.looks, let got = entry.numbers["input_cost_per_token"], let made = entry.numbers["output_cost_per_token"] { looks[name] = got * 4_500 + made * 600 }
             guard let picture = entry.numbers["output_cost_per_image_token"], picture > 0 else { continue }
             let words = entry.numbers["input_cost_per_token"] ?? 0
             rates[name.replacingOccurrences(of: "gemini/", with: "")] = Rate(
@@ -89,7 +104,7 @@ final class AIPrices: ObservableObject {
                 pictureIn: entry.numbers["input_cost_per_image_token"] ?? words, wordsIn: words, usual: entry.numbers["output_cost_per_image"]
             )
         }
-        return rates
+        return (rates, looks)
     }
 }
 

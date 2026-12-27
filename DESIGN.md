@@ -208,10 +208,10 @@ Never put squarish corners on a one-row glass bar.
 - **One question: "What should change?"** No sliders, and no model before one is needed: nobody
   knows that before somebody has looked at the picture.
 - **What is a mark stays a mark** (`MarkWords`). "Put an arrow on each name" needs no new
-  picture: Google's quick model says which mark and on what (`PictureAI.places`), for less than
-  a cent, and Captura draws them. One undo takes all of them away. It gets the picture with its
+  picture: a quick model of the service says which mark and on what (`PictureAI.places`), for
+  less than a cent, and Captura draws them. One undo takes all of them away. It gets the picture with its
   covers, and the lines that Captura has read, and only chooses from those: `MarkPlaces` finds
-  the empty side, the same for all, and the edges of a button. OpenAI does not do this yet.
+  the empty side, the same for all, and the edges of a button.
 - **A new picture costs cents, so the box says it first**: which model does it, and for how
   much. It goes out with the next press.
 - **Hiding is not a job for a service.** "Hide private details" and the blur tool do it on the

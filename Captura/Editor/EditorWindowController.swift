@@ -897,13 +897,13 @@ final class EditorWindowController: NSWindowController {
 
     func askForChange() {
         guard goingOn == nil else { return }
-        guard let kept = AIKey.shared.kept else { return state.asksForKey = true }
+        guard AIKey.shared.kept != nil else { return state.asksForKey = true }
         state.hasMarks = canvasView.annotations.contains { !($0 is BlurAnnotation) }
         state.askShown.toggle()
         guard state.askShown else { return }
         Task { await AIKey.shared.look() }
         // Reading takes a second or two, and so does writing.
-        if kept.service.findsPlaces { _ = readForMarks() }
+        _ = readForMarks()
     }
 
     /// What can be read in the picture now, as people see it: nothing is marked
@@ -935,7 +935,7 @@ final class EditorWindowController: NSWindowController {
     func ask(_ words: String) {
         guard goingOn == nil else { return }
         guard let kept = AIKey.shared.kept else { return state.asksForKey = true }
-        guard kept.service.findsPlaces, state.pictureWords != words else { return change(words) }
+        guard state.pictureWords != words else { return change(words) }
         // What it finds a moment later would go out without a cover.
         guard detailSearch == nil else { return state.showToast(icon: "eye.slash", "Private details are still being hidden", seconds: 5) }
         canvasView.commitTextEditing()
@@ -953,16 +953,20 @@ final class EditorWindowController: NSWindowController {
         request.message = state.toast
         showWhatGoesOn()
         request.task = Task { [weak self] in
-            let work = Task.detached(priority: .userInitiated) { () -> (kind: MarkWords.Kind, targets: [MarkWords.Target])? in
-                let key = try await AIKey.shared.read(), known = kept.reader
-                // The list that was kept can be from before Captura looked for this one.
-                let new = known == nil ? try await PictureAI.models(of: kept.service, key: key).reader : nil
-                guard let model = (known ?? new)?.id else { throw PictureAI.Problem.noModel }
-                let things = MarkWords.things(in: try await reading.lines.value)
-                let places = try await PictureAI.places(for: words, on: picture, lines: things.map(\.all), model: model, key: key)
-                return places.kind.map { ($0, MarkWords.targets(of: places, in: things, size: CGSize(width: picture.width, height: picture.height))) }
-            }
-            let answer = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
+            var model: PictureAI.Model?
+            let answer: Result<(kind: MarkWords.Kind, targets: [MarkWords.Target])?, Error>
+            do {
+                model = try await AIKey.shared.reader()
+                let key = try await AIKey.shared.read(), id = model?.id
+                let work = Task.detached(priority: .userInitiated) { () -> (kind: MarkWords.Kind, targets: [MarkWords.Target])? in
+                    // Then only the model for pictures is left.
+                    guard let id else { return nil }
+                    let things = MarkWords.things(in: try await reading.lines.value)
+                    let places = try await PictureAI.places(for: words, on: picture, lines: things.map(\.all), service: kept.service, model: id, key: key)
+                    return places.kind.map { ($0, MarkWords.targets(of: places, in: things, size: CGSize(width: picture.width, height: picture.height))) }
+                }
+                answer = .success(try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() })
+            } catch { answer = .failure(error) }
             guard let self, goingOn === request else { return }
             stopChange()
             state.hideToast()
@@ -973,7 +977,7 @@ final class EditorWindowController: NSWindowController {
                 if !state.askShown { askForChange() }
             case .failure(let error):
                 let problem = error as? PictureAI.Problem ?? .other("")
-                if problem == .modelGone { Task { await AIKey.shared.look(again: true) } }
+                if problem == .modelGone, let model { Task { await AIKey.shared.drop(model) } }
                 guard problem == .other("") || problem == .modelGone else { return changeFailed(problem, kept.service) }
                 state.showToast(icon: "exclamationmark.triangle", "This did not work", seconds: 12, action: .init(title: "Try again") { [weak self] in
                     if self?.state.askShown == false { self?.askForChange() }
