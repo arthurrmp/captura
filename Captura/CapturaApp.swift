@@ -720,14 +720,18 @@ final class AppState: ObservableObject {
     }
 
     func recordingEnded(_ url: URL, _ zoom: String?, takesKeyboard: Bool) async {
+        let board = Clipboard.pasteboard, before = board.changeCount
+        /// Not over something that was copied in the meantime.
+        let copies = { [preferences] in preferences.copyAfterRecording && board.changeCount == before }
         await historyService.addRecording(url, zoom: zoom)
         if preferences.openEditorAfterRecording {
+            if copies() { ZoomStore.shared.copy(url, zoom, to: board, showsWait: false) }
             openRecording(url, zoom: zoom, takesKeyboard: takesKeyboard)
-        } else { await showCard(of: url, zoom) }
+        } else { await showCard(of: url, zoom, copies: copies) }
     }
 
     /// As after a screenshot: it waits in the corner. `isNew`: not only its file.
-    private func showCard(of url: URL, _ zoom: String?, isNew: Bool = true, isCopying: Bool = false) async {
+    private func showCard(of url: URL, _ zoom: String?, isNew: Bool = true, isCopying: Bool = false, copies: () -> Bool = { false }) async {
         // As the file will be, also while it is still being made.
         let store = ZoomStore.shared, entry = zoom.flatMap(store.entry), film = zoom.map { store.film($0, of: url) } ?? url
         let asset = AVURLAsset(url: film), generator = AVAssetImageGenerator(asset: asset)
@@ -738,6 +742,7 @@ final class AppState: ObservableObject {
         guard let item = historyService.items.first(where: { $0.url == url }),
               let frame = try? await generator.image(at: CMTime(seconds: part.lowerBound + min(1, seconds / 2), preferredTimescale: 600)).image else {
             // Without a picture there is nothing to show in a corner.
+            if copies() { store.copy(url, zoom, to: Clipboard.pasteboard) }
             if isNew { openRecording(url, zoom: zoom, takesKeyboard: false) }
             return
         }
@@ -758,8 +763,16 @@ final class AppState: ObservableObject {
             )
         )
         card.item = item.id
+        var waits = isCopying
+        if copies() {
+            // The card says it, not a message.
+            card.model.isCopying = true
+            store.copy(url, zoom, to: Clipboard.pasteboard)
+            waits = zoom.map(store.isWaitingForCopy) ?? false
+            card.model.isCopying = waits
+        }
         guard let zoom else { return }
-        isCopying ? card.waitForCopy(zoom) : card.follow(zoom)
+        waits ? card.waitForCopy(zoom) : card.follow(zoom)
     }
 
     func toggleRecording() {

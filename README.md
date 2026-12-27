@@ -26,7 +26,7 @@
 
 ## One shortcut
 
-Press <kbd>⇧⌘1</kbd> and the screen stands still. Drag over an area, or click a window. Press the shortcut again and you get the whole screen.
+Press <kbd>⇧⌘S</kbd> and the screen stands still. Drag over an area, or click a window. Press the shortcut again and you get the whole screen.
 
 <p align="center">
   <img src="docs/images/choose.webp" width="880" alt="A window with a dashed frame around it, and a message above: Drag an area, click a window, or Whole screen">
@@ -40,7 +40,7 @@ A bar at the bottom decides what you make: a photo, a video, one long picture of
 
 ## Done before you ask
 
-The picture is on your clipboard at once. A small card waits in the corner for a few seconds, in case you want more. Point at it and the buttons appear: edit, copy, save, or keep it on top of your windows. You can also drag it straight into a message.
+The picture is on your clipboard at once. A small card waits in the corner for a few seconds, in case you want more. Click it to edit, or drag it straight into a message. The corners have buttons to copy it, save it, or keep it on top of your windows.
 
 Missed the card? The menu keeps your recent pictures and videos.
 
@@ -90,7 +90,7 @@ Captura does not update itself yet. New versions appear on the [releases page](h
 
 | Keys | What they do |
 |---|---|
-| <kbd>⇧⌘1</kbd> | Capture an area or a window. Twice: the whole screen |
+| <kbd>⇧⌘S</kbd> | The one you need: an area, a window, a video or text. Twice: the whole screen |
 | <kbd>⌥⇧⌘5</kbd> | Record the screen. Again while it records: stop |
 | <kbd>⌥⇧⌘S</kbd> | One long picture of a page that scrolls |
 | <kbd>⌥⇧⌘O</kbd> | Copy text from the screen |

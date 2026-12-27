@@ -33,9 +33,12 @@ struct HotkeyCombo: Equatable {
         return parts
     }
 
-    static let areaDefault = HotkeyCombo(keyCode: UInt32(kVK_ANSI_1), modifiers: UInt32(cmdKey | shiftKey))
-    static let windowDefault = HotkeyCombo(keyCode: UInt32(kVK_ANSI_2), modifiers: UInt32(cmdKey | shiftKey))
-    static let fullscreenDefault = HotkeyCombo(keyCode: UInt32(kVK_ANSI_3), modifiers: UInt32(cmdKey | shiftKey))
+    /// The one shortcut people need. The others are extra.
+    static let areaDefault = HotkeyCombo(keyCode: UInt32(kVK_ANSI_S), modifiers: UInt32(cmdKey | shiftKey))
+    /// What Captura had before: three shortcuts, like macOS.
+    static let earlierArea = HotkeyCombo(keyCode: UInt32(kVK_ANSI_1), modifiers: UInt32(cmdKey | shiftKey))
+    static let earlierWindow = HotkeyCombo(keyCode: UInt32(kVK_ANSI_2), modifiers: UInt32(cmdKey | shiftKey))
+    static let earlierScreen = HotkeyCombo(keyCode: UInt32(kVK_ANSI_3), modifiers: UInt32(cmdKey | shiftKey))
     static let colorPickerDefault = HotkeyCombo(keyCode: UInt32(kVK_ANSI_C), modifiers: UInt32(cmdKey | shiftKey | optionKey))
     static let ocrCaptureDefault = HotkeyCombo(keyCode: UInt32(kVK_ANSI_O), modifiers: UInt32(cmdKey | shiftKey | optionKey))
     static let repeatLastDefault = HotkeyCombo(keyCode: UInt32(kVK_ANSI_R), modifiers: UInt32(cmdKey | shiftKey | optionKey))
@@ -152,6 +155,10 @@ final class Preferences: ObservableObject {
     @Published var recordCountdown: Bool {
         didSet { save() }
     }
+    /// The file of a new recording goes to the clipboard.
+    @Published var copyAfterRecording: Bool {
+        didSet { save() }
+    }
 
     /// How files leave the app. The clipboard always gets a PNG: it is the
     /// one format every app can paste.
@@ -201,9 +208,13 @@ final class Preferences: ObservableObject {
     @Published var backgroundPadding: Double {
         didSet { save() }
     }
-    /// BCP-47 identifier or "auto" (primary system language).
+    /// BCP-47 identifier or "auto" (primary system language). Choosing it
+    /// counts from the next picture on, whatever was used last.
     @Published var translationTarget: String {
-        didSet { save() }
+        didSet {
+            translationLastTarget = ""
+            save()
+        }
     }
     /// Last pair picked in the editor's translate popover. Source is a BCP-47
     /// identifier or "auto" (detect); target is empty until first use.
@@ -241,15 +252,19 @@ final class Preferences: ObservableObject {
         // The areaHotkey check keeps upgrades from pre-marker builds working.
         let hasExisting = defaults.bool(forKey: "hasCoreHotkeys") || defaults.data(forKey: "areaHotkey") != nil
 
+        // Shortcuts are only stored once one was changed.
+        let isKnown = hasExisting || ["onboardingCompleted", "exportCacheOptions", "lastCaptureRegion", "recordings"].contains { defaults.object(forKey: $0) != nil }
+
         if hasExisting {
             self.areaHotkey = Self.loadHotkey(defaults, key: "areaHotkey")
             self.windowHotkey = Self.loadHotkey(defaults, key: "windowHotkey")
             self.fullscreenHotkey = Self.loadHotkey(defaults, key: "fullscreenHotkey")
             self.colorPickerHotkey = Self.loadHotkey(defaults, key: "colorPickerHotkey")
         } else {
-            self.areaHotkey = .areaDefault
-            self.windowHotkey = .windowDefault
-            self.fullscreenHotkey = .fullscreenDefault
+            // An update never changes the keys somebody knows: Settings offers it.
+            self.areaHotkey = isKnown ? .earlierArea : .areaDefault
+            self.windowHotkey = isKnown ? .earlierWindow : nil
+            self.fullscreenHotkey = isKnown ? .earlierScreen : nil
             self.colorPickerHotkey = .colorPickerDefault
         }
 
@@ -271,8 +286,6 @@ final class Preferences: ObservableObject {
         self.hidesDesktopFiles = defaults.bool(forKey: "hidesDesktopFiles")
         // Who used Captura before this could be chosen may have pictures that
         // are months old: an update must not take them away.
-        // Shortcuts are only stored once one was changed.
-        let isKnown = hasExisting || ["onboardingCompleted", "exportCacheOptions", "lastCaptureRegion", "recordings"].contains { defaults.object(forKey: $0) != nil }
         let days = defaults.integer(forKey: "recentsDays"), isChosen = Self.recentsChoices.contains { $0.days == days }
         self.recentsDays = isChosen ? days : isKnown ? 365 : 30
         self.microphoneID = defaults.string(forKey: "microphoneID") ?? ""
@@ -290,6 +303,7 @@ final class Preferences: ObservableObject {
         self.recordCloseness = (defaults.object(forKey: "recordCloseness") as? Double).map { min(max($0, ZoomCamera.choices.lowerBound), ZoomCamera.choices.upperBound) } ?? ZoomCamera.usual
         self.openEditorAfterRecording = defaults.bool(forKey: "openEditorAfterRecording")
         self.recordCountdown = defaults.object(forKey: "recordCountdown") as? Bool ?? true
+        self.copyAfterRecording = defaults.bool(forKey: "copyAfterRecording")
 
         if let path = defaults.string(forKey: "saveDirectory"),
            let url = URL(string: path) {
@@ -314,6 +328,27 @@ final class Preferences: ObservableObject {
         if !defaults.bool(forKey: "hasEditLastHotkey"), !allHotkeys.contains(.editLastDefault) { editLastHotkey = .editLastDefault }
         // Decided once: the next start would take a new person for an old one.
         if !isChosen { defaults.set(recentsDays, forKey: "recentsDays") }
+        if !hasExisting { saveCoreHotkeys(defaults) }
+    }
+
+    /// Whether one shortcut can take the place of the three from before.
+    var canUseOneShortcut: Bool {
+        areaHotkey == .earlierArea && action(with: .areaDefault, except: \.areaHotkey) == nil
+    }
+
+    /// Only those that nobody changed: the rest is somebody's own choice.
+    func useOneShortcut() {
+        areaHotkey = .areaDefault
+        if windowHotkey == .earlierWindow { windowHotkey = nil }
+        if fullscreenHotkey == .earlierScreen { fullscreenHotkey = nil }
+    }
+
+    private func saveCoreHotkeys(_ defaults: UserDefaults) {
+        Self.saveHotkey(defaults, key: "areaHotkey", combo: areaHotkey)
+        Self.saveHotkey(defaults, key: "windowHotkey", combo: windowHotkey)
+        Self.saveHotkey(defaults, key: "fullscreenHotkey", combo: fullscreenHotkey)
+        Self.saveHotkey(defaults, key: "colorPickerHotkey", combo: colorPickerHotkey)
+        defaults.set(true, forKey: "hasCoreHotkeys")
     }
 
     private var revertingLaunchAtLogin = false
@@ -335,10 +370,7 @@ final class Preferences: ObservableObject {
 
     private func save() {
         let defaults = UserDefaults.captura
-        Self.saveHotkey(defaults, key: "areaHotkey", combo: areaHotkey)
-        Self.saveHotkey(defaults, key: "windowHotkey", combo: windowHotkey)
-        Self.saveHotkey(defaults, key: "fullscreenHotkey", combo: fullscreenHotkey)
-        Self.saveHotkey(defaults, key: "colorPickerHotkey", combo: colorPickerHotkey)
+        saveCoreHotkeys(defaults)
         Self.saveHotkey(defaults, key: "ocrCaptureHotkey", combo: ocrCaptureHotkey)
         Self.saveHotkey(defaults, key: "repeatLastHotkey", combo: repeatLastHotkey)
         Self.saveHotkey(defaults, key: "scrollCaptureHotkey", combo: scrollCaptureHotkey)
@@ -363,7 +395,7 @@ final class Preferences: ObservableObject {
         defaults.set(recordCloseness, forKey: "recordCloseness")
         defaults.set(openEditorAfterRecording, forKey: "openEditorAfterRecording")
         defaults.set(recordCountdown, forKey: "recordCountdown")
-        defaults.set(true, forKey: "hasCoreHotkeys")
+        defaults.set(copyAfterRecording, forKey: "copyAfterRecording")
         defaults.set(true, forKey: "hasNewToolHotkeys")
         defaults.set(saveDirectory.absoluteString, forKey: "saveDirectory")
         defaults.set(imageFormat.rawValue, forKey: "imageFormat")

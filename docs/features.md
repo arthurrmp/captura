@@ -38,12 +38,12 @@ The full list. For a short tour, see the [start page](../README.md).
 - Edits always start from a full quality original
 
 ## After the capture
-- **A card in the corner** shows a new screenshot for 6 seconds and a recording for 10, and longer while the pointer is on it: copy, edit, save, or drag it straight into another app. It never takes the keyboard. Prefer the editor right away? There is a switch in Settings, Screenshots
+- **A card in the corner** shows a new screenshot for 6 seconds and a recording for 10, and longer while the pointer is on it: click it to edit, drag it straight into another app, or copy and save it with the buttons in the corners. It never takes the keyboard. Prefer the editor right away? There is a switch in Settings, Screenshots
 - **Keep on top**: press the pin on the card and the picture floats above your other windows while you work
 - **Recents** in the menu bar panel, for a day, a week, a month or a year: click to edit again, drag out to share, right-click to copy, save or keep on top. Hold <kbd>⌥</kbd> there to copy the file path. What leaves Captura always has your covers, crop and marks on it
 - **Names you can find again**: "Safari 2026-12-24 at 14.05.12"
 - **Auto-save**, optionally write every screenshot to your save folder as it happens (Settings, General). The file gets your edits too
-- Copy-to-clipboard on capture (on by default)
+- Copy-to-clipboard on capture (on by default), and for recordings too if you like (Settings, Recording)
 - **Open any picture**: Open With in Finder, or drop it on the icon. Your file is never changed. Copied a picture in another app? The menu offers to edit it
 - **Shortcuts app**: Take a Screenshot, Copy Text from the Screen, Start Recording and Stop Recording
 

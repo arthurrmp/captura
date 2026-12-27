@@ -48,6 +48,9 @@ As native as possible. If macOS already draws it, let macOS draw it.
   to get (Photo, Video, Scroll, Text)? The pointer says where it comes from: drag
   an area, click a window, or press "Whole screen" in the message at the top.
   Photo and Video work the same. Video is a camera (`video`) everywhere.
+- **One shortcut is enough** (`HotkeyCombo.areaDefault`): it leads to everything, and
+  the welcome window and the menu show it first. The others are extra. An update never
+  changes the keys somebody has, Settings offers the new one.
 - **The same shortcut again means: the whole screen, now.** It does what the bar
   says at that moment, whatever the shortcut opened first: Photo takes the picture,
   Video starts recording (with the countdown, if that is on). Scroll and Text have
@@ -55,7 +58,9 @@ As native as possible. If macOS already draws it, let macOS draw it.
   "Whole screen" leads to the options, so the keys stand beside it: "Record it now".
 - **A new screenshot waits in a card** (`CaptureCard`) in the corner: glass
   `.panel`, 8 points of rim, the picture with `.item` corners inside. At rest it
-  only says what already happened ("Copied"); the buttons come with the pointer. A
+  only says what already happened ("Copied"). With the pointer it says "Click to edit":
+  the whole picture is the button, so nothing in the middle looks like one. The small
+  buttons are in the corners, and their names take the place of those words. A
   recording waits there too, a little longer, with its length. While its file is being
   made the card says "Saving 40%" and stays.
 - **A picture kept on top** (`PinnedPicture`) is the card without its buttons: the

@@ -6,15 +6,19 @@
 
 | Shortcut | Action |
 |---|---|
-| <kbd>⇧⌘1</kbd> | Capture an area. Press again for the whole screen |
-| <kbd>⇧⌘2</kbd> | Capture a window |
-| <kbd>⇧⌘3</kbd> | Capture the whole screen |
+| <kbd>⇧⌘S</kbd> | Capture an area or a window. Press again for the whole screen. Video, Scroll and Text are in the bar |
 | <kbd>⌥⇧⌘S</kbd> | One long picture of a page that scrolls |
 | <kbd>⌥⇧⌘R</kbd> | The same area again |
 | <kbd>⌥⇧⌘O</kbd> | Copy text from the screen |
 | <kbd>⌥⇧⌘C</kbd> | Pick a color |
 | <kbd>⌥⇧⌘5</kbd> | Record the screen. Press again for the whole screen, and while it records to stop |
 | <kbd>⌥⇧⌘E</kbd> | Edit the last screenshot |
+
+The first one is all you need, the others are extra. In apps where <kbd>⇧⌘S</kbd>
+means Save As, Captura opens instead: choose other keys if you use that a lot. The
+whole screen can have a shortcut of its own. Did you use Captura when it had
+<kbd>⇧⌘1</kbd>, <kbd>⇧⌘2</kbd> and <kbd>⇧⌘3</kbd>? They stay until you press
+"Use ⇧⌘S" in Settings, Shortcuts.
 
 All of them can be changed in Settings, also to keys that macOS or another app
 uses. Captura answers alone: other apps stay quiet, and for a macOS screenshot

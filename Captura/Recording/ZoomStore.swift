@@ -541,8 +541,9 @@ final class ZoomStore: ObservableObject {
     // MARK: - Copying
 
     /// Copies the video. While its file is still being made the clipboard is
-    /// emptied and gets it later: nobody has to wait and press again.
-    func copy(_ file: URL, _ id: String?, to pasteboard: NSPasteboard = .general) {
+    /// emptied and gets it later: nobody has to wait and press again. `showsWait`
+    /// is off when the video is on the screen anyway.
+    func copy(_ file: URL, _ id: String?, to pasteboard: NSPasteboard = .general, showsWait: Bool = true) {
         // One that is still worked on is followed when it gets a new name.
         guard id.map({ jobs[$0] != nil || !isCurrent($0) }) == true || isThere(file) else { return }
         pasteboard.clearContents()
@@ -553,6 +554,7 @@ final class ZoomStore: ObservableObject {
         guard jobs[id] != nil || !editing.contains(id) else {
             return HUD.show(icon: "doc.on.doc", "This video is still open in the editor. You can paste it when you close that", duration: 4)
         }
+        guard showsWait else { return }
         Task {
             // Most are there in a moment.
             try? await Task.sleep(for: .milliseconds(300))

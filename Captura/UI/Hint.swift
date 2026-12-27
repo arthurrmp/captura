@@ -5,19 +5,22 @@ extension View {
     /// The hint of a control: its name, and the key that does the same. Looks
     /// the same everywhere, also in the window toolbar and while another app
     /// is active.
-    func hint(_ text: String, _ keys: String? = nil) -> some View {
-        background(HintArea(text: text, keys: keys))
+    /// `onPoint` is for who shows the name somewhere else.
+    func hint(_ text: String, _ keys: String? = nil, onPoint: ((Bool) -> Void)? = nil) -> some View {
+        background(HintArea(text: text, keys: keys, onPoint: onPoint))
     }
 }
 
 private struct HintArea: NSViewRepresentable {
     let text: String
     let keys: String?
+    let onPoint: ((Bool) -> Void)?
 
     func makeNSView(context: Context) -> HintView { HintView() }
     func updateNSView(_ view: HintView, context: Context) {
         view.text = text
         view.keys = keys
+        view.onPoint = onPoint
     }
 }
 
@@ -25,6 +28,7 @@ private struct HintArea: NSViewRepresentable {
 final class HintView: NSView {
     var text = ""
     var keys: String?
+    var onPoint: ((Bool) -> Void)?
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -37,10 +41,12 @@ final class HintView: NSView {
     override func mouseEntered(with event: NSEvent) {
         // A normal window may be behind another app's; bars float on top.
         guard let window, NSApp.isActive || window.level > .normal else { return }
-        HintPanel.shared.enter(self)
+        if let onPoint { onPoint(true) } else { HintPanel.shared.enter(self) }
     }
 
-    override func mouseExited(with event: NSEvent) { HintPanel.shared.leave(self) }
+    override func mouseExited(with event: NSEvent) {
+        if let onPoint { onPoint(false) } else { HintPanel.shared.leave(self) }
+    }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)

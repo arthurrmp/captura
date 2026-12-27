@@ -7,14 +7,22 @@ import Carbon
 struct ShortcutRow: View {
     let action: ShortcutAction
     @ObservedObject var preferences: Preferences
+    var showsDetail = true
 
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: action.icon)
                 .font(.system(size: 14, weight: .medium))
                 .frame(width: 20)
-            Text(action.title)
-                .font(.system(size: 13))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(action.title).font(.system(size: 13))
+                if let detail = action.detail, showsDetail {
+                    Text(detail)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Design.quiet)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             Spacer(minLength: 12)
             ShortcutRecorder(
                 combo: Binding(get: { preferences[keyPath: action.path] }, set: { preferences[keyPath: action.path] = $0 }),

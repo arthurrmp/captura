@@ -24,7 +24,6 @@ struct OnboardingWindow: View {
     @ObservedObject private var model: OnboardingModel
     @State private var permissionState: PermissionState = .notGranted
     @State private var accessibilityTrusted = false
-    @State private var litShortcut: String?
     @ObservedObject var preferences: Preferences
     var onComplete: () -> Void
 
@@ -241,15 +240,14 @@ struct OnboardingWindow: View {
     }
 
     private var shortcuts: some View {
-        let actions = Array(ShortcutAction.screenshots.prefix(3)) + [ShortcutAction.record]
-        let lit = actions.first { $0.id == litShortcut } ?? actions[0]
+        let keys = preferences.areaHotkey
         return VStack(alignment: .leading, spacing: 0) {
-            KeyboardStage(used: actions.compactMap { preferences[keyPath: $0.path] }, lit: preferences[keyPath: lit.path], height: 232, drop: 12)
+            KeyboardStage(used: [], lit: keys, height: 232, drop: 12)
             ShowsConflicts(preferences: preferences) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        Text("Your shortcuts").font(.system(size: 24, weight: .semibold))
-                        Text("To take a screenshot of an area, a window or the whole screen.")
+                        Text("One shortcut is enough").font(.system(size: 24, weight: .semibold))
+                        Text("Press it in any app, and choose what you want to take.")
                             .font(.system(size: 14))
                             .foregroundStyle(Design.quiet)
                             .padding(.top, 5)
@@ -259,18 +257,19 @@ struct OnboardingWindow: View {
                             // re-raise it as an alert on later launches.
                             UserDefaults.captura.set(true, forKey: SystemShortcuts.offeredKey)
                         }
-                        ForEach(actions) { action in
-                            if action.id != actions[0].id { rule }
-                            ShortcutRow(action: action, preferences: preferences)
-                                .onHover { inside in
-                                    if inside { litShortcut = action.id } else if litShortcut == action.id { litShortcut = nil }
-                                }
+                        ShortcutRow(action: .main, preferences: preferences, showsDetail: false)
+                        rule
+                        VStack(alignment: .leading, spacing: 13) {
+                            feature("rectangle.dashed", "Drag over an area, or click a window.")
+                            feature("display", "Press the shortcut again for the whole screen.")
+                            feature("video", "Choose Video, Scroll or Text in the bar at the bottom.")
                         }
-                        Text("Click a shortcut to change it. The others are in Settings, and everything is in the menu bar at the top of the screen.")
+                        .padding(.top, 18)
+                        Text("\(keys == .areaDefault ? "Where these keys mean Save As, Captura opens instead. " : "")Click them to choose others. There are more shortcuts in Settings.")
                             .font(.system(size: 13))
                             .foregroundStyle(Design.quiet)
                             .fixedSize(horizontal: false, vertical: true)
-                            .padding(.top, 14)
+                            .padding(.top, 20)
                     }
                     .padding(.horizontal, 36)
                     .padding(.top, 28)

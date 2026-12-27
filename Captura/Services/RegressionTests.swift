@@ -158,8 +158,8 @@ enum RegressionTests {
         check("keys that do nothing in macOS are free", SystemShortcuts.others(with: [
             HotkeyCombo(keyCode: UInt32(kVK_F12), modifiers: 0), HotkeyCombo(keyCode: UInt32(kVK_ANSI_F), modifiers: UInt32(cmdKey | shiftKey)), .areaDefault, .recordDefault,
         ]).isEmpty)
-        SystemShortcuts.test = [28: .fullscreenDefault, 31: .scrollCaptureDefault, 64: .areaDefault]
-        let mine = [HotkeyCombo.areaDefault, .windowDefault, .scrollCaptureDefault]
+        SystemShortcuts.test = [28: .earlierScreen, 31: .scrollCaptureDefault, 64: .areaDefault]
+        let mine = [HotkeyCombo.areaDefault, .earlierWindow, .scrollCaptureDefault]
         check("changed keys of the macOS screenshots are found", SystemShortcuts.conflicts(with: mine).map(\.id) == [31] && SystemShortcuts.others(with: mine) == [.areaDefault])
         SystemShortcuts.turnOff(SystemShortcuts.conflicts(with: mine))
         check("only that one is turned off", SystemShortcuts.conflicts(with: mine).isEmpty && SystemShortcuts.test?.keys.sorted() == [28, 64])
@@ -184,6 +184,31 @@ enum RegressionTests {
         }
         check("an update keeps old pictures for a year", start(["hasCoreHotkeys"]) == 365 && start(["onboardingCompleted"]) == 365 && start(["exportCacheOptions"]) == 365)
         check("a new person starts with a month, and keeps it", start([]) == 30 && start(["onboardingCompleted"], forgets: false) == 30)
+        func forget() { for key in ["hasCoreHotkeys", "areaHotkey", "windowHotkey", "fullscreenHotkey", "onboardingCompleted", "exportCacheOptions"] { store.removeObject(forKey: key) } }
+        func three() -> [HotkeyCombo?] { let now = Preferences(); return [now.areaHotkey, now.windowHotkey, now.fullscreenHotkey] }
+        forget()
+        check("a new person has one shortcut", three() == [.areaDefault, nil, nil])
+        store.set(true, forKey: "onboardingCompleted")
+        check("and still after the welcome", three() == [.areaDefault, nil, nil])
+        forget()
+        store.set(true, forKey: "onboardingCompleted")
+        check("an update keeps the three shortcuts", three() == [.earlierArea, .earlierWindow, .earlierScreen])
+        let earlier = Preferences()
+        earlier.fullscreenHotkey = .editLastDefault
+        earlier.editLastHotkey = nil
+        check("and offers the one", earlier.canUseOneShortcut)
+        earlier.useOneShortcut()
+        check("which leaves a person's own choice alone", three() == [.areaDefault, nil, .editLastDefault] && !earlier.canUseOneShortcut)
+        earlier.areaHotkey = .earlierArea
+        earlier.windowHotkey = .areaDefault
+        check("no offer of keys that are taken", !earlier.canUseOneShortcut)
+        forget()
+        earlier.translationLastTarget = "fr"
+        earlier.translationTarget = "pt-BR"
+        check("a new default language counts at once", Preferences().translationLastTarget.isEmpty)
+        earlier.translationTarget = "auto"
+        forget()
+        store.removeObject(forKey: "editLastHotkey")
         store.set(false, forKey: "hasEditLastHotkey")
         let own = Preferences()
         check("a new shortcut comes by itself", own.editLastHotkey == .editLastDefault)

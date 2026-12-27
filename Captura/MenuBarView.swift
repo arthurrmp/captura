@@ -26,12 +26,7 @@ struct MenuBarView: View {
             }
 
             VStack(spacing: 8) {
-                HStack(spacing: 8) {
-                    tile("Area", "rectangle.dashed", \.areaHotkey, appState.startPhoto)
-                    tile("Window", "macwindow", \.windowHotkey, appState.startPhoto)
-                    tile("Screen", "display", \.fullscreenHotkey, appState.startFullscreenCapture).hint("The whole screen")
-                    tile("Scroll", "arrow.up.and.down.text.horizontal", \.scrollCaptureHotkey, appState.startScrollCapture)
-                }
+                BigRow(title: "Take a screenshot", detail: "Area, window, video or text", shortcut: keys(\.areaHotkey), icon: "camera.fill") { capture(appState.startPhoto) }
                 record
             }
 
@@ -42,6 +37,12 @@ struct MenuBarView: View {
                     MenuRow(title: "Edit the copied picture", shortcut: "", icon: "photo") {
                         capture { Task { await appState.editCopiedPicture() } }
                     }
+                }
+                MenuRow(title: "Whole screen", shortcut: keys(\.fullscreenHotkey), icon: "display") {
+                    capture(appState.startFullscreenCapture)
+                }
+                MenuRow(title: "Scrolling page", shortcut: keys(\.scrollCaptureHotkey), icon: "arrow.up.and.down.text.horizontal") {
+                    capture(appState.startScrollCapture)
                 }
                 MenuRow(title: "The same area again", shortcut: keys(\.repeatLastHotkey), icon: "arrow.counterclockwise") {
                     capture(appState.repeatLastCapture)
@@ -85,50 +86,10 @@ struct MenuBarView: View {
 
     private var record: some View {
         let isRecording = RecordingController.isRecording
-        return Hover { hovered in
-            Button { capture(appState.toggleRecording) } label: {
-                HStack(spacing: 9) {
-                    Image(systemName: isRecording ? "stop.fill" : "circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(isRecording ? .white : Design.live)
-                    Text(isRecording ? "Stop recording" : "Record the screen").font(.system(size: 13, weight: .medium))
-                    Spacer()
-                    Text(keys(\.recordHotkey))
-                        .font(.system(size: 11))
-                        .foregroundStyle(isRecording ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(Design.quiet))
-                }
-                .foregroundStyle(isRecording ? .white : Design.ink)
-                .padding(.horizontal, 14)
-                .frame(height: 40)
-                .background(
-                    RoundedRectangle.item
-                        .fill(isRecording ? Design.live : hovered ? Design.fillHover : Design.fill)
-                )
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    private func tile(
-        _ title: String, _ icon: String, _ path: KeyPath<Preferences, HotkeyCombo?>, _ start: @escaping () -> Void
-    ) -> some View {
-        Hover { hovered in
-            Button { capture(start) } label: {
-                VStack(spacing: 5) {
-                    Image(systemName: icon).font(.system(size: 18, weight: .medium)).frame(height: 24)
-                    Text(title).font(.system(size: 12, weight: .medium))
-                    Text(keys(path)).font(.system(size: 11)).foregroundStyle(Design.quiet)
-                }
-                .frame(maxWidth: .infinity)
-                .frame(height: 78)
-                .background(
-                    RoundedRectangle.item.fill(hovered ? Design.fillHover : Design.fill)
-                )
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
+        return BigRow(
+            title: isRecording ? "Stop recording" : "Record the screen", shortcut: keys(\.recordHotkey),
+            icon: isRecording ? "stop.fill" : "circle.fill", iconColor: Design.live, isLive: isRecording
+        ) { capture(appState.toggleRecording) }
     }
 
     private func keys(_ path: KeyPath<Preferences, HotkeyCombo?>) -> String {
@@ -289,6 +250,46 @@ private struct RecentThumbnail<Menu: View>: View {
         .onAppear { small.isShown = true }
         .onDisappear { small.isShown = false }
         .task(id: small.image == nil) { await load() }
+    }
+}
+
+/// What most people open the menu for.
+private struct BigRow: View {
+    let title: String
+    /// Makes it the first one to look at.
+    var detail: String?
+    let shortcut: String
+    let icon: String
+    var iconColor = Design.ink
+    /// It stops a recording.
+    var isLive = false
+    let action: () -> Void
+
+    var body: some View {
+        Hover { hovered in
+            Button(action: action) {
+                HStack(spacing: 9) {
+                    Image(systemName: icon)
+                        .font(.system(size: 12))
+                        .foregroundStyle(isLive ? .white : iconColor)
+                        .frame(width: 18)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(title).font(.system(size: 13, weight: detail == nil ? .medium : .semibold))
+                        if let detail { Text(detail).font(.system(size: 11)).opacity(0.8) }
+                    }
+                    Spacer()
+                    Text(shortcut)
+                        .font(.system(size: detail == nil ? 11 : 13, weight: detail == nil ? .regular : .semibold))
+                        .foregroundStyle(isLive ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(detail == nil ? Design.quiet : Design.ink))
+                }
+                .foregroundStyle(isLive ? .white : Design.ink)
+                .padding(.horizontal, 12)
+                .frame(height: detail == nil ? 40 : 52)
+                .background(RoundedRectangle.item.fill(isLive ? Design.live : hovered ? Design.fillHover : Design.fill))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
     }
 }
 

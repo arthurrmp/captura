@@ -434,6 +434,8 @@ private struct CaptureCardView: View {
     let onEnter: () -> Void
     let keepOnTop: () -> Void
     let delete: () -> Void
+    /// The name of the button under the pointer.
+    @State private var pointed: String?
 
     var body: some View {
         ZStack {
@@ -452,7 +454,7 @@ private struct CaptureCardView: View {
             .opacity(model.isHovered ? 0 : 1)
             .allowsHitTesting(false)
             // Most cards leave without the pointer ever coming.
-            if model.isHovered { controls.transition(.opacity) }
+            if model.isHovered { controls.transition(.opacity).onDisappear { pointed = nil } }
         }
         .frame(width: model.size.width, height: model.size.height)
         .clipShape(.item)
@@ -480,26 +482,33 @@ private struct CaptureCardView: View {
 
     private var controls: some View {
         ZStack {
-            // The picture stays visible; a drag still starts anywhere on it.
-            Design.graphite.opacity(0.8).allowsHitTesting(false)
-            HStack(spacing: 8) {
-                CardButton(icon: "doc.on.doc", label: "Copy", action: copy)
-                Button("Edit", action: edit)
-                    .buttonStyle(.ink(.filled, height: Bar.control))
-                CardButton(icon: isInFolder ? "folder" : "square.and.arrow.down", label: saveName, action: save)
-                    .disabled(model.isSaving)
-            }
-            // Generous: just missing it would open the editor.
-            CardButton(icon: "xmark", label: "Close", size: 26, reach: 8, action: close)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            // The picture stays visible: the whole of it can be clicked, and
+            // dragged. So these are words, not a button to aim at.
             Group {
-                if model.video == nil { CardButton(icon: "pin", label: "Keep on top", size: 26, reach: 8, action: keepOnTop) } else {
-                    // Most recordings that are not kept are thrown away right here.
-                    CardButton(icon: "trash", label: "Move to the Trash", size: 26, reach: 8, action: delete)
+                Design.graphite.opacity(0.66)
+                VStack(spacing: 2) {
+                    Text(pointed ?? "Click to edit").font(.system(size: 14, weight: .semibold))
+                    if pointed == nil { Text("or drag it out").font(.system(size: 12, weight: .medium)).opacity(0.85) }
                 }
+                .foregroundStyle(.white)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            .allowsHitTesting(false)
+            corner(.topLeading, "xmark", "Close", close)
+            if model.video == nil { corner(.topTrailing, "pin", "Keep on top", keepOnTop) } else {
+                // Most recordings that are not kept are thrown away right here.
+                corner(.topTrailing, "trash", "Move to the Trash", delete)
+            }
+            corner(.bottomLeading, "doc.on.doc", "Copy", copy)
+            corner(.bottomTrailing, isInFolder ? "folder" : "square.and.arrow.down", saveName, save).disabled(model.isSaving)
         }
+    }
+
+    /// Generous: just missing it would open the editor.
+    private func corner(_ place: Alignment, _ icon: String, _ label: String, _ action: @escaping () -> Void) -> some View {
+        CardButton(icon: icon, label: label, size: 28, reach: 8, isOnPicture: true, onPoint: { isInside in
+            if isInside { pointed = label } else if pointed == label { pointed = nil }
+        }, action: action)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: place)
     }
 }
 
@@ -527,6 +536,8 @@ struct CardButton: View {
     var reach: CGFloat = 0
     /// Nothing dark under it: it brings its own.
     var isOnPicture = false
+    /// For who shows the name somewhere else than beside the pointer.
+    var onPoint: ((Bool) -> Void)?
     let action: () -> Void
     @Environment(\.isEnabled) private var isEnabled
 
@@ -544,7 +555,7 @@ struct CardButton: View {
             }
             .buttonStyle(.plain)
         }
-        .hint(label)
+        .hint(label, onPoint: onPoint)
         .accessibilityLabel(label)
     }
 }

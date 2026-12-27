@@ -181,7 +181,10 @@ enum Gallery {
         func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") keys: \(name) \(detail)") }
         let preferences = state.preferences
         // Someone gave "Copy picture of selected area" these keys.
-        SystemShortcuts.test = [31: HotkeyCombo(keyCode: UInt32(kVK_ANSI_S), modifiers: UInt32(cmdKey | shiftKey))]
+        SystemShortcuts.test = [31: .areaDefault]
+        // Somebody who has Captura since before there was one shortcut.
+        (preferences.areaHotkey, preferences.windowHotkey, preferences.fullscreenHotkey) = (.earlierArea, .earlierWindow, .earlierScreen)
+        defer { preferences.useOneShortcut() }
         for (path, name) in [(\Preferences.areaHotkey, "first"), (\.colorPickerHotkey, "last")] {
             let window = settings(state, tab: 3), before = preferences[keyPath: path]
             window.orderFrontRegardless()
@@ -236,7 +239,7 @@ enum Gallery {
         SystemShortcuts.test = [64: spotlight]
         preferences.areaHotkey = spotlight
         await window("keys-spotlight", settings(state, tab: 3))
-        SystemShortcuts.test = [28: .fullscreenDefault, 64: spotlight]
+        SystemShortcuts.test = [28: .earlierScreen, 64: spotlight]
         await window("keys-both", settings(state, tab: 3))
         await window("keys-welcome", welcome(state, step: 2), settle: 2.2)
         SystemShortcuts.test = [:]
@@ -1420,7 +1423,19 @@ enum Gallery {
         await wait(0.5)
         check("the file is made early, once", done == ["prepare"])
         await picture("card-hover", around: around(card))
-        await hints(card.testPanel, "card")
+        // The name of a corner button takes the place of the words in the middle.
+        func names(_ view: NSView) -> [HintView] { (view as? HintView).map { [$0] } ?? view.subviews.flatMap(names) }
+        let corners = names(card.testPanel.contentView!)
+        check("every corner has a name", Set(corners.map(\.text)) == ["Close", "Keep on top", "Copy", "Save to Desktop"])
+        if let corner = corners.first(where: { $0.text == "Save to Desktop" }), let event = NSEvent.enterExitEvent(
+            with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: card.testPanel.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil
+        ) {
+            corner.mouseEntered(with: event)
+            await wait(0.8)
+            check("no label beside the pointer", !HintPanel.shared.isVisible)
+            await picture("card-corner", around: around(card))
+            corner.mouseExited(with: event)
+        }
         await wait(6)
         check("stays under the pointer", CaptureCard.current === card)
         CaptureCard.testPointer = away
@@ -1430,7 +1445,7 @@ enum Gallery {
         check("then goes away", CaptureCard.current == nil && !card.testPanel.isVisible)
 
         let size = card.testPanel.frame.size
-        for (name, x, y) in [("copy", size.width / 2 - 62, size.height / 2), ("edit", size.width / 2, size.height / 2), ("save", size.width / 2 + 62, size.height / 2), ("close", 69, size.height - 69), ("picture", size.width - 68, 68)] {
+        for (name, x, y) in [("copy", 70, 70), ("edit", size.width / 2, size.height / 2), ("save", size.width - 70, 70), ("close", 70, size.height - 70), ("picture", size.width / 2 + 40, 60)] {
             card = show(page)
             CaptureCard.testPointer = NSPoint(x: card.testPanel.frame.midX, y: card.testPanel.frame.midY)
             await wait(0.5)
@@ -2409,6 +2424,47 @@ enum Gallery {
         check("or at once, for who wants that", atOnce != nil && CaptureCard.current == nil)
         atOnce?.window.close()
         state.preferences.openEditorAfterRecording = false
+
+        // Copied without being asked, for who wants that.
+        let board = Clipboard.pasteboard
+        func copied() -> String? { (board.readObjects(forClasses: [NSURL.self]) as? [URL])?.first?.lastPathComponent }
+        Clipboard.copy("before")
+        await state.recordingEnded(file, id, takesKeyboard: false)
+        check("nothing is copied unless somebody wants it", copied() != file.lastPathComponent && CaptureCard.current?.model.isCopied == false)
+        state.preferences.copyAfterRecording = true
+        await state.recordingEnded(file, id, takesKeyboard: false)
+        check("a new recording is copied, and the card says so", copied() == file.lastPathComponent && CaptureCard.current?.model.isCopied == true && CaptureCard.current?.model.isCopying == false)
+        await wait(0.6)
+        if let card = CaptureCard.current { await picture("card-video-copied", around: card.testPanel.frame) }
+        Clipboard.copy("before")
+        let ending = Task { await state.recordingEnded(file, id, takesKeyboard: false) }
+        await Task.yield()
+        Clipboard.copy("meanwhile")
+        await ending.value
+        check("never over something copied meanwhile", board.string(forType: .string) == "meanwhile" && CaptureCard.current?.model.isCopied == false)
+        // Its file is still being made.
+        if let id {
+            ZoomStore.shared.set(true, closer: 2.4, id, file: file)
+            await state.recordingEnded(file, id, takesKeyboard: false)
+            check("a file that is not ready is not on the clipboard yet", copied() == nil && board.string(forType: .string) == nil && CaptureCard.current?.model.working?.hasPrefix("Copying") == true, CaptureCard.current?.model.working ?? "-")
+            await ZoomStore.shared.finish(id)
+            await wait(0.5)
+            check("and is there when it is ready", copied() == file.lastPathComponent && CaptureCard.current?.model.isCopied == true)
+            // The same, with the editor right away.
+            state.preferences.openEditorAfterRecording = true
+            ZoomStore.shared.set(true, closer: ZoomCamera.usual, id, file: file)
+            await state.recordingEnded(file, id, takesKeyboard: false)
+            let editor = await RecordingWindowController.testOpened(file)
+            await wait(1)
+            check("the editor opens, and no card over it", editor != nil && CaptureCard.current == nil, HUD.message)
+            editor?.window.close()
+            await ZoomStore.shared.finish(id)
+            await wait(0.5)
+            check("closed, the copy is there", copied() == file.lastPathComponent)
+            state.preferences.openEditorAfterRecording = false
+        }
+        state.preferences.copyAfterRecording = false
+        CaptureCard.close()
         CaptureCard.testPointer = nil
     }
 

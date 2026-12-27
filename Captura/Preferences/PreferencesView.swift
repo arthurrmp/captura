@@ -261,8 +261,8 @@ private struct GeneralPage: View {
                 .task { usedBytes = await appState.historyService.usedBytes() }
             }
             SettingsGroup(title: "Translation") {
-                SettingsRow(title: "Translate pictures to") {
-                    InkMenu(label: "Translate pictures to", options: Self.languages, selection: $preferences.translationTarget)
+                SettingsRow(title: "Default language", detail: "For Translate, until you choose another there.") {
+                    InkMenu(label: "Default language", options: Self.languages, selection: $preferences.translationTarget)
                 }
             }
         }
@@ -405,6 +405,7 @@ private struct RecordingPage: View {
                 SwitchRow(title: "Mac sound", detail: "Music, videos and calls.", isOn: $preferences.recordSystemAudio)
             }
             SettingsGroup(title: "After each recording") {
+                SwitchRow(title: "Copy it", detail: "Ready to paste as a file. It takes the place of what you copied before.", isOn: $preferences.copyAfterRecording)
                 SwitchRow(
                     title: "Open the editor", detail: "Without this, a small picture waits in the corner for a moment.",
                     isOn: $preferences.openEditorAfterRecording
@@ -428,29 +429,35 @@ private struct RecordingPage: View {
 struct ShortcutAction: Identifiable {
     let title: String
     let icon: String
+    var detail: String?
     let path: ReferenceWritableKeyPath<Preferences, HotkeyCombo?>
     var id: String { title }
 
-    static let screenshots = [
-        ShortcutAction(title: "Area", icon: "rectangle.dashed", path: \.areaHotkey),
-        ShortcutAction(title: "Window", icon: "macwindow", path: \.windowHotkey),
+    /// The one that leads to everything.
+    static let main = ShortcutAction(
+        title: "Take a screenshot", icon: "camera",
+        detail: "Drag over an area or click a window. Press it again for the whole screen. Video, Scroll and Text are in the bar at the bottom.", path: \.areaHotkey
+    )
+    /// The same as the main one. Only for who has keys for it from before.
+    static let window = ShortcutAction(title: "Window", icon: "macwindow", path: \.windowHotkey)
+    static let more = [
         ShortcutAction(title: "Whole screen", icon: "display", path: \.fullscreenHotkey),
         ShortcutAction(title: "Scrolling page", icon: "arrow.up.and.down.text.horizontal", path: \.scrollCaptureHotkey),
         ShortcutAction(title: "The same area again", icon: "arrow.counterclockwise", path: \.repeatLastHotkey),
         ShortcutAction(title: "Edit the last screenshot", icon: "pencil", path: \.editLastHotkey),
     ]
-    static let record = ShortcutAction(title: "Record the screen", icon: "video", path: \.recordHotkey)
     static let tools = [
-        record,
+        ShortcutAction(title: "Record the screen", icon: "video", path: \.recordHotkey),
         ShortcutAction(title: "Copy text from the screen", icon: "text.viewfinder", path: \.ocrCaptureHotkey),
         ShortcutAction(title: "Pick a color", icon: "eyedropper", path: \.colorPickerHotkey),
     ]
+    static let all = [main, window] + more + tools
 }
 
 extension Preferences {
     /// What these keys already do in Captura, apart from `path`.
     func action(with combo: HotkeyCombo, except path: KeyPath<Preferences, HotkeyCombo?>) -> ShortcutAction? {
-        (ShortcutAction.screenshots + ShortcutAction.tools).first { $0.path != path && self[keyPath: $0.path] == combo }
+        ShortcutAction.all.first { $0.path != path && self[keyPath: $0.path] == combo }
     }
 }
 
@@ -464,11 +471,17 @@ private struct ShortcutsPage: View {
                 KeyboardStage(used: preferences.allHotkeys, lit: combo)
             } content: {
                 ShortcutConflictNote(preferences: preferences)
-                SettingsGroup(title: "Take a screenshot", detail: "Click a shortcut to change it.") {
-                    ForEach(ShortcutAction.screenshots) { row($0) }
+                if preferences.canUseOneShortcut {
+                    SettingsNote(
+                        icon: "keyboard", title: "One shortcut is enough",
+                        detail: "\u{21E7}\u{2318}S takes the place of \u{21E7}\u{2318}1, 2 and 3. Where it means Save As, Captura opens instead.",
+                        button: "Use \u{21E7}\u{2318}S", isMain: true, action: preferences.useOneShortcut
+                    )
                 }
-                SettingsGroup(title: "Record and tools") {
-                    ForEach(ShortcutAction.tools) { row($0) }
+                SettingsGroup(title: "Main shortcut", detail: "Click a shortcut to change it.") { row(.main) }
+                SettingsGroup(title: "Extra shortcuts", detail: "You can do without them.") {
+                    if preferences.windowHotkey != nil { row(.window) }
+                    ForEach(ShortcutAction.more + ShortcutAction.tools) { row($0) }
                 }
             }
         }
@@ -476,9 +489,7 @@ private struct ShortcutsPage: View {
 
     /// The row under the pointer, or the most used shortcut.
     private var combo: HotkeyCombo? {
-        let all = ShortcutAction.screenshots + ShortcutAction.tools
-        guard let action = all.first(where: { $0.id == lit }) ?? all.first else { return nil }
-        return preferences[keyPath: action.path]
+        preferences[keyPath: (ShortcutAction.all.first { $0.id == lit } ?? .main).path]
     }
 
     private func row(_ action: ShortcutAction) -> some View {
@@ -560,17 +571,31 @@ struct ShortcutConflictNote: View {
     }
 
     private func note(_ icon: String, _ title: String, _ detail: String, _ button: String? = nil, _ action: @escaping () -> Void = {}) -> some View {
+        // One filled button: the thing most people do next is choosing other keys.
+        SettingsNote(icon: icon, title: title, detail: detail, button: button, isMain: button == "Turn off", action: action)
+            .onAppear(perform: onShown)
+    }
+}
+
+/// Something to know, above the settings it is about.
+private struct SettingsNote: View {
+    let icon: String
+    let title: String
+    let detail: String
+    var button: String?
+    var isMain = false
+    var action: () -> Void = {}
+
+    var body: some View {
         HStack(spacing: 14) {
             Image(systemName: icon)
                 .font(.system(size: 17))
                 .foregroundStyle(Design.ink)
             RowText(title: title, detail: detail)
             Spacer(minLength: 0)
-            // One filled button: the thing most people do next is choosing other keys.
-            if let button { Button(button, action: action).buttonStyle(button == "Turn off" ? .ink : .quiet) }
+            if let button { Button(button, action: action).buttonStyle(isMain ? .ink : .quiet) }
         }
         .padding(14)
         .background(RoundedRectangle.panel.fill(Design.fill))
-        .onAppear(perform: onShown)
     }
 }
