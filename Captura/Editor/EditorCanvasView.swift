@@ -1059,9 +1059,9 @@ final class EditorCanvasView: NSView {
             })
         }
         for mark in marks {
-            let seen = (mark as? MagnifierAnnotation).map(detailLook)
+            let seen = (mark as? MagnifierAnnotation).map(detailLook), isOnDark = (mark as? HighlightAnnotation).map(self.isOnDark)
             inks.append(Ink(area: content) { rect in
-                mark.look(in: rect).map { .painted(Self.number($0, content.intersection(rect.insetBy(dx: -14, dy: -14)), self.isCard, seen, self.rubbed.contains(mark.id))) } ?? .nothing
+                mark.look(in: rect).map { .painted(Self.number($0, content.intersection(rect.insetBy(dx: -14, dy: -14)), self.isCard, seen, isOnDark, self.rubbed.contains(mark.id))) } ?? .nothing
             } draw: { [self] ctx in
                 clipToCard(content, in: ctx)
                 ctx.clip(to: content)
@@ -1268,10 +1268,41 @@ final class EditorCanvasView: NSView {
     private func paint(_ mark: Annotation, in ctx: CGContext) {
         guard mark.staysInPicture else { return mark.draw(in: ctx, imageSize: image.size) }
         inPicture(ctx) {
+            if let highlight = mark as? HighlightAnnotation { return highlight.draw(in: ctx, isOnDark: isOnDark(highlight)) }
             guard let glass = mark as? MagnifierAnnotation else { return mark.draw(in: ctx, imageSize: image.size) }
             let seen = details[glass.id]
             glass.draw(in: ctx, seen?.picture, at: seen?.place ?? .zero)
         }
+    }
+
+    // MARK: What a highlight lies on
+
+    /// Whether most of the page under it is dark. One answer for all of it: pixel
+    /// by pixel, black letters on paper would count as a dark page.
+    private func isOnDark(_ mark: HighlightAnnotation) -> Bool {
+        let look = Self.number(edition, mark.bounds)
+        if let known = shades[mark.id], known.look == look { return known.isDark }
+        let isDark = isDark(in: mark.bounds.intersection(pictureRect))
+        shades[mark.id] = (look, isDark)
+        return isDark
+    }
+    private var shades: [UUID: (look: Int, isDark: Bool)] = [:]
+
+    /// Some points of it are enough.
+    private func isDark(in rect: CGRect) -> Bool {
+        let side = 40
+        guard let pixels, rect.width > 0, rect.height > 0, let ctx = CGContext(
+            data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side, space: CGColorSpace(name: CGColorSpace.genericGrayGamma2_2)!, bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else { return false }
+        ctx.setFillColor(gray: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        ctx.interpolationQuality = .none
+        ctx.scaleBy(x: CGFloat(side) / rect.width, y: CGFloat(side) / rect.height)
+        ctx.translateBy(x: -rect.minX, y: -rect.minY)
+        ctx.draw(pixels, in: imageRect)
+        guard let data = ctx.data else { return false }
+        let points = UnsafeRawBufferPointer(start: data, count: side * side)
+        return points.count { Double($0) < HighlightAnnotation.dark * 255 } * 2 > points.count
     }
 
     // MARK: What a magnifier shows

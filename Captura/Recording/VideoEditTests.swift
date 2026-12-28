@@ -106,7 +106,7 @@ enum VideoEditTests {
 
     /// Stripes, two pixels wide: whatever leaks shows at once. One new picture
     /// after ten seconds, and nothing in between.
-    static func stripes(_ url: URL, size: CGSize = CGSize(width: 1_200, height: 800), pictures: Int = 2, each: Double = 10) async throws {
+    static func stripes(_ url: URL, size: CGSize = CGSize(width: 1_200, height: 800), pictures: Int = 2, each: Double = 10, pixel: (Int, Int) -> UInt32 = { ($0 / 4 + $1 / 4) % 2 == 0 ? 0xFFFFFFFF : 0xFF000000 }) async throws {
         let raw = url.deletingPathExtension().appendingPathExtension("mov")
         let writer = try AVAssetWriter(outputURL: raw, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -124,7 +124,7 @@ enum VideoEditTests {
         let base = CVPixelBufferGetBaseAddress(buffer)!, stride = CVPixelBufferGetBytesPerRow(buffer)
         for y in 0..<Int(size.height) {
             let row = (base + y * stride).assumingMemoryBound(to: UInt32.self)
-            for x in 0..<Int(size.width) { row[x] = (x / 4 + y / 4) % 2 == 0 ? 0xFFFFFFFF : 0xFF000000 }
+            for x in 0..<Int(size.width) { row[x] = pixel(x, y) }
         }
         CVPixelBufferUnlockBaseAddress(buffer, [])
         for index in 0..<pictures {
@@ -223,6 +223,33 @@ enum VideoEditTests {
         paper.crop = nil
         let marked = try await picture(try await render(film, entry, VideoLook(edits: paper), "marker"), at: 5), light = range(marked, CGRect(x: 0.4, y: 0.4, width: 0.2, height: 0.2))
         check("a highlight keeps black black", light.low < 45 && light.high > 200 && light.high < 250, "\(light)")
+
+        // Paper on the left, a dark page on the right, both with bars for letters.
+        let pages = folder.appendingPathComponent("pages.mp4")
+        try await stripes(pages) { x, _ in x < 600 ? (x % 40 < 12 ? 0xFF000000 : 0xFFFFFFFF) : (x % 40 < 12 ? 0xFFFFFFFF : 0xFF1E1E1E) }
+        if let stamp = ZoomStore.FileStamp(pages) {
+            let entry = ZoomStore.Entry(activity: RecordingActivity(items: [], points: points), length: 20, film: CGSize(width: 1_200, height: 800), size: CGSize(width: 1_200, height: 800), quality: "high", file: stamp)
+            let marks = [40.0, 340.0].map { x in
+                VideoEdits.Mark(mark: AnnotationStore.encode(HighlightAnnotation(bounds: CGRect(x: x, y: 100, width: 200, height: 200), color: .init(srgbRed: 1, green: 0.8, blue: 0, alpha: 1)))!, time: nil)
+            }
+            let shown = try await picture(try await render(pages, entry, VideoLook(edits: VideoEdits(marks: marks)), "dark"), at: 5)
+            // From the film itself. Not exact: it is mixed in the colors of the film.
+            let bare = try await picture(pages, at: 5)
+            func parts(_ image: CGImage, _ x: Double) -> [Double] {
+                let color = ZoomTests.color(image, x / 1_200, 0.5)
+                return [16, 8, 0].map { Double(color >> $0 & 255) / 255 }
+            }
+            let ink = [1, 0.8, 0]
+            var far = 0.0, seen: [String] = []
+            // Paper, a letter on it, the dark page, and a letter on that.
+            for (x, isDark) in [(226.0, false), (206, false), (826, true), (806, true)] {
+                let before = parts(bare, x), now = parts(shown, x)
+                let wanted = zip(before, ink).map { isDark ? $0 + 0.4 * $1 * (1 - $0) : $0 * (1 - 0.4 * (1 - $1)) }
+                far = max(far, zip(now, wanted).map { abs($0 - $1) * 255 }.max()!)
+                seen.append("\(before.map { Int($0 * 255) }) \(now.map { Int($0 * 255) })")
+            }
+            check("on a dark page a highlight gives light, and white letters stay white", far <= 14, "\(far) of 255 away: \(seen)")
+        }
 
         // Two lights with their own time, one after the other.
         func spot(_ x: CGFloat, _ time: ClosedRange<Double>?) -> VideoEdits.Mark {

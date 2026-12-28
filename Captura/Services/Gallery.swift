@@ -1050,10 +1050,13 @@ enum Gallery {
             await wait(0.6)
             if let window = controller.window { await self.picture(name, around: window.frame.insetBy(dx: -40, dy: -40)) }
         }
-        let white = SamplePicture.draw(NSSize(width: 800, height: 500)) { _ in
-            NSColor.white.setFill(); NSRect(x: 0, y: 0, width: 800, height: 500).fill()
-            for row in 0..<20 { ("Row \(row) some words of a page that a person reads, again and again and again" as NSString).draw(at: NSPoint(x: 20, y: 470 - row * 24), withAttributes: [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.black]) }
+        func page(_ paper: NSColor, _ ink: NSColor) -> NSImage {
+            SamplePicture.draw(NSSize(width: 800, height: 500)) { _ in
+                paper.setFill(); NSRect(x: 0, y: 0, width: 800, height: 500).fill()
+                for row in 0..<20 { ("Row \(row) some words of a page that a person reads, again and again and again" as NSString).draw(at: NSPoint(x: 20, y: 470 - row * 24), withAttributes: [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: ink]) }
+            }
         }
+        let white = page(.white, .black)
         let colors: [NSColor] = [.systemRed, .systemOrange, .systemYellow, .systemGreen, .systemBlue, .systemPurple, .systemPink, .white, .black]
         let marks = await open(white)
         for (i, color) in colors.enumerated() {
@@ -1066,6 +1069,12 @@ enum Gallery {
         marks.testCanvas.addAnnotation(ArrowAnnotation(start: CGPoint(x: 100, y: 400), end: CGPoint(x: 600, y: 440), color: .systemRed, strokeWidth: 4))
         marks.testCanvas.addAnnotation(HighlightAnnotation(bounds: CGRect(x: 200, y: 380, width: 200, height: 80), color: .systemYellow))
         await picture("look-marks", of: marks)
+        let night = await open(page(Design.hex(0x1E1F22), Design.hex(0xD5D7DB)))
+        for (i, color) in colors.enumerated() { night.testCanvas.addAnnotation(HighlightAnnotation(bounds: CGRect(x: 40 + CGFloat(i) * 80, y: 200, width: 70, height: 100), color: color)) }
+        for row in [2, 5] { night.testCanvas.addAnnotation(HighlightAnnotation(bounds: CGRect(x: 18, y: CGFloat(469 - row * 24), width: 330, height: 21), color: .systemYellow)) }
+        night.testCanvas.deselectAll()
+        await picture("look-highlight-dark", of: night)
+        night.close()
         marks.window?.setContentSize(NSSize(width: 700, height: 500))
         await picture("look-marks-fit", of: marks)
         marks.testCanvas.mode = .crop

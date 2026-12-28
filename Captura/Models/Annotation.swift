@@ -939,6 +939,9 @@ final class BlurAnnotation: Annotation {
 // MARK: - Highlight
 
 final class HighlightAnnotation: Annotation {
+    /// Darker than this, from 0 to 1, a page counts as dark.
+    static let dark = 0.4
+
     let id = UUID()
     var bounds: CGRect
     var color: NSColor
@@ -960,9 +963,14 @@ final class HighlightAnnotation: Annotation {
         bounds.intersects(rect) ? Self.number(bounds.intersection(rect), color) : nil
     }
 
-    func draw(in ctx: CGContext, imageSize: CGSize) {
+    func draw(in ctx: CGContext, imageSize: CGSize) { draw(in: ctx, isOnDark: false) }
+
+    /// On paper a marker takes light away, so black letters stay black. On a dark
+    /// page nothing would be left of it: there it gives light, and white letters
+    /// stay white.
+    func draw(in ctx: CGContext, isOnDark: Bool) {
         ctx.saveGState()
-        ctx.setBlendMode(.multiply)
+        ctx.setBlendMode(isOnDark ? .screen : .multiply)
         ctx.setFillColor(color.withAlphaComponent(0.4).cgColor)
         ctx.fill(bounds)
         ctx.restoreGState()

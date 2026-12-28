@@ -163,7 +163,8 @@ struct Choice<Value: Hashable>: View {
     let options: [(value: Value, title: String)]
     @Binding var selection: Value
     var height: CGFloat = 24
-    /// Next to more important things: the fill is a tint, not solid ink.
+    /// On glass, next to more important things: the fill is a tint, not solid ink.
+    /// So every option is ink there. Grey on a tint on glass cannot be read.
     var isQuiet = false
     @Namespace private var space
 
@@ -175,7 +176,7 @@ struct Choice<Value: Hashable>: View {
                     Text(option.title)
                         .font(.system(size: 12, weight: isSelected ? .semibold : .medium).monospacedDigit())
                         .fixedSize()
-                        .foregroundStyle(!isSelected ? Design.quiet : isQuiet ? Design.ink : Design.paper)
+                        .foregroundStyle(isQuiet ? Design.ink : isSelected ? Design.paper : Design.quiet)
                         .padding(.horizontal, 11)
                         .frame(height: height)
                         .background {

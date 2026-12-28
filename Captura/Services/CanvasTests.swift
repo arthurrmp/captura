@@ -30,6 +30,7 @@ extension RegressionTests {
             }
         }
         coversFromTheStart(page)
+        highlightOnDark()
         overFilm()
         await zoom(page)
     }
@@ -166,6 +167,54 @@ extension RegressionTests {
         check("a mark on a video is whole again after a crop is undone", whole != nil && part != whole && shown() == whole)
         canvas.performRedo()
         check("and cut again after redo", shown() == part)
+    }
+
+    /// A marker has to be seen on a dark page too, and letters stay as they are.
+    private static func highlightOnDark() {
+        // Paper with black bars for letters, and beside it a dark page with white ones.
+        let image = SamplePicture.draw(NSSize(width: 800, height: 400)) { context in
+            for (x, page, letters) in [(0.0, 1.0, 0.0), (400.0, 0.12, 1.0)] {
+                context.setFillColor(CGColor(srgbRed: page, green: page, blue: page, alpha: 1))
+                context.fill(CGRect(x: x, y: 0, width: 400, height: 400))
+                context.setFillColor(CGColor(srgbRed: letters, green: letters, blue: letters, alpha: 1))
+                for bar in 0..<20 { context.fill(CGRect(x: x + Double(bar) * 20, y: 0, width: 6, height: 400)) }
+            }
+        }
+        let canvas = EditorCanvasView(image: image), mark = HighlightAnnotation(bounds: CGRect(x: 40, y: 100, width: 200, height: 100), color: NSColor(srgbRed: 1, green: 0.8, blue: 0, alpha: 1))
+        canvas.addAnnotation(mark)
+        canvas.addAnnotation(MagnifierAnnotation(detail: CGRect(x: 420, y: 100, width: 60, height: 60), bounds: CGRect(x: 560, y: 220, width: 160, height: 160), color: .white, strokeWidth: 3))
+        canvas.deselectAll()
+        let window = show(canvas)
+        defer { window.orderOut(nil) }
+        /// Between two letters, and on one, as red, green and blue in the finished picture.
+        func colors(_ x: Double) -> (page: [Int], letter: [Int]) {
+            let result = canvas.renderFinalImage().cgImage(forProposedRect: nil, context: nil, hints: nil)!
+            func parts(_ x: Double) -> [Int] {
+                let color = ZoomTests.color(result, x / 800, 150 / 400.0)
+                return [16, 8, 0].map { color >> $0 & 255 }
+            }
+            return (parts(x + 13), parts(x + 3))
+        }
+        func isNear(_ a: [Int], _ b: [Int]) -> Bool { zip(a, b).allSatisfy { abs($0 - $1) <= 3 } }
+        let paper = colors(100)
+        check("on paper a highlight takes light away", isNear(paper.page, [255, 235, 153]) && isNear(paper.letter, [0, 0, 0]), "\(paper)")
+        var worst = 0
+        // Slowly from one page to the other: on its way it becomes the other kind.
+        for _ in 0..<12 {
+            mark.move(by: CGSize(width: 30, height: 0))
+            canvas.needsDisplay = true
+            worst = max(worst, difference(canvas))
+        }
+        let dark = colors(500)
+        check("on a dark page it gives light, and white letters stay white", isNear(dark.page, [120, 103, 31]) && isNear(dark.letter, [255, 255, 255]), "\(dark)")
+        check("the canvas shows the same on the way there, also in a magnifier", worst <= 50, "\(worst)")
+        // The same place of another picture.
+        let light = SamplePicture.draw(NSSize(width: 800, height: 400)) { _ in
+            NSColor.white.setFill()
+            NSRect(x: 0, y: 0, width: 800, height: 400).fill()
+        }
+        canvas.replace(with: light, hasShadow: false)
+        check("another picture under it counts at once", isNear(colors(500).page, [255, 235, 153]), "\(colors(500))")
     }
 
     private static func coversFromTheStart(_ page: NSImage) {

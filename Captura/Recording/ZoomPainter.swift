@@ -28,7 +28,7 @@ final class ZoomPainter: @unchecked Sendable {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
               let library = try? device.makeLibrary(source: Self.source, options: nil) else { return nil }
         var pipelines: [String: MTLComputePipelineState] = [:]
-        for name in ["zoom", "tiles", "cells", "blurY", "blurC", "solidY", "solidC", "highlightY", "highlightC", "pictureY", "pictureC", "darkY", "darkC", "faceY", "faceC"] {
+        for name in ["zoom", "tiles", "cells", "blurY", "blurC", "solidY", "solidC", "shade", "highlightY", "highlightC", "pictureY", "pictureC", "darkY", "darkC", "faceY", "faceC"] {
             guard let function = library.makeFunction(name: name), let pipeline = try? device.makeComputePipelineState(function: function) else { return nil }
             pipelines[name] = pipeline
         }
@@ -179,12 +179,17 @@ final class ZoomPainter: @unchecked Sendable {
         defer { encoder.endEncoding() }
         let whole = (place.width, place.height), half = (place.width / 2, place.height / 2)
         switch layer.ink {
-        case .solid(let color), .highlight(let color):
-            var name = "solid"
-            if case .highlight = layer.ink { name = "highlight" }
+        case .solid(let color):
             area.color = SIMD4(color, 1)
-            run(name + "Y", encoder, [room.b.y, room.b.c, room.a.y], &area, whole)
-            run(name + "C", encoder, [room.b.y, room.b.c, room.a.c], &area, half)
+            run("solidY", encoder, [room.b.y, room.b.c, room.a.y], &area, whole)
+            run("solidC", encoder, [room.b.y, room.b.c, room.a.c], &area, half)
+        case .highlight(let color):
+            // The page under it can change from one moment to the next.
+            guard let shade = texture(.r16Float, 1, 1) else { return false }
+            area.color = SIMD4(color, Float(HighlightAnnotation.dark))
+            run("shade", encoder, [room.b.y, room.b.c, shade], &area, (1, 1))
+            run("highlightY", encoder, [room.b.y, room.b.c, room.a.y, shade], &area, whole)
+            run("highlightC", encoder, [room.b.y, room.b.c, room.a.c, shade], &area, half)
         case .dark(let lights):
             // More than anybody draws, and as much as fits.
             let now = lights.map { light in
@@ -429,21 +434,39 @@ final class ZoomPainter: @unchecked Sendable {
         to.write(float4(mix(underC.read(place).rg, toC(area.color.rgb) + 128.0 / 255.0, area.share), 0, 0), place);
     }
 
-    // Like a real marker: it only takes light away, so black letters stay black.
-    static float3 marked(float3 rgb, constant Area &area) { return rgb * (1 - 0.4 * area.share * (1 - area.color.rgb)); }
+    // How much of the page under a marker is dark, from some points of it. In between
+    // it is a little of both, so nothing jumps when a page goes by.
+    kernel void shade(Read underY [[texture(0)]], Read underC [[texture(1)]], Write to [[texture(2)]],
+                      constant Area &area [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+        float all = 0;
+        for (int y = 0; y < 40; y++)
+            for (int x = 0; x < 40; x++) {
+                uint2 place = uint2(area.origin + int2((float2(x, y) + 0.5) / 40 * float2(area.size)));
+                float3 rgb = toRGB(underY.read(place).r, underC.read(place / 2).rg);
+                all += pow(dot(pow(rgb, 2.2), bright), 1 / 2.2) < area.color.a ? 1 : 0;
+            }
+        to.write(float4(smoothstep(0.5, 0.65, all / 1600)), at);
+    }
 
-    kernel void highlightY(Read underY [[texture(0)]], Read underC [[texture(1)]], Write to [[texture(2)]],
+    // Like a real marker it takes light away, so black letters stay black. On a dark
+    // page it gives light, and white letters stay white.
+    static float3 marked(float3 rgb, constant Area &area, float dark) {
+        float share = 0.4 * area.share;
+        return mix(rgb * (1 - share * (1 - area.color.rgb)), rgb + share * area.color.rgb * (1 - rgb), dark);
+    }
+
+    kernel void highlightY(Read underY [[texture(0)]], Read underC [[texture(1)]], Write to [[texture(2)]], Read shade [[texture(3)]],
                            constant Area &area [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
         uint2 place = uint2(area.origin) + at;
         float3 rgb = toRGB(underY.read(place).r, underC.read(place / 2).rg);
-        to.write(float4(toY(marked(rgb, area)) + 16.0 / 255.0), place);
+        to.write(float4(toY(marked(rgb, area, shade.read(uint2(0)).r)) + 16.0 / 255.0), place);
     }
 
-    kernel void highlightC(Read underY [[texture(0)]], Read underC [[texture(1)]], Write to [[texture(2)]],
+    kernel void highlightC(Read underY [[texture(0)]], Read underC [[texture(1)]], Write to [[texture(2)]], Read shade [[texture(3)]],
                            constant Area &area [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
         uint2 place = uint2(area.origin) / 2 + at, first = place * 2;
         float y = (underY.read(first).r + underY.read(first + uint2(1, 0)).r + underY.read(first + uint2(0, 1)).r + underY.read(first + 1).r) / 4;
-        to.write(float4(toC(marked(toRGB(y, underC.read(place).rg), area)) + 128.0 / 255.0, 0, 0), place);
+        to.write(float4(toC(marked(toRGB(y, underC.read(place).rg), area, shade.read(uint2(0)).r)) + 128.0 / 255.0, 0, 0), place);
     }
 
     struct Light { float4 box; float radius; float share; };

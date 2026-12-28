@@ -75,7 +75,8 @@ As native as possible. If macOS already draws it, let macOS draw it.
   (`CardButton(isOnPicture: true)`): nobody knows how bright the picture is.
 - **Glass gets a little shade** (graphite, 50%), so white words stay readable
   over a white page. Never cover it more than that. Grey words on glass are
-  `quietOnGlass`: the usual grey is lost there.
+  `quietOnGlass`: the usual grey is lost there. On a tint on glass even that is, so the words
+  of a quiet `Choice` are ink.
 
 | Shape | For |
 | --- | --- |
@@ -198,6 +199,9 @@ Never put squarish corners on a one-row glass bar.
   A magnifier shows the covered picture, pixel by pixel (`detail(of:)`): made larger from the
   bare one, the edge of a cover would show a little of what is under it. A video has no
   magnifier, it has the zoom.
+- **A highlight can be seen on every page, and letters stay as they are.** On paper it takes
+  light away. Where most of the page under it is dark, it gives light. Pictures (`isOnDark`)
+  and videos (the `shade` shader) follow the same rule.
 - **A background never puts a card behind a see-through picture.** Canvas and file
   are drawn by the same function (`paint`).
 - **New marks fit the picture** (`EditorCanvasView.markScale`).
