@@ -13,6 +13,9 @@ final class FrozenScreens {
     nonisolated static let patience = 0.5
 
     private(set) var stills: [CGDirectDisplayID: CGImage] = [:]
+    /// The mouse pointer at that moment, when it should be in the picture. The stills are
+    /// without it, for the colors and the text in them.
+    let pointer: ScreenPointer?
     var onStill: ((CGDirectDisplayID, CGImage) -> Void)?
     private var isReleased = false
 
@@ -21,7 +24,8 @@ final class FrozenScreens {
     static var testStill: CGImage?
     #endif
 
-    init(hidesDesktopFiles: Bool) {
+    init(hidesDesktopFiles: Bool, pointer: ScreenPointer? = nil) {
+        self.pointer = pointer
         let started = CACurrentMediaTime(), documents = CaptureService.documentWindows()
         #if DEBUG
         if let still = Self.testStill {
@@ -108,6 +112,18 @@ final class StillWindow: NSPanel {
         view.layerContentsRedrawPolicy = .never
         contentView = view
     }
+
+    /// People see what will be in the picture.
+    func show(_ pointer: ScreenPointer?) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        mark.contents = pointer?.image
+        if let pointer { mark.frame = pointer.frame.offsetBy(dx: -frame.minX, dy: -frame.minY) }
+        if mark.superlayer == nil { contentView?.layer?.addSublayer(mark) }
+        CATransaction.commit()
+    }
+
+    private let mark = CALayer()
 
     func show(_ still: CGImage) {
         CATransaction.begin()

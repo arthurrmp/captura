@@ -33,6 +33,7 @@ enum RegressionTests {
             }),
             ("ways-out", {
                 secondDisplay()
+                await pointer()
                 await waysOut(preferences)
                 await copyOnClose(preferences)
                 await together(preferences)
@@ -2341,6 +2342,48 @@ enum RegressionTests {
         check("and does not change the next one", preferences.backgroundPadding == 100)
         preferences.backgroundPadding = 48
         preferences.toolStyles = [:]
+    }
+
+    /// The mouse pointer in a screenshot. The still is one of our own.
+    private static func pointer() async {
+        guard let screen = NSScreen.screens.first else { return }
+        let now = ScreenPointer.now(at: CGPoint(x: screen.frame.minX + 200, y: screen.frame.minY + 300))
+        check("there is a pointer", now.map { $0.size.width > 8 && $0.image.width >= Int($0.size.width * screen.backingScaleFactor) && CGRect(origin: .zero, size: $0.size).contains($0.tip) } == true, "\(String(describing: now?.size))")
+        let red = canvas(20, 40, alpha: true) { context in
+            context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 20, height: 40))
+        }
+        // 10 by 20 points, the tip 2 from the left and 3 from the top.
+        let place = CGPoint(x: screen.frame.minX + 200, y: screen.frame.minY + 300), mark = ScreenPointer(image: red, size: CGSize(width: 10, height: 20), tip: CGPoint(x: 2, y: 3), place: place)
+        let scale = screen.backingScaleFactor, still = canvas(Int(screen.frame.width * scale), Int(screen.frame.height * scale)) { context in
+            context.setFillColor(CGColor(gray: 1, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 20_000, height: 20_000))
+        }
+        /// The first and the last red pixel, in points from the bottom left of the picture.
+        func found(_ image: NSImage?) -> CGRect? {
+            guard let image else { return nil }
+            let picture = cgImage(image), data = pixels(picture), scale = CGFloat(picture.width) / image.size.width
+            var box = CGRect.null
+            for y in 0..<picture.height {
+                for x in 0..<picture.width where data[(y * picture.width + x) * 4] > 200 && data[(y * picture.width + x) * 4 + 1] < 50 {
+                    box = box.union(CGRect(x: CGFloat(x) / scale, y: CGFloat(picture.height - 1 - y) / scale, width: 1 / scale, height: 1 / scale))
+                }
+            }
+            return box.isNull ? nil : box
+        }
+        let service = CaptureService(), area = SelectedRegion(localRect: NSRect(x: 150, y: 250, width: 200, height: 100), on: screen)
+        func take(_ target: CaptureTarget, _ isOn: Bool = true, _ pointer: ScreenPointer? = mark) async -> NSImage? {
+            await service.capture(CaptureChoice(target: target, still: still, pointer: pointer), showsPointer: isOn)?.image
+        }
+        let taken = await take(.region(area)), box = found(taken)
+        check("the pointer is where it was", box == CGRect(x: 48, y: 33, width: 10, height: 20) && taken?.size == CGSize(width: 200, height: 100), "\(String(describing: box))")
+        let whole = found(await take(.screen(screen.displayID)))
+        check("also on the whole screen", whole == CGRect(x: 198, y: 283, width: 10, height: 20), "\(String(describing: whole))")
+        let without = await take(.region(area), false), none = await take(.region(area), true, nil)
+        check("only when somebody wants it", found(without) == nil && without != nil && found(none) == nil && none != nil)
+        let far = await take(.region(SelectedRegion(localRect: NSRect(x: 400, y: 250, width: 200, height: 100), on: screen)))
+        check("and not when it was somewhere else", far != nil && found(far) == nil)
+        check("half of it at the edge", found(await take(.region(SelectedRegion(localRect: NSRect(x: 203, y: 250, width: 100, height: 100), on: screen)))) == CGRect(x: 0, y: 33, width: 5, height: 20))
     }
 
     /// The spotlight and the magnifier. Both are made of the picture itself.

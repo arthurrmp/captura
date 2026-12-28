@@ -50,11 +50,14 @@ struct CaptureChoice {
     var source: String?
     /// Option was held: the opposite of the shadow setting, for this one.
     var flipsShadow = false
+    /// The mouse pointer when the screen stood still. Nil: as it is when the picture is
+    /// taken.
+    var pointer: ScreenPointer?
 }
 
 /// A new screenshot, with what is known about where it came from.
 struct Capture {
-    let image: NSImage
+    var image: NSImage
     /// The app it shows most of, for the file name. Nil when not clear.
     var source: String?
     /// See-through room for the shadow around the picture of a window, in
@@ -82,6 +85,7 @@ final class CaptureService {
     private var outgoing: SelectionOverlayWindow?
 
     var hidesDesktopFiles: () -> Bool = { false }
+    var showsPointer: () -> Bool = { false }
     /// The desktop or the displays changed while choosing: what is on the
     /// overlay is not true anymore. True when it was the displays.
     var onScreensChanged: ((Bool) -> Void)?
@@ -150,7 +154,7 @@ final class CaptureService {
         let started = CACurrentMediaTime(), previous = outgoing
         outgoing = nil
         // First of all: every moment counts for what is on the screen now.
-        let frozen = freezes ? previous?.handOverStills() ?? FrozenScreens(hidesDesktopFiles: hidesDesktopFiles()) : nil
+        let frozen = freezes ? previous?.handOverStills() ?? FrozenScreens(hidesDesktopFiles: hidesDesktopFiles(), pointer: showsPointer() ? .now() : nil) : nil
         let overlay = SelectionOverlayWindow(
             cursor: cursor, areaOnly: areaOnly, again: again, frozen: frozen, hidesDesktopFiles: hidesDesktopFiles()
         ) { [weak self] choice in
@@ -196,18 +200,24 @@ final class CaptureService {
 
     /// Nil when it failed; `lastError` says why, and is nil too when the
     /// window or the display is simply gone.
-    func capture(_ choice: CaptureChoice, roundedCorners: Bool = false, shadow: Bool = false) async -> Capture? {
+    func capture(_ choice: CaptureChoice, roundedCorners: Bool = false, shadow: Bool = false, showsPointer: Bool = false) async -> Capture? {
         lastError = nil
+        let pointer = showsPointer ? choice.pointer ?? (choice.still == nil ? .now() : nil) : nil
         do {
-            var capture: Capture?
+            var capture: Capture?, place: CGRect?
             switch choice.target {
             case .region(let region):
                 capture = try await screen(region.displayID, area: region.rect, still: choice.still, roundedCorners: roundedCorners)
+                place = region.cocoaRect
             case .screen(let id):
                 capture = try await screen(id, still: choice.still)
+                place = NSScreen.screens.first { $0.displayID == id }?.frame
             case .window(let id):
-                capture = try await window(id, shadow: shadow != choice.flipsShadow)
+                (capture, place) = try await window(id, shadow: shadow != choice.flipsShadow)
+                // Beside the window it is not about that.
+                if let pointer, place?.contains(pointer.place) != true { place = nil }
             }
+            if let pointer, let place, let taken = capture { capture?.image = await Self.adding(pointer, to: taken.image, at: place, margin: taken.shadowMargin) }
             capture?.source = choice.source
             return capture
         } catch {
@@ -236,9 +246,17 @@ final class CaptureService {
         return Capture(image: NSImage(cgImage: await Self.finished(raw, radius: roundedCorners ? 10 * CGFloat(raw.width) / points.width : 0), size: points))
     }
 
-    private func window(_ id: CGWindowID, shadow: Bool) async throws -> Capture? {
+    private static func adding(_ pointer: ScreenPointer, to image: NSImage, at place: CGRect, margin: CGFloat) async -> NSImage {
+        guard let picture = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return image }
+        let area = place.insetBy(dx: -margin, dy: -margin), size = image.size
+        return await Task.detached(priority: .userInitiated) { pointer.drawn(on: picture, of: area) }.value.map { NSImage(cgImage: $0, size: size) } ?? image
+    }
+
+    /// With its place on the screen, from the bottom left. Nil when something sticks out
+    /// of the window: then nobody knows where the picture begins.
+    private func window(_ id: CGWindowID, shadow: Bool) async throws -> (Capture?, CGRect?) {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let window = content.windows.first(where: { $0.windowID == id }) else { return nil }
+        guard let window = content.windows.first(where: { $0.windowID == id }) else { return (nil, nil) }
 
         // Desktop-independent filter captures just this window, regardless
         // of which display it's on or what overlaps it.
@@ -252,11 +270,13 @@ final class CaptureService {
         // in a given size the window would shrink until both fit.
         guard let raw = try await SCScreenshotManager.captureScreenshot(contentFilter: filter, configuration: config).sdrImage else { throw CocoaError(.featureUnsupported) }
         let size = NSSize(width: CGFloat(raw.width) / scale, height: CGFloat(raw.height) / scale), margin = Self.shadowMargin
+        let isWhole = abs(size.width - window.frame.width) <= 1 && abs(size.height - window.frame.height) <= 1
+        let place = isWhole ? NSScreen.screens.first.map { CGRect(x: window.frame.minX, y: $0.frame.maxY - window.frame.maxY, width: size.width, height: size.height) } : nil
         if shadow, let padded = await Task.detached(priority: .userInitiated, operation: { Self.applyShadowBackdrop(to: raw, pointPadding: margin, pixelScale: scale) }).value {
-            return Capture(image: NSImage(cgImage: padded, size: NSSize(width: size.width + 2 * margin, height: size.height + 2 * margin)), shadowMargin: margin)
+            return (Capture(image: NSImage(cgImage: padded, size: NSSize(width: size.width + 2 * margin, height: size.height + 2 * margin)), shadowMargin: margin), place)
         }
         let image = await Task.detached(priority: .userInitiated) { ImageEncoder.normalized(raw) }.value
-        return Capture(image: NSImage(cgImage: image, size: size))
+        return (Capture(image: NSImage(cgImage: image, size: size)), place)
     }
 
     private static let shadowMargin: CGFloat = 40

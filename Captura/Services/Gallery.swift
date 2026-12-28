@@ -106,6 +106,10 @@ enum Gallery {
                 let stage = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 574, height: 212), styleMask: .borderless, backing: .buffered, defer: false)
                 stage.contentView = view
                 await window("stage-\(name)", stage, settle: 1.3)
+                guard name == "window" else { continue }
+                state.preferences.showsPointer = true
+                await window("stage-pointer", stage, settle: 1)
+                state.preferences.showsPointer = false
             }
         }
         if wants("card-use") { await card(looks: false) }

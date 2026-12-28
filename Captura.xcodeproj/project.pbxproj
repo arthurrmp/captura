@@ -81,6 +81,7 @@
 		9C14E15C77C9B353350E7F1A /* KeyNames.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0112F2E925EC961366000EB0 /* KeyNames.swift */; };
 		9E398B1373556121F5D4D69A /* SelectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 341E2376E8C641EDED514ED6 /* SelectionTests.swift */; };
 		9F823EDC357A3F7E32C80337 /* PictureActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17BB43146542D82D57D6228 /* PictureActions.swift */; };
+		A3B958A3A5284403FA2B65BA /* ScreenPointer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E558DC89A4281EFC7BC287B /* ScreenPointer.swift */; };
 		A45A641B9490CF5FB4E88557 /* EditorWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BE899CAFA5C0802BA43519B /* EditorWindowController.swift */; };
 		AC3977A0FF281B148CFC9EAA /* AutoScroller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E5CC4317820C866F3A62BD2 /* AutoScroller.swift */; };
 		B039849C160901721705709D /* TranslationTypography.swift in Sources */ = {isa = PBXBuildFile; fileRef = A91454F2EF0AEE1FD02F758C /* TranslationTypography.swift */; };
@@ -181,6 +182,7 @@
 		74892838B85D0AAC460F38DD /* CapturaApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CapturaApp.swift; sourceTree = "<group>"; };
 		74ED1EC9E345F3709DE76BA4 /* ZoomPainter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ZoomPainter.swift; sourceTree = "<group>"; };
 		7987880C079BF543F3FED23B /* SmallPicture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmallPicture.swift; sourceTree = "<group>"; };
+		7E558DC89A4281EFC7BC287B /* ScreenPointer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenPointer.swift; sourceTree = "<group>"; };
 		80C4B43F80C241162F0427EF /* SelectionOverlayWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelectionOverlayWindow.swift; sourceTree = "<group>"; };
 		81A173B33A2094ECC799E0B4 /* Clipboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Clipboard.swift; sourceTree = "<group>"; };
 		845FB98DEA0E1144140D87CC /* TextLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextLayout.swift; sourceTree = "<group>"; };
@@ -429,6 +431,7 @@
 				E5639B56DE21C5C612156088 /* CaptureModePicker.swift */,
 				2A1B01D9929D9391F8D82196 /* ColorPickerOverlay.swift */,
 				BAAF2FA7157B699617FD2566 /* FrozenScreens.swift */,
+				7E558DC89A4281EFC7BC287B /* ScreenPointer.swift */,
 				6B1713EB3FA044A8A320F67D /* ScreenWindows.swift */,
 				30586B7F77AB58858D10B97A /* ScrollCaptureController.swift */,
 				E494D214412005E53C9A1C57 /* ScrollStitcherTests.swift */,
@@ -610,6 +613,7 @@
 				779FC2EC97131705AC05CBE1 /* RegressionTests.swift in Sources */,
 				1B078BF44CCD304FDFC094B9 /* SamplePicture.swift in Sources */,
 				CDDE6270D05E4350142527EB /* ScreenPermissions.swift in Sources */,
+				A3B958A3A5284403FA2B65BA /* ScreenPointer.swift in Sources */,
 				6A488E7DAA4BBA8D845AB70C /* ScreenRecorder.swift in Sources */,
 				F46C95364A62F88306CCA86A /* ScreenWindows.swift in Sources */,
 				F5F847DFFA7CF03F417D217C /* ScreenshotMark.swift in Sources */,

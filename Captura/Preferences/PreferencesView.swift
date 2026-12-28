@@ -374,6 +374,7 @@ private struct ScreenshotsPage: View {
                 )
                 .onHover { point(.window, $0) }
                 SwitchRow(title: "Round corners on areas", isOn: $preferences.roundedAreaCorners).onHover { point(.area, $0) }
+                SwitchRow(title: "Show the pointer", isOn: $preferences.showsPointer).onHover { point(.window, $0) }
                 SwitchRow(title: "Hide desktop files", isOn: $preferences.hidesDesktopFiles).onHover { point(.desktop, $0) }
             }
             SettingsGroup(title: "After each screenshot") {

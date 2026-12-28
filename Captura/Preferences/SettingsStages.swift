@@ -153,6 +153,7 @@ struct ScreenshotsStage: View {
             .animation(.easeOut(duration: 0.14), value: lit)
             .animation(.snappy, value: preferences.includeWindowShadow)
             .animation(.snappy, value: preferences.roundedAreaCorners)
+            .animation(.snappy, value: preferences.showsPointer)
             .animation(.snappy, value: preferences.openEditorAfterCapture)
             .animation(.snappy, value: preferences.copyToClipboardAfterCapture)
             .animation(.snappy, value: bytes)
@@ -192,10 +193,15 @@ struct ScreenshotsStage: View {
     }
 
     @ViewBuilder private func picture(width: CGFloat) -> some View {
-        if isArea {
-            area(CGSize(width: width * 0.88, height: width * 0.55), corner: 16).transition(.opacity)
-        } else {
-            SampleWindow(width: width, shadow: preferences.includeWindowShadow).transition(.opacity)
+        Group {
+            if isArea {
+                area(CGSize(width: width * 0.88, height: width * 0.55), corner: 16).transition(.opacity)
+            } else {
+                SampleWindow(width: width, shadow: preferences.includeWindowShadow).transition(.opacity)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if preferences.showsPointer { Image(nsImage: NSCursor.arrow.image).offset(x: -width * 0.05, y: -width * 0.08).transition(.opacity) }
         }
     }
 

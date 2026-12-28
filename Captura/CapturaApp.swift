@@ -90,6 +90,7 @@ final class AppState: ObservableObject {
         let isPreview = TestRun.isActive
 
         captureService.hidesDesktopFiles = { [weak self] in self?.preferences.hidesDesktopFiles ?? false }
+        captureService.showsPointer = { [weak self] in self?.preferences.showsPointer ?? false }
         captureService.onScreensChanged = { [weak self] in self?.chooseAgain(displaysChanged: $0) }
 
         AppPresence.staysOutOfDock = isPreview
@@ -557,7 +558,7 @@ final class AppState: ObservableObject {
 
     private func takeNow(_ choice: CaptureChoice) async {
         if let capture = await captureService.capture(
-            choice, roundedCorners: preferences.roundedAreaCorners, shadow: preferences.includeWindowShadow
+            choice, roundedCorners: preferences.roundedAreaCorners, shadow: preferences.includeWindowShadow, showsPointer: preferences.showsPointer
         ) {
             handleCapture(capture)
         } else {
