@@ -51,6 +51,13 @@ struct RecentsSearch: View {
                     .padding(MenuBarView.margin)
                 }
                 .scrollEdgeEffectStyle(.soft, for: .top)
+                // Below there is nothing that would make it soft.
+                .mask {
+                    VStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: MenuBarView.margin)
+                    }
+                }
                 .onChange(of: search.chosen) { _, chosen in if let chosen { scroll.scrollTo(chosen) } }
                 .onChange(of: search.words) { if let first = search.found?.first { scroll.scrollTo(first.id, anchor: .bottom) } }
             }
@@ -85,8 +92,8 @@ struct RecentsSearch: View {
 
     private var field: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").font(.system(size: 13, weight: .medium)).foregroundStyle(Design.quiet)
-            TextField(text: $search.words, selection: $place, prompt: Text("A word, an app or a day").foregroundStyle(Design.quiet)) { EmptyView() }
+            Image(systemName: "magnifyingglass").font(.system(size: 13, weight: .medium)).foregroundStyle(Design.quietOnGlass)
+            TextField(text: $search.words, selection: $place, prompt: Text("A word, an app or a day").foregroundStyle(Design.quietOnGlass)) { EmptyView() }
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
                 .focused($isTyping)
@@ -95,7 +102,7 @@ struct RecentsSearch: View {
                 .onSubmit { if let item = history.items.first(where: { $0.id == search.chosen }) { RecentMenu.open(item, appState, dismiss) } }
                 .onExitCommand(perform: back)
             Button(action: back) {
-                Image(systemName: "xmark.circle.fill").font(.system(size: 14)).foregroundStyle(Design.quiet).contentShape(.circle)
+                Image(systemName: "xmark.circle.fill").font(.system(size: 14)).foregroundStyle(Design.quietOnGlass).contentShape(.circle)
             }
             .buttonStyle(.plain)
             .hint(search.words.isEmpty ? "Back" : "Clear", "esc")
@@ -159,7 +166,7 @@ struct RecentsSearch: View {
         ForEach(Array(days.enumerated()), id: \.element.name) { index, day in
             Text(day.name.prefix(1).uppercased() + day.name.dropFirst())
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Design.quiet)
+                .foregroundStyle(Design.quietOnGlass)
                 .padding(.top, index == 0 ? 0 : 18)
                 .padding(.bottom, 7)
             // Known by its first picture: every day has a row 0.
@@ -187,7 +194,7 @@ struct RecentsSearch: View {
                 Text(words.missing == 1 ? "One screenshot could not be read" : "\(words.missing) screenshots could not be read").font(.system(size: 11)).monospacedDigit()
             }
         }
-        .foregroundStyle(Design.quiet)
+        .foregroundStyle(Design.quietOnGlass)
     }
 
     private var stillReading: some View {
@@ -227,13 +234,13 @@ private struct FoundRow: View {
                     VStack(alignment: .leading, spacing: 3) {
                         if let line = picture.line {
                             line.reduce(Text(verbatim: "")) { text, part in
-                                Text("\(text)\(Text(part.text).font(.system(size: 13, weight: part.isFound ? .semibold : .regular)).foregroundStyle(part.isFound ? Design.ink : Design.quiet))")
+                                Text("\(text)\(Text(part.text).font(.system(size: 13, weight: part.isFound ? .semibold : .regular)).foregroundStyle(part.isFound ? Design.ink : Design.quietOnGlass))")
                             }
                             .lineLimit(2)
-                            Text("\(item.source), \(time)").font(.system(size: 11)).foregroundStyle(Design.quiet).lineLimit(1)
+                            Text("\(item.source), \(time)").font(.system(size: 11)).foregroundStyle(Design.quietOnGlass).lineLimit(1)
                         } else {
                             Text(item.source).font(.system(size: 13, weight: .medium)).lineLimit(2)
-                            Text(time.prefix(1).uppercased() + time.dropFirst()).font(.system(size: 11)).foregroundStyle(Design.quiet).lineLimit(1)
+                            Text(time.prefix(1).uppercased() + time.dropFirst()).font(.system(size: 11)).foregroundStyle(Design.quietOnGlass).lineLimit(1)
                         }
                     }
                     Spacer(minLength: 0)

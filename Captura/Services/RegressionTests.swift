@@ -2467,6 +2467,13 @@ enum RegressionTests {
         check("a corner makes it larger, in the same shape", glass.bounds.width > size.width + 30 && abs(glass.bounds.width / glass.bounds.height - size.width / size.height) < 0.01, "\(size) \(glass.bounds)")
         draw(large, [CGPoint(x: glass.bounds.maxX - 6, y: glass.bounds.maxY - 6), CGPoint(x: 200, y: 200), CGPoint(x: 1, y: 1)])
         check("never smaller than what it shows", glass.bounds.width >= glass.detail.width && glass.bounds.minX >= 0)
+        // Nothing cuts off a part of its edge, however far somebody pushes or pulls it.
+        let whole = CGRect(x: 0, y: 0, width: 800, height: 500).insetBy(dx: -0.01, dy: -0.01), middle = CGPoint(x: glass.bounds.midX, y: glass.bounds.midY)
+        draw(large, [middle, CGPoint(x: middle.x - 400, y: middle.y - 300), CGPoint(x: middle.x - 900, y: middle.y - 700)])
+        check("its edge stays in the picture when it is moved", whole.contains(glass.outline) && glass.outline.minX < 0.01 && glass.outline.minY < 0.01, "\(glass.outline)")
+        draw(large, [CGPoint(x: glass.bounds.maxX - 6, y: glass.bounds.maxY - 6), CGPoint(x: 700, y: 450), CGPoint(x: 1500, y: 1200)])
+        check("and when it is made larger", whole.contains(glass.outline) && max(glass.outline.maxX - 800, glass.outline.maxY - 500) > -0.01, "\(glass.outline)")
+        for _ in 0..<2 { glasses.performUndo() }
         glasses.duplicateSelected()
         let copy = glasses.annotations.last as? MagnifierAnnotation
         check("a second one shows the same", glasses.annotations.count == 2 && copy?.detail == glass.detail && copy?.bounds.origin != glass.bounds.origin)

@@ -362,8 +362,8 @@ struct ToolPalette: View {
                 .padding(6)
                 .floatingBar()
 
-                // A crop has no color. Its place stays, or the tools would jump.
-                if isForVideo, state.tool == .crop { Color.clear.frame(width: 44, height: 44) } else {
+                // A crop and a spotlight have no color. Its place stays, or the tools would jump.
+                if isForVideo, state.tool == .crop || state.isColorless { Color.clear.frame(width: 44, height: 44) } else {
                 HStack(spacing: 2) {
                     PaletteAccessoryButton(help: state.showsCover ? "Blur or a solid color" : "Color of arrows and text") {
                         colorPopoverShown.toggle()
@@ -372,13 +372,13 @@ struct ToolPalette: View {
                             BlurSpot().frame(width: 20, height: 20)
                         } else {
                             Circle()
-                                .fill(state.showsCover ? state.coverColor ?? .black : state.color)
+                                .fill(state.isColorless ? .white.opacity(0.3) : state.showsCover ? state.coverColor ?? .black : state.color)
                                 .frame(width: 20, height: 20)
                                 .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 1))
                         }
                     }
                     .disabled(state.isColorless)
-                    .opacity(state.isColorless ? 0.3 : 1)
+                    .opacity(state.isColorless ? 0.5 : 1)
                     .popover(isPresented: $colorPopoverShown, arrowEdge: .top) {
                         if state.showsCover {
                             CoverSwatchPopover(selection: $state.coverColor, isForVideo: isForVideo)

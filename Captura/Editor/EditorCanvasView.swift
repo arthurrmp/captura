@@ -1858,7 +1858,7 @@ final class EditorCanvasView: NSView {
     /// it is larger than the room are left free (clamping would invert and
     /// force movement).
     private func clampedMoveDelta(_ delta: CGSize, for mark: Annotation) -> CGSize {
-        let rect = mark.bounds, room = room(for: mark)
+        let rect = (mark as? MagnifierAnnotation)?.outline ?? mark.bounds, room = room(for: mark)
         var dx = delta.width
         var dy = delta.height
         if rect.width <= room.width {

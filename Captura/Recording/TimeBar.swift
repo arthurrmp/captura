@@ -165,7 +165,7 @@ struct TimeBar: View {
         let look = TimeLine.look(cutting, line, width)
         var all = [Handle(end: .start, time: cutting.ends.lowerBound, x: look.ends.low - 3), Handle(end: .end, time: cutting.ends.upperBound, x: look.ends.high + 3)]
         for part in look.parts {
-            let pace = cutting.paces[part.index], shift = pace.isGone ? 6.0 : 0
+            let pace = cutting.paces[part.index], shift = TimeLine.shift(pace)
             all.append(Handle(end: .start, index: part.index, time: pace.range.lowerBound, x: part.low + shift))
             all.append(Handle(end: .end, index: part.index, time: pace.range.upperBound, x: part.high - shift))
         }
@@ -270,6 +270,13 @@ private struct TimeLine: View, Animatable {
     private static let side = 6.0
     /// Between a time and its handle, so that the line stands free there.
     private static let air = 3.0
+    /// The same beside a cut: only as much as the line itself, which stands at the end of
+    /// what stays and not in it.
+    private static let seam = 1.0
+    /// Of the handles of a faster part. They are in it, for the same reason.
+    private static let grip = 4.0
+    /// From an end of a part to the middle of its handle.
+    static func shift(_ pace: Pace) -> Double { pace.isGone ? seam + side / 2 : 2 + grip / 2 }
     /// The thin lines go this much below the play button beside it.
     static let below = 3.0
 
@@ -301,7 +308,7 @@ private struct TimeLine: View, Animatable {
         for (index, pace) in timing.paces.enumerated() where pace.range.overlaps(timing.ends) {
             let range = pace.range.clamped(to: timing.ends)
             var (low, high) = (scale.place(range.lowerBound, width), scale.place(range.upperBound, width))
-            let missing = max(0, (pace.isGone ? 2 * (air + side) + 4 : 14) - (high - low)) / 2
+            let missing = max(0, (pace.isGone ? 2 * (seam + side) + 4 : 2 * (2 + grip) + 2) - (high - low)) / 2
             (low, high) = (max(low - missing, before), high + missing)
             parts.append((index, low, high))
             before = high
@@ -317,21 +324,13 @@ private struct TimeLine: View, Animatable {
             let hasMore = (left: low > span.lowerBound + 0.01, right: high < span.upperBound - 0.01), fade = 24 / max(width - 2 * Self.edge, 48)
             context.opacity = isCut ? 0.5 : 1
             context.fill(
-                Path(roundedRect: CGRect(x: Self.edge, y: middle - 2, width: width - 2 * Self.edge, height: 4), cornerRadius: 2),
+                bar(scale, middle, width),
                 with: .linearGradient(Gradient(stops: [
                     .init(color: .white.opacity(hasMore.left ? 0 : 0.22), location: 0), .init(color: .white.opacity(0.22), location: fade),
                     .init(color: .white.opacity(0.22), location: 1 - fade), .init(color: .white.opacity(hasMore.right ? 0 : 0.22), location: 1),
                 ]), startPoint: CGPoint(x: Self.edge, y: 0), endPoint: CGPoint(x: width - Self.edge, y: 0))
             )
             context.opacity = 1
-            for time in seams.cuts {
-                let x = scale.place(time, width)
-                context.fill(Path(CGRect(x: x - 1.5, y: middle - 4, width: 3, height: 8)), with: .color(Design.graphite))
-            }
-            for range in seams.fast {
-                let (low, high) = scale.piece(range, width)
-                for x in stride(from: low + 3, to: high, by: 6) { context.fill(Path(CGRect(x: x, y: middle - 3, width: 3, height: 6)), with: .color(Design.graphite)) }
-            }
             for other in others {
                 let (low, high) = scale.piece(other.range, width), line = CGRect(x: low, y: middle + 10 + 5 * Double(other.row), width: high - low, height: 3)
                 // The end of one can be seen on another.
@@ -362,6 +361,23 @@ private struct TimeLine: View, Animatable {
         }
     }
 
+    /// The line itself. It is open where something is cut out, and in short pieces where
+    /// it is faster.
+    private func bar(_ scale: Scale, _ middle: Double, _ width: Double) -> Path {
+        var holes: [(low: Double, high: Double)] = seams.cuts.map { (scale.place($0, width) - 2, scale.place($0, width) + 2) }
+        for range in seams.fast {
+            let (low, high) = scale.piece(range, width)
+            holes += stride(from: low, to: high, by: 6).map { ($0, $0 + 3) }
+        }
+        var path = Path(), low = Self.edge
+        for hole in holes.sorted(by: { $0.low < $1.low }) + [(width - Self.edge, width)] {
+            let high = min(hole.low, width - Self.edge)
+            if high - low > 0.5 { path.addRoundedRect(in: CGRect(x: low, y: middle - 2, width: high - low, height: 4), cornerSize: CGSize(width: min(2, (high - low) / 2), height: min(2, (high - low) / 2))) }
+            low = max(low, hole.high)
+        }
+        return path
+    }
+
     /// What stays is in white frames, and what is faster says how much.
     private func draw(_ timing: RecordingEditor.Timing, _ scale: Scale, _ middle: Double, _ width: Double, in context: inout GraphicsContext) {
         let look = Self.look(timing, scale, width), height = 16.0, thin = 1.5
@@ -369,8 +385,8 @@ private struct TimeLine: View, Animatable {
         var runs: [(low: Double, high: Double)] = [], low = look.ends.low
         for part in look.parts where timing.paces[part.index].isGone {
             // The handles are in the cut, beside the time that stays.
-            runs.append((low, part.low + Self.air))
-            low = part.high - Self.air
+            runs.append((low, part.low + Self.seam))
+            low = part.high - Self.seam
         }
         runs.append((low, look.ends.high))
         for run in runs {
@@ -385,7 +401,7 @@ private struct TimeLine: View, Animatable {
             let pace = timing.paces[part.index], place = CGPoint(x: (part.low + part.high) / 2, y: middle), room = part.high - part.low
             func write(_ words: String, _ color: Color) {
                 let text = context.resolve(Text(words).font(.system(size: 11, weight: .semibold).monospacedDigit()).foregroundStyle(color))
-                if text.measure(in: CGSize(width: 200, height: 20)).width < room - (pace.isGone ? 2 * (Self.air + Self.side) + 4 : 8) { context.draw(text, at: place) }
+                if text.measure(in: CGSize(width: 200, height: 20)).width < room - 2 * Self.shift(pace) + (pace.isGone ? Self.side + 4 : Self.grip + 4) { context.draw(text, at: place) }
             }
             if pace.isGone {
                 if held == part.index, let length { write(length, .white) }
@@ -393,9 +409,9 @@ private struct TimeLine: View, Animatable {
             }
             let box = CGRect(x: part.low, y: middle - height / 2, width: room, height: height)
             context.fill(Path(box), with: .color(.white.opacity(0.62)))
-            for x in [box.minX - 2, box.maxX - 2] {
-                context.fill(Path(roundedRect: CGRect(x: x - 1, y: box.minY - 1, width: 6, height: height + 2), cornerRadius: 2.5), with: .color(Design.graphite))
-                context.fill(Path(roundedRect: CGRect(x: x, y: box.minY, width: 4, height: height), cornerRadius: 2), with: .color(.white))
+            for x in [box.minX + 2, box.maxX - 2 - Self.grip] {
+                context.fill(Path(roundedRect: CGRect(x: x - 1, y: box.minY - 1, width: Self.grip + 2, height: height + 2), cornerRadius: 2.5), with: .color(Design.graphite))
+                context.fill(Path(roundedRect: CGRect(x: x, y: box.minY, width: Self.grip, height: height), cornerRadius: 2), with: .color(.white))
             }
             write(held == part.index ? length ?? "" : "\(Int(pace.speed))\u{00D7}", Design.graphite)
         }

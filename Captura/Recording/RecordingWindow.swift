@@ -641,10 +641,9 @@ private struct RecordingRoot: View {
                 if editor.knowsClicks {
                     Toggle(isOn: Binding(get: { editor.zooms && editor.whyNoZoom == nil }, set: { editor.setZoom($0) })) {
                         Label("Zoom", systemImage: "cursorarrow.click").labelStyle(.titleAndIcon)
-                            .foregroundStyle(editor.whyNoZoom != nil ? AnyShapeStyle(.tertiary) : editor.zooms && editor.cutting == nil ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                            .foregroundStyle(Lit.words(isOn: editor.zooms, isResting: editor.whyNoZoom != nil || editor.cutting != nil))
                     }
-                    // Lit, not filled: the filled one is Copy.
-                    .tint(.white.opacity(0.24))
+                    .tint(Lit.fill(isResting: editor.cutting != nil))
                     .disabled(editor.whyNoZoom != nil || editor.cutting != nil)
                     .hint(editor.whyNoZoom ?? (editor.zooms ? "Without the zoom on clicks" : "Zoom in on clicks"))
                     Button { isShown.toggle() } label: { Label("How close", systemImage: "chevron.down").imageScale(.small) }
@@ -662,14 +661,25 @@ private struct RecordingRoot: View {
                     ShownToggle(title: "Shortcuts", icon: "command", isOn: editor.showsKeys, isResting: editor.cutting != nil, isNarrow: isNarrow, set: editor.setKeys)
                         .hint(editor.showsKeys ? "Without the shortcuts you pressed" : "Show the shortcuts you pressed")
                 }
-                Button(action: editor.beginCut) { Label("Trim", systemImage: "scissors").labelStyle(.titleAndIcon) }
-                    .disabled(editor.cutting != nil)
-                    .hint("Shorter, or parts of it faster", "\u{2318}T")
+                Toggle(isOn: Binding(get: { editor.cutting != nil }, set: { $0 ? editor.beginCut() : editor.applyCut() })) {
+                    Label("Trim", systemImage: "scissors").labelStyle(.titleAndIcon).foregroundStyle(Lit.words(isOn: editor.cutting != nil))
+                }
+                .tint(Lit.fill())
+                .hint(editor.cutting == nil ? "Shorter, or parts of it faster" : "Done", editor.cutting == nil ? "\u{2318}T" : "\u{21A9}")
             }
         }
     }
 
-    /// Something that is in the video or not. Lit, not filled: the filled one is Copy.
+    /// Lit, not filled: the filled one is Copy. macOS makes the words of a lit button black
+    /// when it is switched off, so all of them say themselves how they look.
+    private enum Lit {
+        static func words(isOn: Bool, isResting: Bool = false) -> AnyShapeStyle {
+            isResting ? AnyShapeStyle(.white.opacity(0.35)) : isOn ? AnyShapeStyle(.white) : AnyShapeStyle(.primary)
+        }
+        static func fill(isResting: Bool = false) -> Color { .white.opacity(isResting ? 0.1 : 0.24) }
+    }
+
+    /// Something that is in the video or not.
     private struct ShownToggle: View {
         let title: LocalizedStringResource, icon: String
         let isOn: Bool, isResting: Bool, isNarrow: Bool
@@ -680,9 +690,9 @@ private struct RecordingRoot: View {
                 Group {
                     if isNarrow { Label(title, systemImage: icon).labelStyle(.iconOnly) } else { Label(title, systemImage: icon).labelStyle(.titleAndIcon) }
                 }
-                .foregroundStyle(isOn && !isResting ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                .foregroundStyle(Lit.words(isOn: isOn, isResting: isResting))
             }
-            .tint(.white.opacity(0.24))
+            .tint(Lit.fill(isResting: isResting))
             .disabled(isResting)
         }
     }

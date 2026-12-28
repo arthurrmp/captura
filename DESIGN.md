@@ -74,7 +74,8 @@ As native as possible. If macOS already draws it, let macOS draw it.
 - **Round buttons straight on a picture** bring their own graphite
   (`CardButton(isOnPicture: true)`): nobody knows how bright the picture is.
 - **Glass gets a little shade** (graphite, 50%), so white words stay readable
-  over a white page. Never cover it more than that.
+  over a white page. Never cover it more than that. Grey words on glass are
+  `quietOnGlass`: the usual grey is lost there.
 
 | Shape | For |
 | --- | --- |
@@ -151,7 +152,8 @@ Never put squarish corners on a one-row glass bar.
   film is on it then. White frames are what stays: a cut is a gap between two of them, and
   a faster part says how much faster. The buttons are about the place where the knob is,
   and the lit one says what that part is now; the same button again takes it back. No
-  selecting, no list, no second line. A part that is cut out is dark on the picture, and
+  selecting, no list, no second line. The knob stands beside a handle and never hides it,
+  so the handles of a faster part are in it. A part that is cut out is dark on the picture, and
   playing there begins a little before it, because that is what people want to see.
 - **Done is one step to undo**, however much was changed. While it is open, every step can
   be taken back by itself.

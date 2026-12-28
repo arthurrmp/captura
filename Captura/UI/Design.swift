@@ -14,6 +14,8 @@ enum Design {
     static let ground = dynamic(0xFFFFFF, 0x1C1D21)
     static let sidebar = dynamic(0xF1F2F4, 0x141518)
     static let quiet = dynamic(0x5D6169, 0xA3A7AF)
+    /// The same on glass, where nobody knows what is behind it.
+    static let quietOnGlass = ink.opacity(0.75)
     static let line = ink.opacity(0.1)
     static let fill = ink.opacity(0.07)
     static let fillHover = ink.opacity(0.13)

@@ -976,6 +976,8 @@ private struct Tools: View {
                 HStack(spacing: 2) {
                     PaceButton(editor: editor, speed: 0, hint: "Cut out a part from here on", keys: "\u{232B}") { Label("Cut out", systemImage: "scissors") }
                     Divider().frame(height: 18).padding(.horizontal, 4)
+                    // Or people take the numbers for the zoom.
+                    Image(systemName: "forward.fill").font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.6)).padding(.horizontal, 6).accessibilityHidden(true)
                     ForEach(Pace.speeds, id: \.self) { speed in
                         PaceButton(editor: editor, speed: speed, hint: "\(Int(speed)) times as fast from here on", keys: "\(Int(speed))") { Text("\(Int(speed))\u{00D7}").monospacedDigit() }
                     }

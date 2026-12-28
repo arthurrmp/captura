@@ -965,7 +965,7 @@ private struct RecordingBar: View {
             on: "mic.fill", off: "mic.slash.fill", text: "Microphone", onWords: "Microphone on", offWords: "Microphone off", microphone: model.microphone, isOn: $preferences.recordMicrophone
         )
             .hint("Record your voice")
-        BarToggle(on: "person.crop.circle.fill", off: "person.crop.circle", text: "Camera", onWords: "Camera on", offWords: "Camera off", isOn: Binding(
+        BarToggle(on: "person.fill", off: "person.slash.fill", text: "Camera", onWords: "Camera on", offWords: "Camera off", isOn: Binding(
             get: { preferences.recordCamera }, set: { RecordingWishes.camera($0, preferences) }
         ))
             .hint("Show yourself in the video")

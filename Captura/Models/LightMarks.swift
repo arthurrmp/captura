@@ -102,7 +102,7 @@ final class MagnifierAnnotation: Annotation {
     }
 
     /// The glass for this detail, over it. `scale`: how large marks are in this picture.
-    static func glass(for detail: CGRect, in room: CGRect, scale: CGFloat) -> CGRect {
+    private static func glass(for detail: CGRect, in room: CGRect, scale: CGFloat) -> CGRect {
         guard detail.width > 0, detail.height > 0 else { return detail }
         // Something tiny needs more than twice its size, and nothing covers all of the picture.
         let wanted = min(most, max(usual, 72 * scale / min(detail.width, detail.height)))
@@ -118,11 +118,21 @@ final class MagnifierAnnotation: Annotation {
 
     func open(in room: CGRect, scale: CGFloat) {
         self.room = room
-        bounds = Self.glass(for: detail, in: room, scale: scale)
+        bounds = Self.glass(for: detail, in: free, scale: scale)
         isOpen = true
     }
 
-    func place(at glass: CGRect) { bounds = Self.inside(glass, room) }
+    func place(at glass: CGRect) { bounds = Self.inside(glass, free) }
+
+    /// The glass with its edge.
+    var outline: CGRect { bounds.insetBy(dx: -strokeWidth / 2, dy: -strokeWidth / 2) }
+
+    /// Where the glass can be: nothing cuts off a part of its edge.
+    private var free: CGRect { Self.free(room, strokeWidth) }
+    private static func free(_ room: CGRect, _ edge: CGFloat) -> CGRect {
+        guard !room.isInfinite, min(room.width, room.height) > 2 * edge else { return room }
+        return room.insetBy(dx: edge / 2, dy: edge / 2)
+    }
 
     /// The same with only what is left of the detail in this part of the picture. Nil when
     /// nothing is cut off.
@@ -132,7 +142,7 @@ final class MagnifierAnnotation: Annotation {
         let glass = CGRect(
             x: bounds.minX + (left.minX - detail.minX) * factor, y: bounds.minY + (left.minY - detail.minY) * factor, width: left.width * factor, height: left.height * factor
         )
-        let copy = MagnifierAnnotation(detail: left, bounds: Self.inside(glass, part), color: color, strokeWidth: strokeWidth)
+        let copy = MagnifierAnnotation(detail: left, bounds: Self.inside(glass, Self.free(part, strokeWidth)), color: color, strokeWidth: strokeWidth)
         copy.room = part
         return copy
     }
@@ -213,8 +223,9 @@ final class MagnifierAnnotation: Annotation {
         guard bounds.width > 0, bounds.height > 0, detail.width > 0 else { return }
         let fixed = CGPoint(x: bounds.minX + anchor.x * bounds.width, y: bounds.minY + anchor.y * bounds.height)
         var most = CGFloat.infinity
-        if !room.isInfinite {
-            for (share, at, low, high, side) in [(anchor.x, fixed.x, room.minX, room.maxX, bounds.width), (anchor.y, fixed.y, room.minY, room.maxY, bounds.height)] {
+        let free = free
+        if !free.isInfinite {
+            for (share, at, low, high, side) in [(anchor.x, fixed.x, free.minX, free.maxX, bounds.width), (anchor.y, fixed.y, free.minY, free.maxY, bounds.height)] {
                 if share > 0 { most = min(most, (at - low) / (share * side)) }
                 if share < 1 { most = min(most, (high - at) / ((1 - share) * side)) }
             }

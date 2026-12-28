@@ -70,7 +70,7 @@ enum AnnotationTool: String, CaseIterable, Identifiable {
         case .text: return "textformat"
         case .blur: return "aqi.medium"
         case .highlight: return "highlighter"
-        case .spotlight: return "circle.rectangle.filled.pattern.diagonalline"
+        case .spotlight: return "circle.square.fill"
         case .magnifier: return "plus.magnifyingglass"
         case .number: return "1.circle"
         }

@@ -49,7 +49,7 @@ struct MenuBarView: View {
             HStack {
                 Text("Captura").font(.system(size: 15, weight: .semibold)).fixedSize()
                 Spacer()
-                Text("Delay").font(.system(size: 12, weight: .medium)).foregroundStyle(Design.quiet)
+                Text("Delay").font(.system(size: 12, weight: .medium)).foregroundStyle(Design.quietOnGlass)
                 Choice(
                     label: "Delay before a screenshot", options: [(0, String(localized: "No delay", defaultValue: "Off")), (3, Self.seconds(3)), (10, Self.seconds(10))],
                     selection: $appState.captureDelay, height: 20, isQuiet: true
@@ -143,13 +143,13 @@ private struct RecentCapturesSection: View {
                 HStack {
                     Text("Recents")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Design.quiet)
+                        .foregroundStyle(Design.quietOnGlass)
                     Spacer()
                     Hover { hovered in
                         Button(action: onSearch) {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(hovered ? Design.ink : Design.quiet)
+                                .foregroundStyle(hovered ? Design.ink : Design.quietOnGlass)
                                 .frame(width: 24, height: 24)
                                 .background(Circle().fill(hovered ? Design.fillHover : .clear))
                                 .contentShape(.circle)
@@ -204,7 +204,7 @@ private struct BigRow: View {
                     Spacer()
                     Text(shortcut)
                         .font(.system(size: detail == nil ? 11 : 13, weight: detail == nil ? .regular : .semibold))
-                        .foregroundStyle(isLive ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(detail == nil ? Design.quiet : Design.ink))
+                        .foregroundStyle(isLive ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(detail == nil ? Design.quietOnGlass : Design.ink))
                 }
                 .foregroundStyle(isLive ? .white : Design.ink)
                 .padding(.horizontal, 12)
@@ -230,7 +230,7 @@ private struct MenuRow: View {
                     Image(systemName: icon).font(.system(size: 13, weight: .medium)).frame(width: 18)
                     Text(title).font(.system(size: 13))
                     Spacer()
-                    Text(shortcut).font(.system(size: 11)).foregroundStyle(Design.quiet)
+                    Text(shortcut).font(.system(size: 11)).foregroundStyle(Design.quietOnGlass)
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 32)
