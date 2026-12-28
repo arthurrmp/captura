@@ -343,7 +343,8 @@ final class RecordingController {
                 if zooms || recorder.settings.zooms || person != nil || !activity.keys.isEmpty, let zoom {
                     ZoomStore.shared.begin(zoom, file: file, zooms: zooms, closer: closer, keys: true)
                     // It says so at once. Why the recording stopped is said after that.
-                    if !hasRoom { await ZoomStore.shared.finish(zoom) }
+                    // Not when it has to wait for another video.
+                    if !hasRoom, ZoomStore.shared.jobs.count == 1 { await ZoomStore.shared.finish(zoom) }
                 }
                 if let person, zoom == nil, await RecordingFiles.keep(face: person, beside: file) {
                     problem = String(localized: "The camera is saved as a video of its own")

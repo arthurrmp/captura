@@ -123,7 +123,7 @@ extension AppState {
             let store = ZoomStore.shared
             await store.finish(zoom)
             // Somebody is covering something in it meanwhile.
-            while !store.isReady(zoom), store.editing.contains(zoom) || store.jobs[zoom] != nil { try await Task.sleep(for: .milliseconds(100)) }
+            while !store.isReady(zoom), !store.isStuck(zoom, video.url), store.editing.contains(zoom) || store.jobs[zoom] != nil { try await Task.sleep(for: .milliseconds(100)) }
         }
         guard let file = historyService.exportURL(for: video) else { throw ShortcutProblem.failed }
         return file

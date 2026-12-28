@@ -25,8 +25,10 @@ final class RecentWords: ObservableObject {
     private var waiting: [HistoryItem] = []
     /// Taken or edited now. They are read on a battery too, the old ones are not.
     private var fresh: Set<String> = []
-    /// Could not be read. Not again and again: at the next start.
-    private var unreadable: Set<String> = []
+    /// Could not be read, and how often. A few times are enough until the next start.
+    private var tries: [String: Int] = [:]
+    /// So many could not be read one after the other. Soon it is not the pictures.
+    private var doubts = 0
     /// The last time the reader itself did not work, as on a full disk. Trying is half a
     /// minute of work, so not for every screenshot.
     private var failed: Date?
@@ -38,6 +40,8 @@ final class RecentWords: ObservableObject {
     /// Without a battery to save. Tests never start by themselves.
     var isAllowed: () -> Bool = { !TestRun.isActive && !ProcessInfo.processInfo.isLowPowerModeEnabled }
     var hasPowerToSpare: () -> Bool = { TextHelper.hasPowerToSpare }
+    /// After the reader failed: while somebody searches, and otherwise.
+    var patience = (searching: 300.0, quiet: 3_600.0)
 
     init(_ history: HistoryService) { self.history = history }
 
@@ -57,7 +61,7 @@ final class RecentWords: ObservableObject {
     /// Somebody edited it: what is known about it may be covered now.
     func changed(_ item: HistoryItem) {
         if pages.removeValue(forKey: item.id) != nil { version += 1 }
-        unreadable.remove(item.id)
+        tries[item.id] = nil
         read(item, after: 8)
     }
 
@@ -73,14 +77,16 @@ final class RecentWords: ObservableObject {
     }
 
     private func unread() async -> [HistoryItem] {
-        let items = history.items.filter { !$0.isRecording && !unreadable.contains($0.id) }
+        let items = history.items.filter { !$0.isRecording && canRead($0) }
         return await Task.detached(priority: .utility) { items.filter { HistoryService.words(of: $0.url) == nil } }.value
     }
 
+    private func canRead(_ item: HistoryItem) -> Bool { tries[item.id, default: 0] < 3 }
+
     private func add(_ items: [HistoryItem]) {
-        guard failed.map({ Date().timeIntervalSince($0) > (isSearching ? 300 : 3_600) }) ?? true else { return count() }
+        guard failed.map({ Date().timeIntervalSince($0) > (isSearching ? patience.searching : patience.quiet) }) ?? true else { return count() }
         let known = Set(waiting.map(\.id))
-        waiting += items.filter { !known.contains($0.id) && !unreadable.contains($0.id) && history.isKept($0) }
+        waiting += items.filter { !known.contains($0.id) && canRead($0) && history.isKept($0) }
         waiting.sort { $0.date > $1.date }
         count()
         guard reading == nil, !waiting.isEmpty else { return }
@@ -116,7 +122,8 @@ final class RecentWords: ObservableObject {
             case (.file(let file), let marks)?: files.append((item, file, marks))
             case (.picture(let page), let marks)?:
                 // Its finished picture is not on the disk, which is rare.
-                guard !TestRun.isActive, let lines = try? await TextHelper.lines(in: page) else { continue }
+                guard !TestRun.isActive else { continue }
+                guard let lines = try? await TextHelper.lines(in: page) else { return rest() }
                 took(lines.map(\.text).joined(separator: "\n"), marks, of: item)
             }
         }
@@ -130,24 +137,24 @@ final class RecentWords: ObservableObject {
                 await self?.took(words, list[index].marks, of: list[index].item)
                 await self?.answered(index + 1, of: list.count)
             }
-            failed = nil
-        } catch {
-            (failed, waiting, fresh) = (Date(), [], [])
-            return
-        }
-        // It ended in the middle of one: that one is left out, and the rest go on.
-        guard answers < list.count else { return }
-        crashes = answers == 0 ? crashes + 1 : 0
-        guard crashes < 3 else {
-            // Not one of them was read, so it is not the pictures.
-            (failed, waiting, fresh, crashes) = (Date(), [], [], 0)
-            return
-        }
-        unreadable.insert(list[answers].item.id)
+        } catch { return rest() }
+        // It ended in the middle of one: that one is left out, and the others go on.
+        guard answers < list.count, isPicture(list[answers].item) else { return }
         waiting = list[(answers + 1)...].map(\.item).filter(history.isKept) + waiting
     }
-    /// One after the other, without a single answer.
-    private var crashes = 0
+
+    /// This one could not be read. False when it seems to be the reader: macOS throws
+    /// parts of it away on a full disk.
+    @discardableResult
+    private func isPicture(_ item: HistoryItem) -> Bool {
+        tries[item.id, default: 0] += 1
+        doubts += 1
+        guard doubts >= 3 else { return true }
+        rest()
+        return false
+    }
+
+    private func rest() { (failed, waiting, fresh, doubts) = (Date(), [], [], 0) }
 
     /// How many of those that are read now are done.
     private var answers = 0
@@ -157,7 +164,8 @@ final class RecentWords: ObservableObject {
     }
 
     private func took(_ words: String?, _ marks: Date?, of item: HistoryItem) {
-        guard let words else { return _ = unreadable.insert(item.id) }
+        guard let words else { return _ = isPicture(item) }
+        (failed, doubts) = (nil, 0)
         // Edited while it was read: these are the words from before.
         guard history.isKept(item), history.isAsRead(item, marks) else { return read(item, after: 4) }
         history.keep(words: words, marks: marks, of: item)

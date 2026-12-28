@@ -186,6 +186,27 @@ enum SearchTests {
         check("and is left out", await asked.files.count == 3, "\(await asked.files.count) times")
         last.end()
 
+        // The reader is there and reads nothing: that does not make them unreadable for ever.
+        for item in items { OriginalFile.dropTraces(of: item.url) }
+        await asked.clear()
+        last.reader = { files, each in
+            await asked.add(files[0])
+            for index in files.indices { await each(index, nil) }
+        }
+        await last.begin()
+        await settle { last.missing == 10 }
+        last.end()
+        await last.begin()
+        let pause = await asked.files.count
+        last.end()
+        last.patience = (0, 0)
+        last.reader = { files, each in for index in files.indices { await each(index, "my password") } }
+        await last.begin()
+        await settle { last.missing == 0 && last.left == 0 }
+        let again = await last.find("password").count
+        check("a reader that reads nothing gets a rest, and then another try", pause == 1 && again == 10, "\(pause) times, \(again) found")
+        last.end()
+
         // On a full disk the cover is only in the memory.
         let held = items[0]
         await RunningWrites.finish()
@@ -194,7 +215,7 @@ enum SearchTests {
         let isDropped = !OriginalFile.hasWords(held.url)
         await last.begin()
         let after = await last.find("password").map(\.id)
-        check("a cover that the disk did not take hides the words too", isDropped && !after.contains(held.id) && after.count == 7, "\(after.count) found")
+        check("a cover that the disk did not take hides the words too", isDropped && !after.contains(held.id) && after.count == 9, "\(after.count) found")
         last.end()
         other.history.hold(held, nil)
     }

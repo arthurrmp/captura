@@ -95,7 +95,7 @@ final class HistoryService: ObservableObject {
         didSet {
             // Remembered across launches: the cache is only stale when the
             // settings really changed, or the way edits are drawn (the end).
-            let key = "\(exportOptions.format.rawValue)-\(exportOptions.compact)-\(exportOptions.standardResolution)-covers2"
+            let key = "\(exportOptions.format.rawValue)-\(exportOptions.compact)-\(exportOptions.standardResolution)-covers3"
             guard UserDefaults.captura.string(forKey: "exportCacheOptions") != key else { return }
             UserDefaults.captura.set(key, forKey: "exportCacheOptions")
             try? FileManager.default.removeItem(at: exportDirectory)

@@ -24,7 +24,8 @@ enum StopReason: Equatable {
         }
     }
 
-    private static func isDiskFull(_ error: Error?) -> Bool {
+    static func isDiskFull(_ error: Error?) -> Bool {
+        if case .writer(let inner)? = error as? RecordingError { return isDiskFull(inner) }
         var next = error as NSError?
         while let error = next {
             if error.domain == AVFoundationErrorDomain, error.code == AVError.diskFull.rawValue { return true }

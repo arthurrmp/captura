@@ -132,6 +132,8 @@ final class ZoomStore: ObservableObject {
     private(set) var failed: Set<String> = []
     /// Of those: not because the disk was full. Trying again would not help.
     private var hopeless: Set<String> = []
+    /// The disk became full while they were made.
+    private var wasFull: Set<String> = []
     /// Files in somebody's folder that still show what was covered or cut off.
     private(set) var uncovered: Set<String> = []
     /// Wishes that the disk did not take. Forgotten ones would make an uncovered
@@ -228,7 +230,9 @@ final class ZoomStore: ObservableObject {
         let activity = RecordingActivity(points: CGSize(width: film.width / scale, height: film.height / scale))
         guard let id = await add(file, activity: activity, size: film, quality: .balanced, person: person), var entry = entry(id) else { return nil }
         entry.knowsClicks = false
-        return write(entry, id) ? id : nil
+        // Known already, also when the disk is full now: only this is not.
+        _ = write(entry, id)
+        return id
     }
 
     /// A recording that ended with the app, or could not be finished: with the person, if
@@ -440,12 +444,13 @@ final class ZoomStore: ObservableObject {
     private enum Result { case done, canceled, changed, failed }
 
     private func work(_ look: VideoLook, _ id: String, _ file: URL, _ number: Int) async {
-        var result = Result.canceled
+        var result = Result.canceled, isFull = false
         if !Task.isCancelled {
             do { result = try await make(look, id, file, number) } catch {
                 if !Task.isCancelled {
                     AppState.debugLog("the video could not be made: \(error)")
                     result = .failed
+                    isFull = StopReason.isDiskFull(error)
                 }
             }
         }
@@ -453,7 +458,7 @@ final class ZoomStore: ObservableObject {
         guard jobs[id]?.number == number else { return }
         jobs[id] = nil
         let isReady = isReady(id)
-        if isReady { uncovered.remove(id) }
+        if isReady { uncovered.remove(id); wasFull.remove(id) }
         if result == .changed, let entry = entry(id), entry.look != entry.wanted, let moved = find(entry, file) {
             // It only has another name now: the work goes on there.
             copies[id]?.file = moved
@@ -462,9 +467,10 @@ final class ZoomStore: ObservableObject {
         }
         if result == .failed, !isReady {
             failed.insert(id)
-            if hasRoom(id, file) { hopeless.insert(id) }
+            // There can be room again later. Twice it seemed to be enough, and was not.
+            if !isFull || hasRoom(id, file) && !wasFull.insert(id).inserted { hopeless.insert(id) }
         }
-        if isReady || isStuck(id, file) {
+        if isReady || result == .failed && entry(id)?.lacksOnlyExtras == true {
             if let copy = copies.removeValue(forKey: id) { deliver(copy, waited: true, isQuiet: editing.contains(id)) }
         } else if result != .done {
             // Better nothing on the clipboard than what somebody has covered.
@@ -488,7 +494,7 @@ final class ZoomStore: ObservableObject {
             if entry(id).flatMap(whereabouts).map(isInTrash) != true {
                 HUD.show(icon: "exclamationmark.triangle", "The video was moved, so the changes are not in it", duration: 6, untilSeen: true)
             }
-        } else if result == .failed, isStuck(id, file) {
+        } else if result == .failed, entry(id)?.lacksOnlyExtras == true {
             sayWhatIsMissing(id)
         } else if result == .failed || result == .changed && !isReady {
             failed.insert(id)
@@ -753,6 +759,7 @@ final class ZoomStore: ObservableObject {
         copies[id] = nil
         failed.remove(id)
         hopeless.remove(id)
+        wasFull.remove(id)
         uncovered.remove(id)
         unsaved[id] = nil
         dropAhead(id)

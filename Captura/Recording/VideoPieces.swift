@@ -16,7 +16,7 @@ enum VideoPieces {
 
     /// Raised when the same look is drawn in another way: older files are not mixed
     /// with new pieces then.
-    static let version = 1
+    static let version = 2
 
     /// From one key picture to the next.
     private struct Group { var source: Int, start: CMTime, end: CMTime }

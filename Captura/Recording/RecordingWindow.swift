@@ -310,10 +310,8 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
                 await store.finish(zoom)
                 guard let self, !Task.isCancelled, jobs != nil else { return }
                 // When it did not work, the store has said so.
-                guard store.entry(zoom)?.look == now else {
-                    if store.isStuck(zoom, url) { break }
-                    return stopWaiting(editor)
-                }
+                let isMade = store.entry(zoom)?.look == now
+                guard isMade || store.isStuck(zoom, url) else { return stopWaiting(editor) }
                 let new = wish(editor.look, isTaken: true)
                 guard new != now else { break }
                 // Somebody went on drawing meanwhile.
