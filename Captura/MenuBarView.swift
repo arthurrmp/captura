@@ -28,7 +28,7 @@ struct MenuBarView: View {
         .frame(width: Self.width)
         .foregroundStyle(Design.ink)
         .tint(Design.ink)
-        .background(PanelWatch {
+        .background(PanelWatch(isSearching: search.isOpen) {
             search.stop()
             appState.historyService.menuClosed()
         } onType: { text in

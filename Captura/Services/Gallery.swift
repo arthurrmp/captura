@@ -30,6 +30,7 @@ enum Gallery {
         }
         if only.contains("real-keys") { return await realKeys(state) }
         if only.contains("real-clicks") { return await realClicks(state) }
+        if only.contains("real-menu") { return await realMenu(state) }
         keepWindowsBehindTheDesktop()
         // Only by name, and then nothing else: the pictures of README.md.
         if only.contains("readme") {
@@ -260,6 +261,56 @@ enum Gallery {
 
     /// `--only real-keys`: the real thing, with the settings of this Mac. It
     /// takes the front for a moment and presses real keys, so only by name.
+    /// The menu as macOS opens it, and a click on the search sign in it: the
+    /// keyboard has to be in the field then. Only by name, and not while
+    /// somebody uses the Mac, because it takes the keyboard.
+    private static func realMenu(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") real menu: \(name) \(detail)") }
+        guard CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) >= 5 else { return print("SKIP real menu: someone is using the Mac") }
+        state.historyService.galleryItems(pictures())
+        await wait(1)
+        let open = Selector(("_requestExpandedInterfaceSession")), cancel = Selector(("cancel")), front = NSWorkspace.shared.frontmostApplication
+        guard let icon = NSApp.windows.first(where: { "\(type(of: $0))" == "NSStatusBarWindow" })?.value(forKey: "statusItem") as? NSObject, icon.responds(to: open) else { return check("there is an icon", false) }
+        func sign(in element: NSObject, depth: Int = 0) -> NSObject? {
+            if element.value(forKey: "accessibilityLabel") as? String == "Search in Recents" { return element }
+            guard depth < 20 else { return nil }
+            return (element.value(forKey: "accessibilityChildren") as? [NSObject] ?? []).lazy.compactMap { sign(in: $0, depth: depth + 1) }.first
+        }
+        // Another window can have the keyboard while the menu is open.
+        for (scene, isBehind, hold) in [("a click", false, 0.08), ("a slow click", false, 0.5), ("a click behind another app", true, 0.08), ("a slow click behind another app", true, 0.5), ("VoiceOver behind another app", true, nil), ("a click after that", false, 0.08)] {
+            _ = icon.perform(open)
+            await wait(0.6)
+            if isBehind {
+                NSApp.deactivate()
+                front?.activate()
+                await wait(0.4)
+            }
+            guard let menu = NSApp.windows.first(where: { "\(type(of: $0))".hasPrefix("MenuBarExtraWindow") && $0.isVisible }) else { check("\(scene): it is open", false); continue }
+            func field(in view: NSView?) -> NSTextField? { view as? NSTextField ?? view?.subviews.lazy.compactMap(field).first }
+            let before = "had the keyboard: \(menu.isKeyWindow)"
+            if let hold { await click(NSPoint(x: menu.frame.width - 22, y: menu.frame.height - searchSign), in: menu, hold: hold) } else { _ = (menu.contentView.flatMap { sign(in: $0) } as AnyObject).accessibilityPerformPress?() }
+            await wait(0.7)
+            check("\(scene) opens the search", field(in: menu.contentView) != nil)
+            check("\(scene): the field has the keyboard", menu.isKeyWindow && menu.firstResponder is NSTextView, before)
+            if let session = icon.value(forKey: "expandedInterfaceSession") as? NSObject, session.responds(to: cancel) { _ = session.perform(cancel) }
+            await wait(0.4)
+        }
+        front?.activate()
+    }
+
+    /// How far the search sign is from the top of the menu.
+    private static let searchSign: CGFloat = 180
+
+    private static func click(_ spot: NSPoint, in window: NSWindow, hold: Double = 0.08) async {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(
+                with: type, location: spot, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ) else { continue }
+            NSApp.postEvent(event, atStart: false)
+            await wait(hold)
+        }
+    }
+
     /// Presses the real mouse button in the window of another app called
     /// "target" (900 x 620, never in front) while it is recorded. Only by name,
     /// and not while somebody uses the Mac.
@@ -3741,8 +3792,10 @@ enum Gallery {
             ("Safari", 1, "Weather for the weekend", 1), ("Messages", 1.1, "Did you book the cabin?", 2), ("Figma", 6, "Logo ideas", 3), ("Safari", 6.1, "Trains to the lake", 1),
             ("Photos", 6.2, "", 2), ("Preview", 6.3, "Rent a car", 0), ("Calendar", 400, "Cabin weekend with Ana", 3),
         ]
+        // From noon, or soon after midnight "today" would be yesterday.
+        let noon = Calendar.current.startOfDay(for: Date()).addingTimeInterval(43_200)
         history.galleryItems(made.enumerated().map { index, one in
-            let date = Date().addingTimeInterval(-one.days * 86_400), url = folder.appendingPathComponent("\(CaptureName.make(one.app, date: date)).png")
+            let date = noon.addingTimeInterval(-one.days * 86_400), url = folder.appendingPathComponent("\(CaptureName.make(one.app, date: date)).png")
             try? ImageEncoder.losslessPNG(for: SamplePicture.hills(size).cgImage(forProposedRect: nil, context: nil, hints: nil)!, pointSize: size)?.write(to: url)
             if let words = one.words { OriginalFile(url)?.keep(words: words, marks: nil) }
             return HistoryItem(id: url.lastPathComponent, url: url, date: date, thumbnail: looks[one.look], duration: one.app == "Zoom" ? 74 : nil)
@@ -3782,6 +3835,12 @@ enum Gallery {
             await wait(0.3)
         }
         func arrow(_ code: Int, _ key: Int) async { await press(code, String(UnicodeScalar(UInt32(key))!), [.function, .numericPad]) }
+        await click(NSPoint(x: window.frame.width - 22, y: window.frame.height - searchSign), in: window)
+        await wait(0.3)
+        await press(kVK_ANSI_B, "b")
+        check("after a click on the sign, letters go in the field", search.words == "b", search.words)
+        await press(kVK_Escape, "\u{1B}")
+        await press(kVK_Escape, "\u{1B}")
         await press(kVK_ANSI_C, "c")
         check("a letter in the open menu begins", search.isOpen && search.words == "c", search.words)
         for (code, letter) in [(kVK_ANSI_A, "a"), (kVK_ANSI_B, "b")] { await press(code, letter) }

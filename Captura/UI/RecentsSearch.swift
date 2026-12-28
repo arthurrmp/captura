@@ -262,16 +262,20 @@ private struct FoundRow: View {
 /// The panel stays in memory between two looks, so nothing in it notices that
 /// it closed. And somebody who types while it is open is looking for something.
 struct PanelWatch: NSViewRepresentable {
+    let isSearching: Bool
     let onClose: () -> Void
     /// Letters, or nothing for ⌘F. True when they were taken.
     let onType: (String) -> Bool
 
     func makeNSView(context: Context) -> Watch { Watch() }
-    func updateNSView(_ view: Watch, context: Context) { (view.onClose, view.onType) = (onClose, onType) }
+    func updateNSView(_ view: Watch, context: Context) { (view.onClose, view.onType, view.isSearching) = (onClose, onType, isSearching) }
 
     final class Watch: NSView {
         var onClose: () -> Void = {}
         var onType: (String) -> Bool = { _ in false }
+        var isSearching = false {
+            didSet { if isSearching, !oldValue { Task { await takeKeyboard() } } }
+        }
         private var visible: NSKeyValueObservation?
         private var keys: Any?
         /// Typed before the field was there.
@@ -319,6 +323,18 @@ struct PanelWatch: NSViewRepresentable {
             early = events
             Task { await hand() }
             return true
+        }
+
+        /// The menu can be open while another window has the keyboard, and the
+        /// field does not get it then by itself.
+        private func takeKeyboard() async {
+            func field(in view: NSView?) -> NSTextField? { view as? NSTextField ?? view?.subviews.lazy.compactMap(field).first }
+            for _ in 0..<40 {
+                guard isSearching, let window, window.isVisible else { return }
+                if !window.isKeyWindow { window.makeKey() }
+                if !(window.firstResponder is NSTextView), let field = field(in: window.contentView) { window.makeFirstResponder(field) }
+                try? await Task.sleep(for: .milliseconds(15))
+            }
         }
 
         /// The field gets them as if they were typed in it.
