@@ -203,6 +203,32 @@ Never put squarish corners on a one-row glass bar.
 - **New marks fit the picture** (`EditorCanvasView.markScale`).
 - **A picture held over the editor** shows the same dashed frame as everywhere, on
   the side where it will land.
+- **A number always points.** Its circle never lies on the place that was clicked, also when
+  the hand moved a little, or the picture is tiny.
+
+## Apple Pencil
+
+An iPad beside the Mac (Sidecar) sends its Pencil as a mouse that says how hard it presses, and
+so does every drawing tablet (`PencilInput`). Fingers scroll and zoom, macOS does that.
+
+- **The first touch draws.** Nobody has to choose the pen first. Who chose another tool in this
+  window keeps it.
+- **The chosen thickness is that of a hand that writes.** Harder is wider, softer is thinner, and
+  the width is kept with the line (`PenAnnotation.widths`). A mouse draws as before.
+- **Writing is never taken for a click.** For a second and a half after a line every touch is
+  ink, also on other marks. Later a tap selects, as with the mouse.
+- **Hold still at the end, and a rough shape becomes a clean one** (`DrawnShape`): a line, an
+  arrow, a box, an ellipse. When in doubt it stays what was drawn.
+- **The hand may lie on the glass.** While the Pencil draws, nothing else clicks, scrolls or zooms.
+  Often the hand lands first: what it began is given up when the tip comes.
+- **The eraser takes what is drawn, never what hides something.** Rubbing leaves covers,
+  highlights and lights alone. A tap takes one mark, and a cover only where nothing is drawn. What goes is pale
+  first and leaves when the Pencil is lifted, all of it in one step to undo. Its button is only
+  there on a Mac that has seen a pen.
+- **On a video the letters of a word stay together**: one frame, one time on the line. The zoom
+  waits until nobody writes, or the picture would move under the pen.
+- **Two taps and a squeeze do what macOS says** (System Settings), and nothing depends on them:
+  everything is also in the bar.
 
 ## Promises
 
@@ -257,6 +283,8 @@ Never put squarish corners on a one-row glass bar.
   Without one, a key is added in Settings, and ⌘E asks for it, too.
 - **One question: "What should change?"** No sliders, and no model before one is needed: nobody
   knows that before somebody has looked at the picture.
+- **Two examples say what it can do**, one that draws and one that edits the picture. A click
+  writes one in the field. They are only there while it is empty, and once closed never again.
 - **Every tool can be asked for with words** (`MarkWords.Kind`). A quick model of the service
   says which tools and on what (`PictureAI.steps`), for less than a cent, and Captura does it
   with its own tools (`MarkMaker`). A new tool in the editor also gets a word there: what is

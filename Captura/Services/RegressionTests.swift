@@ -54,6 +54,7 @@ enum RegressionTests {
             ("ai-between", { await AITests.run(.between, preferences) }),
             ("ai-marks", { await AITests.run(.marks, preferences) }),
             ("ai-tools", { await AITests.run(.tools, preferences) }),
+            ("pencil", { await PencilTests.run(preferences) }),
             ("marks", {
                 await marks(preferences)
                 await joining(preferences)
@@ -2613,6 +2614,26 @@ enum RegressionTests {
         canvas.performRedo()
         draw(editor, [CGPoint(x: 300, y: 300)])
         check("and after redo", numbers() == [1, 2, 3], "\(numbers())")
+        // Nobody holds a mouse quite still while they click.
+        func last() -> NumberAnnotation? { canvas.annotations.last as? NumberAnnotation }
+        func gap() -> CGFloat { last().map { hypot($0.badgeRect.midX - ($0.tailPoint?.x ?? $0.badgeRect.midX), $0.badgeRect.midY - ($0.tailPoint?.y ?? $0.badgeRect.midY)) - $0.badgeRect.width / 2 } ?? 0 }
+        let quiet = last()?.badgeRect ?? .zero
+        canvas.performUndo()
+        for (name, way) in [("a small step", [CGPoint(x: 301, y: 300)]), ("a shaking hand", [CGPoint(x: 306, y: 303), CGPoint(x: 312, y: 309)]), ("a way back", [CGPoint(x: 380, y: 300), CGPoint(x: 303, y: 301)])] {
+            draw(editor, [CGPoint(x: 300, y: 300)] + way)
+            check("a number still points after \(name)", last()?.tailPoint == CGPoint(x: 300, y: 300) && last()?.badgeRect == quiet && gap() > 10, "\(last()?.badgeRect ?? .zero), \(gap())")
+            canvas.performUndo()
+        }
+        draw(editor, [CGPoint(x: 300, y: 300), CGPoint(x: 340, y: 260), CGPoint(x: 360, y: 240)])
+        check("a drag puts its circle where the hand goes", last().map { abs($0.badgeRect.midX - 360) < 0.01 && abs($0.badgeRect.midY - 240) < 0.01 && $0.tailPoint == CGPoint(x: 300, y: 300) } == true)
+        canvas.performUndo()
+        let tiny = open(page([], CGSize(width: 60, height: 34)), nil)
+        tiny.testState.tool = .annotate(.number)
+        draw(tiny, [CGPoint(x: 30, y: 17)])
+        let small = tiny.testCanvas.annotations.last as? NumberAnnotation
+        check("and it points in a tiny picture", small.map { hypot($0.badgeRect.midX - 30, $0.badgeRect.midY - 17) > $0.badgeRect.width / 2 + 10 } == true, "\(small?.badgeRect ?? .zero)")
+        tiny.window?.close()
+        draw(editor, [CGPoint(x: 300, y: 300)])
         canvas.removeAnnotation(canvas.annotations[0])
         draw(editor, [CGPoint(x: 100, y: 300)])
         check("and after a delete", numbers() == [1, 2, 3], "\(numbers())")

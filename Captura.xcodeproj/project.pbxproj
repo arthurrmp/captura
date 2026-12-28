@@ -27,6 +27,7 @@
 		1B078BF44CCD304FDFC094B9 /* SamplePicture.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDD314A97B5746F3ADCFCBF1 /* SamplePicture.swift */; };
 		1B507D384204142A1DCE4BDE /* MarkMaker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5413B6FD65CA6A096E59A4FC /* MarkMaker.swift */; };
 		1ED520D9CBA97CB3CD113E96 /* HUD.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEF37B8A8C883E2CB06D0029 /* HUD.swift */; };
+		221D7A84F8AAD72E300B91D9 /* PencilInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45A98BE9D3DBE28C49B36413 /* PencilInput.swift */; };
 		229C0C23B5B3EBF715130DF5 /* EditorRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1BF2577980C9923D085AAB58 /* EditorRootView.swift */; };
 		2521B566CAFC44734972E1CB /* SelectionOverlayWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80C4B43F80C241162F0427EF /* SelectionOverlayWindow.swift */; };
 		258F9DAE3549FDD1913C4979 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = F7C6F49907DE4B03F9248C9C /* Sparkle */; };
@@ -89,6 +90,7 @@
 		AC3977A0FF281B148CFC9EAA /* AutoScroller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E5CC4317820C866F3A62BD2 /* AutoScroller.swift */; };
 		B039849C160901721705709D /* TranslationTypography.swift in Sources */ = {isa = PBXBuildFile; fileRef = A91454F2EF0AEE1FD02F758C /* TranslationTypography.swift */; };
 		B05EE27AD2CA23B471F9A785 /* CaptureName.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9FB1DF5334DDEB0236E3A9C /* CaptureName.swift */; };
+		B2163DB59AFAF479F1CF76DE /* PencilTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3AD96CC9CFB45BE8A393366 /* PencilTests.swift */; };
 		B79F9E3727A6D861CB8B9CD2 /* LightMarks.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD173F3A21DAF35B37E1BE88 /* LightMarks.swift */; };
 		B944FE0E28B5F4A4F9D6CDF5 /* PictureAI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56E16A9D2EC923851E4BDA1B /* PictureAI.swift */; };
 		BD9D27F3C8925743050829B9 /* EditorToolbar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31F76FF4648F003FF8F76E5E /* EditorToolbar.swift */; };
@@ -168,6 +170,7 @@
 		41C48795DB237ECCB3009FAC /* Microphone.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Microphone.swift; sourceTree = "<group>"; };
 		4216761D8EA2BA08E23F7653 /* FilmOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilmOverlay.swift; sourceTree = "<group>"; };
 		44FA5ACC1123CE852E4D85B5 /* RecentTile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentTile.swift; sourceTree = "<group>"; };
+		45A98BE9D3DBE28C49B36413 /* PencilInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PencilInput.swift; sourceTree = "<group>"; };
 		47705CF8312F40DBADEDA27A /* AppLifecycle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLifecycle.swift; sourceTree = "<group>"; };
 		4A3D50FEA932278D045B9CCD /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		5413B6FD65CA6A096E59A4FC /* MarkMaker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkMaker.swift; sourceTree = "<group>"; };
@@ -223,6 +226,7 @@
 		CB7D00D7632614F483582FC6 /* VideoFace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoFace.swift; sourceTree = "<group>"; };
 		CBF891460607F58D85A7A068 /* TextHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextHelper.swift; sourceTree = "<group>"; };
 		D17BB43146542D82D57D6228 /* PictureActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureActions.swift; sourceTree = "<group>"; };
+		D3AD96CC9CFB45BE8A393366 /* PencilTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PencilTests.swift; sourceTree = "<group>"; };
 		D7B95AF4379D4FDF2ABBF361 /* PiecesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PiecesTests.swift; sourceTree = "<group>"; };
 		D8A964E1060ADF9693EF5BE4 /* SettingsStages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsStages.swift; sourceTree = "<group>"; };
 		D8E9762709F9B40CADE1F68D /* MenuBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarView.swift; sourceTree = "<group>"; };
@@ -288,6 +292,7 @@
 				2BE899CAFA5C0802BA43519B /* EditorWindowController.swift */,
 				5413B6FD65CA6A096E59A4FC /* MarkMaker.swift */,
 				11E477C9AAB26A9B22BA69AD /* MarkPlaces.swift */,
+				45A98BE9D3DBE28C49B36413 /* PencilInput.swift */,
 				3C6BB763109AF84ACC545766 /* PictureStrips.swift */,
 				A91454F2EF0AEE1FD02F758C /* TranslationTypography.swift */,
 				155B112BCEF43BCF16B82443 /* TypingView.swift */,
@@ -334,6 +339,7 @@
 				C70B2884FDA5AE33EEAE09AD /* MarkWords.swift */,
 				F71A4F6AE04A57150F89C499 /* OCRService.swift */,
 				E3D1F55149BAF02A1B5C80B2 /* OpenedPictures.swift */,
+				D3AD96CC9CFB45BE8A393366 /* PencilTests.swift */,
 				E7D2EB9F97244E160727A50B /* PersistenceTests.swift */,
 				D17BB43146542D82D57D6228 /* PictureActions.swift */,
 				56E16A9D2EC923851E4BDA1B /* PictureAI.swift */,
@@ -606,6 +612,8 @@
 				0D89C2A8A0CF6A6C566FFE65 /* OnboardingWindow.swift in Sources */,
 				E4C9236F78699573D1D4B9A9 /* OpenedPictures.swift in Sources */,
 				D941B4D13B5E452757247D64 /* PenAnnotation.swift in Sources */,
+				221D7A84F8AAD72E300B91D9 /* PencilInput.swift in Sources */,
+				B2163DB59AFAF479F1CF76DE /* PencilTests.swift in Sources */,
 				88316BC075E341FBE6813EA9 /* PersistenceTests.swift in Sources */,
 				B944FE0E28B5F4A4F9D6CDF5 /* PictureAI.swift in Sources */,
 				9F823EDC357A3F7E32C80337 /* PictureActions.swift in Sources */,

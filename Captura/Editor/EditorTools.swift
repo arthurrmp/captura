@@ -32,6 +32,13 @@ final class EditorTools {
             state.showToast(icon: "lineweight", "Thickness \(Int(newWidth))")
         }
 
+        canvas.onPen = { [weak self] in self?.penCame() }
+        canvas.onPenTap = { [weak self] in
+            guard let self else { return }
+            wish(state.tapWish)
+        }
+        state.penWish.sink { [weak self] in self?.wish($0) }.store(in: &cancellables)
+
         // The first values are what was remembered, not a choice.
         isShowingSelection = true
         defer { isShowingSelection = false }
@@ -39,12 +46,15 @@ final class EditorTools {
             .removeDuplicates()
             .sink { [weak self] tool in
                 guard let self else { return }
+                // Until now it is still the old one.
+                if state.tool != tool, state.tool != .crop { previous = state.tool }
                 if canvas.isTextSelectionActive { canvas.exitTextSelection() }
                 if case .annotate(let annotationTool) = tool { styledTool = annotationTool }
                 defer { showStyle() }
                 switch tool {
                 case .select: canvas.mode = .select
                 case .crop: canvas.mode = .crop
+                case .erase: canvas.mode = .erase
                 case .annotate(let annotationTool): canvas.mode = .tool(annotationTool)
                 }
                 // Keep keyboard shortcuts live after palette clicks.
@@ -243,10 +253,59 @@ final class EditorTools {
     /// The letters of the tools, after everything else had its turn.
     func choose(_ key: String) -> Bool {
         if key == "c" {
-            state.tool = .crop
+            state.pick(.crop)
+        } else if key == "e", state.hasPen {
+            state.pick(.erase)
         } else if let tool = AnnotationTool.tool(forKey: key), !canvas.isOverFilm || AnnotationTool.forVideo.contains(tool) {
-            state.tool = .annotate(tool)
+            state.pick(.annotate(tool))
         } else { return false }
         return true
+    }
+
+    // MARK: - A pen
+
+    /// The tool before this one.
+    private var previous: EditorTool?
+    private var lastWish = -TimeInterval.infinity
+    private var palette: NSPopover?
+
+    /// Who takes a pen wants to draw, and with its first touch. Not when they
+    /// chose something else in this window.
+    private func penCame() {
+        if !state.hasPen { state.hasPen = true }
+        if !state.isPicked, case .annotate = state.tool, state.tool != .annotate(.pen) { state.tool = .annotate(.pen) }
+    }
+
+    private func wish(_ wish: Pen.Wish) {
+        // macOS can tell it twice: to the canvas and to the bar with the tools.
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastWish > 0.3 else { return }
+        lastWish = now
+        Pen.log.notice("wish: \(String(describing: wish))")
+        if !state.hasPen { state.hasPen = true }
+        // A hand that holds the pen tighter while it draws did not ask for anything.
+        guard state.tool != .crop, !canvas.pen.isDown else { return }
+        switch wish {
+        case .eraser: state.pick(state.tool == .erase ? previous ?? .annotate(.pen) : .erase)
+        case .previous: state.pick(previous ?? (state.tool == .annotate(.pen) ? .erase : .annotate(.pen)))
+        case .palette: showPalette()
+        case .nothing: break
+        }
+    }
+
+    /// Beside the tip, so the hand can stay where it draws.
+    private func showPalette() {
+        if let palette, palette.isShown { return palette.close() }
+        guard let window = canvas.window else { return }
+        let place = canvas.convert(window.mouseLocationOutsideOfEventStream, from: nil), seen = canvas.visibleRect
+        let point = CGPoint(x: min(max(place.x, seen.minX), seen.maxX - 1), y: min(max(place.y, seen.minY), seen.maxY - 1))
+        let popover = NSPopover()
+        let content = NSHostingController(rootView: PenPalette(state: state, scale: canvas.markScale, undo: canvas.performUndo) { [weak popover] in popover?.close() }
+            .background(Design.graphite.opacity(0.75).ignoresSafeArea()))
+        content.sizingOptions = .preferredContentSize
+        popover.contentViewController = content
+        popover.behavior = .transient
+        popover.show(relativeTo: CGRect(origin: point, size: CGSize(width: 1, height: 1)), of: canvas, preferredEdge: .maxY)
+        palette = popover
     }
 }

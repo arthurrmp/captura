@@ -188,7 +188,7 @@ final class MagnifierAnnotation: Annotation {
 
     func handleAtPoint(_ point: CGPoint) -> ResizeHandle? {
         guard isSelected else { return nil }
-        let reach = 9 * ResizeHandle.unit
+        let reach = 9 * ResizeHandle.unit * ResizeHandle.reach
         if let dot = dots.first(where: { hypot($0.1.x - point.x, $0.1.y - point.y) <= reach }) { return dot.0 }
         return isApart && !bounds.contains(point) && detail.insetBy(dx: -reach / 2, dy: -reach / 2).contains(point) ? .detail : nil
     }

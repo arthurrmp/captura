@@ -65,6 +65,7 @@ enum Gallery {
         if wants("ask") { await ask(state) }
         if wants("words") { await words(state) }
         if wants("marks") { await marks(state) }
+        if wants("pencil") { await pencil(state) }
         if wants("look") { await look(state) }
         if wants("scrolling") { await scrolling(state) }
         if wants("popovers") {
@@ -74,6 +75,9 @@ enum Gallery {
             await window("popover-color", panel(ColorSwatchPopover(selection: .constant(Color(nsColor: .systemRed))), radius: 14))
             await window("popover-cover", panel(CoverSwatchPopover(selection: .constant(nil)), radius: 14))
             await window("popover-background", panel(BackgroundPopover(state: editorState), radius: 14))
+            editorState.canUndo = true
+            await window("popover-pen", panel(PenPalette(state: editorState, scale: 1, undo: {}, close: {}), radius: 14))
+            await window("popover-ask", panel(AskPopover(state: editorState, onAsk: { _ in }), radius: 14))
         }
         if wants("crop") {
             let controller = EditorWindowController(image: SamplePicture.page, ocrService: OCRService(), preferences: state.preferences, copiesOnOpen: false)
@@ -991,6 +995,47 @@ enum Gallery {
         await picture("marks-long", of: long)
         long.window?.close()
         await wait(0.3)
+    }
+
+    /// What an Apple Pencil draws, and what it opens.
+    private static func pencil(_ state: AppState) async {
+        let editor = EditorWindowController(image: SamplePicture.page, ocrService: OCRService(), preferences: state.preferences, copiesOnOpen: false)
+        editor.window?.setContentSize(NSSize(width: 1080, height: 700))
+        editor.showWindow(nil)
+        await wait(0.6)
+        guard let window = editor.window else { return }
+        let canvas = editor.testCanvas
+        func picture(_ name: String) async {
+            await wait(0.6)
+            await self.picture(name, around: window.frame.insetBy(dx: -40, dy: -40))
+        }
+        var hand = PencilTests.Hand(window: window, canvas: canvas)
+        // A word: letters that lean, pressed on the way down.
+        func wave(_ count: Int, from start: CGPoint, _ width: CGFloat, _ height: CGFloat) -> [CGPoint] {
+            (0...count * 16).map { step in
+                let turn = CGFloat(step) / 16 * 2 * .pi
+                return CGPoint(x: start.x + turn / (2 * .pi) * width - cos(turn) * width * 0.5 + sin(turn) * height * 0.25, y: start.y + sin(turn) * height)
+            }
+        }
+        hand.draw(wave(7, from: CGPoint(x: 80, y: 385), 22, 13)) { 0.35 - 0.28 * cos(Double($0) / 16 * 2 * .pi) }
+        hand.draw([CGPoint(x: 262, y: 256), CGPoint(x: 266, y: 251), CGPoint(x: 270, y: 246), CGPoint(x: 274, y: 242), CGPoint(x: 281, y: 254), CGPoint(x: 294, y: 272), CGPoint(x: 308, y: 290)], { 0.25 + 0.1 * Double($0) }, later: 0.5)
+        hand.draw((0...50).map { step in
+            let angle = CGFloat(step) / 50 * 2.1 * .pi + 2
+            return CGPoint(x: 411 + cos(angle) * 50, y: 162 + sin(angle) * 26)
+        }, { 0.1 + 0.6 * sin(Double($0) / 50 * .pi) }, later: 0.5)
+        hand.draw([CGPoint(x: 330, y: 385)], later: 0.5)
+        await picture("pencil-ink")
+        editor.testState.penWish.send(.palette)
+        await picture("pencil-palette")
+        window.childWindows?.forEach { $0.close() }
+        await wait(0.4)
+        editor.testState.penWish.send(.eraser)
+        hand.time += 5
+        hand.down(CGPoint(x: 80, y: 420))
+        hand.move(CGPoint(x: 130, y: 370))
+        await picture("pencil-eraser")
+        hand.up(CGPoint(x: 130, y: 370))
+        window.close()
     }
 
     private static func look(_ state: AppState) async {
@@ -3407,6 +3452,20 @@ enum Gallery {
         func down(_ type: NSEvent.EventType, _ x: Double, _ y: Double) -> NSEvent {
             NSEvent.mouseEvent(with: type, location: canvas.convert(CGPoint(x: canvas.imageRect.width * x, y: canvas.imageRect.height * y), to: nil), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
         }
+        // A word: its letters have one time.
+        editor.state.tool = .annotate(.pen)
+        var pencil = PencilTests.Hand(window: window, canvas: canvas)
+        let wide = canvas.imageRect.width, high = canvas.imageRect.height
+        for letter in 0..<3 {
+            let x = wide * (0.5 + 0.04 * Double(letter))
+            pencil.draw([CGPoint(x: x, y: high * 0.3), CGPoint(x: x + wide * 0.01, y: high * 0.4), CGPoint(x: x + wide * 0.02, y: high * 0.3)], later: letter == 0 ? 5 : 0.4)
+        }
+        let letters = canvas.annotations.suffix(3)
+        await look("video-edit-writing")
+        editor.pull(.end, to: 13)
+        editor.endPull()
+        check("a word that is written has one time", canvas.annotations.count == 6 && letters.allSatisfy { $0.time?.upperBound == letters.first?.time?.upperBound && $0.time.map { abs($0.upperBound - 13) < 0.1 } == true }, "\(letters.map { $0.time ?? 0...0 })")
+        for _ in 0..<6 where canvas.annotations.count > 3 { canvas.performUndo() }
         editor.state.tool = .annotate(.rectangle)
         canvas.mouseDown(with: down(.leftMouseDown, 0.5, 0.8))
         canvas.mouseDragged(with: down(.leftMouseDragged, 0.7, 0.9))

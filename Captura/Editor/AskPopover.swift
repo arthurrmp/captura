@@ -7,6 +7,7 @@ struct AskPopover: View {
     @ObservedObject private var prices = AIPrices.shared
     let onAsk: (String) -> Void
     @FocusState private var isWriting: Bool
+    @AppStorage("knowsAsking", store: .captura) private var knowsAsking = false
 
     private var words: String { state.askWords.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -29,6 +30,7 @@ struct AskPopover: View {
                 .focused($isWriting)
                 .onSubmit(send)
                 .inkField()
+            if !knowsAsking, state.askWords.isEmpty { tip }
             if isForPicture, state.hasMarks, let kept {
                 Text("\(kept.service.name) does not see your arrows and text.").font(.system(size: 12)).foregroundStyle(Design.quiet)
             }
@@ -46,10 +48,59 @@ struct AskPopover: View {
         .onAppear { isWriting = true }
     }
 
+    /// Until somebody closes it, and then never again.
+    private var tip: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("AI can draw on your picture or edit it.")
+                    .font(.system(size: 12)).foregroundStyle(Design.quietOnGlass).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button { withAnimation(.easeOut(duration: 0.15)) { knowsAsking = true } } label: {
+                    Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Design.quietOnGlass).frame(width: 24, height: 24).contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+                .padding(-6)
+            }
+            .padding(.bottom, 2)
+            ForEach([("arrow.up.right", "Add an arrow to every price over 1,000"), ("photo", "Remove the car in the background")] as [(String, LocalizedStringResource)], id: \.0) { icon, words in
+                Example(icon: icon, words: words) {
+                    state.askWords = String(localized: words)
+                    isWriting = true
+                }
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle.item.strokeBorder(Design.line, lineWidth: 1))
+    }
+
     private func send() {
         guard !words.isEmpty else { return }
         state.askShown = false
         onAsk(words)
+    }
+}
+
+/// Something to ask for. A click writes it in the field.
+private struct Example: View {
+    let icon: String
+    let words: LocalizedStringResource
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon).font(.system(size: 11, weight: .medium)).foregroundStyle(Design.quietOnGlass).frame(width: 16)
+                Text(words).font(.system(size: 12)).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 6)
+            .background(RoundedRectangle.small.fill(isHovered ? Design.fillHover : Design.fill))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
     }
 }
 

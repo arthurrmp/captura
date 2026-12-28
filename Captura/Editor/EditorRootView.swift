@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 import Translation
 import UniformTypeIdentifiers
 
@@ -9,6 +10,7 @@ enum EditorTool: Hashable {
     case select
     case crop
     case annotate(AnnotationTool)
+    case erase
 }
 
 /// Decorative background applied around the capture at export time.
@@ -78,6 +80,18 @@ enum CaptureBackground: Equatable, Identifiable {
 @MainActor
 final class EditorState: ObservableObject {
     @Published var tool: EditorTool = .annotate(.arrow)
+    /// Somebody chose what to draw with, it is not only the one a window starts with.
+    private(set) var isPicked = false
+    func pick(_ tool: EditorTool) {
+        if tool != .crop { isPicked = true }
+        self.tool = tool
+    }
+    /// A pen was here once, on this Mac.
+    @Published var hasPen = UserDefaults.captura.bool(forKey: "hasPen") { didSet { UserDefaults.captura.set(hasPen, forKey: "hasPen") } }
+    /// What the pen asks for without touching the glass.
+    let penWish = PassthroughSubject<Pen.Wish, Never>()
+    /// What two taps on it do, as chosen in the settings of macOS.
+    var tapWish = Pen.Wish.eraser
     @Published var color: Color = Color(nsColor: .systemRed)
     /// How covers look: nil is blurred, a color is solid.
     @Published var coverColor: Color?
@@ -87,6 +101,7 @@ final class EditorState: ObservableObject {
     var showsCover: Bool { selectionIsCover ?? (tool == .annotate(.blur)) }
     /// A spotlight has no color.
     @Published var isColorless = false
+    var hasNoColor: Bool { isColorless || tool == .erase }
     @Published var strokeWidth: Double = 3
     @Published var arrowHeadLength: Double = 18
     @Published var background: CaptureBackground = .none
@@ -344,11 +359,15 @@ struct ToolPalette: View {
                             shortcut: tool.shortcutLabel,
                             isSelected: state.tool == .annotate(tool)
                         ) {
-                            state.tool = .annotate(tool)
+                            state.pick(.annotate(tool))
                         }
                     }
 
                     paletteDivider
+
+                    if state.hasPen {
+                        PaletteButton(icon: "eraser", label: "Eraser", shortcut: "E", isSelected: state.tool == .erase) { state.pick(.erase) }
+                    }
 
                     PaletteButton(
                         icon: "crop",
@@ -356,14 +375,14 @@ struct ToolPalette: View {
                         shortcut: "C",
                         isSelected: state.tool == .crop
                     ) {
-                        state.tool = .crop
+                        state.pick(.crop)
                     }
                 }
                 .padding(6)
                 .floatingBar()
 
                 // A crop and a spotlight have no color. Its place stays, or the tools would jump.
-                if isForVideo, state.tool == .crop || state.isColorless { Color.clear.frame(width: 44, height: 44) } else {
+                if isForVideo, state.tool == .crop || state.hasNoColor { Color.clear.frame(width: 44, height: 44) } else {
                 HStack(spacing: 2) {
                     PaletteAccessoryButton(help: state.showsCover ? "Blur or a solid color" : "Color of arrows and text") {
                         colorPopoverShown.toggle()
@@ -372,13 +391,13 @@ struct ToolPalette: View {
                             BlurSpot().frame(width: 20, height: 20)
                         } else {
                             Circle()
-                                .fill(state.isColorless ? .white.opacity(0.3) : state.showsCover ? state.coverColor ?? .black : state.color)
+                                .fill(state.hasNoColor ? .white.opacity(0.3) : state.showsCover ? state.coverColor ?? .black : state.color)
                                 .frame(width: 20, height: 20)
                                 .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 1))
                         }
                     }
-                    .disabled(state.isColorless)
-                    .opacity(state.isColorless ? 0.5 : 1)
+                    .disabled(state.hasNoColor)
+                    .opacity(state.hasNoColor ? 0.5 : 1)
                     .popover(isPresented: $colorPopoverShown, arrowEdge: .top) {
                         if state.showsCover {
                             CoverSwatchPopover(selection: $state.coverColor, isForVideo: isForVideo)
@@ -406,6 +425,8 @@ struct ToolPalette: View {
                 }
             }
         }
+        .animation(.easeOut(duration: 0.2), value: state.hasPen)
+        .penWishes(state)
     }
 
     private var paletteDivider: some View {
@@ -451,7 +472,7 @@ struct ColorSwatchPopover: View {
     var note: LocalizedStringResource?
     @Environment(\.dismiss) private var dismiss
 
-    private static let presets: [Color] = [
+    static let presets: [Color] = [
         Color(nsColor: .systemRed),
         Color(nsColor: .systemOrange),
         Color(nsColor: .systemYellow),
@@ -511,7 +532,7 @@ struct ColorSwatchPopover: View {
     }
 }
 
-private extension Color {
+extension Color {
     /// A color that was saved is not the same value as the preset it came from:
     /// the system's red is a little different in light and dark windows.
     func looksLike(_ other: Color) -> Bool {
@@ -944,6 +965,8 @@ final class FittingScrollView: NSScrollView {
     }
 
     override func magnify(with event: NSEvent) {
+        // The hand beside the pen.
+        if (documentView as? EditorCanvasView)?.isHeldByPen(at: event.timestamp) == true { return }
         takeInHand()
         super.magnify(with: event)
     }

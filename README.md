@@ -52,6 +52,8 @@ Missed the card? The menu keeps your screenshots for a month. To keep one longer
 
 Arrows that bend, a pen, a marker, text, shapes and numbers. A spotlight makes the rest darker, and a magnifier shows a small thing large. Everything can be moved and changed later, even days later from the menu.
 
+With an iPad beside your Mac (Sidecar), draw with Apple Pencil. Press harder for a thicker line, and hold still at the end to turn a rough circle, box or arrow into a clean one.
+
 There is more when you need it: cut out a person, put the picture on a background, translate a page in place, copy text out of a picture, or join two pictures into one.
 
 You can also say what you want in your own words. "Put an arrow on each name" or "Cross out the price" uses the tools of the editor, so you can still move and change everything. When the picture itself should change, like "Remove the car", you get a new picture. Google or OpenAI does both, with your own key. You pay them directly: less than a cent for marks, some cents for a change.

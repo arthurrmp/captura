@@ -12,14 +12,20 @@ final class PenAnnotation: Annotation {
     var time: ClosedRange<Double>?
     var supportsStrokeControl: Bool { true }
 
+    /// How wide it is at each point, as a part of the thickness, when it was
+    /// drawn with a pen that feels how hard it is pressed.
+    let widths: [CGFloat]?
+    private let widest: CGFloat
     private let drawn: [CGPoint]
     private let line: CGPath
     private let lineBounds: CGRect
     /// The pieces of `line`, each with the two points that bend it.
     private let pieces: [[CGPoint]]
 
-    init(points: [CGPoint], color: NSColor, strokeWidth: CGFloat) {
+    init(points: [CGPoint], color: NSColor, strokeWidth: CGFloat, widths: [CGFloat]? = nil) {
         drawn = points
+        self.widths = widths.flatMap { $0.count == points.count ? $0 : nil }
+        widest = self.widths?.max() ?? 1
         pieces = Self.curve(through: points)
         line = Self.path(from: points.first, pieces)
         lineBounds = points.count > 1 ? line.boundingBoxOfPath : CGRect(origin: points.first ?? .zero, size: .zero)
@@ -41,24 +47,27 @@ final class PenAnnotation: Annotation {
 
     /// The one a person makes on an i, a little wider than the line.
     private var dotRect: CGRect {
-        let radius = strokeWidth * 0.75
+        let radius = strokeWidth * widest * 0.75
         return CGRect(x: bounds.midX - radius, y: bounds.midY - radius, width: radius * 2, height: radius * 2)
     }
 
-    var inkBounds: CGRect { isDot ? dotRect : bounds.insetBy(dx: -strokeWidth / 2, dy: -strokeWidth / 2) }
+    var inkBounds: CGRect { isDot ? dotRect : bounds.insetBy(dx: -reach, dy: -reach) }
+    /// From the middle of the line to its edge, where it is widest.
+    private var reach: CGFloat { strokeWidth * widest / 2 }
 
     /// Only the pieces near `rect` count: a line that gets longer stays the
     /// same everywhere else.
     func look(in rect: CGRect) -> Int? {
         guard inkBounds.intersects(rect) else { return nil }
         guard !isDot else { return Self.number(bounds, strokeWidth, color) }
-        let placement = placement, near = rect.insetBy(dx: -strokeWidth / 2, dy: -strokeWidth / 2)
+        let placement = placement, near = rect.insetBy(dx: -reach, dy: -reach)
         var hasher = Hasher(), isThere = false
-        for piece in pieces {
+        for (index, piece) in pieces.enumerated() {
             let shown = piece.map { $0.applying(placement) }
             guard CGRect(around: shown).intersects(near) else { continue }
             isThere = true
             hasher.combine(shown)
+            if let widths { hasher.combine(widths[index...index + 1]) }
         }
         return isThere ? Self.number(hasher.finalize(), strokeWidth, color) : nil
     }
@@ -68,6 +77,12 @@ final class PenAnnotation: Annotation {
             guard !isDot else {
                 ctx.setFillColor(color.cgColor)
                 ctx.fillEllipse(in: dotRect)
+                return
+            }
+            if let widths {
+                ctx.addPath(shape(widths, near: ctx.boundingBoxOfClipPath.insetBy(dx: -8 - reach, dy: -8 - reach)))
+                ctx.setFillColor(color.cgColor)
+                ctx.fillPath()
                 return
             }
             var placement = placement
@@ -80,12 +95,52 @@ final class PenAnnotation: Annotation {
         }
     }
 
+    /// The outline of a line that is not equally wide everywhere: a round spot
+    /// every little way, and what lies between two of them. All of it turns the
+    /// same way, or it would have holes where it crosses itself. Only what is
+    /// near is made: this happens for every step of the pen.
+    private func shape(_ widths: [CGFloat], near: CGRect) -> CGPath {
+        let path = CGMutablePath(), placement = placement
+        func spot(_ center: CGPoint, _ radius: CGFloat) {
+            path.move(to: CGPoint(x: center.x + radius, y: center.y))
+            path.addArc(center: center, radius: radius, startAngle: 0, endAngle: -2 * .pi, clockwise: true)
+            path.closeSubpath()
+        }
+        for (index, piece) in pieces.enumerated() {
+            let p = piece.map { $0.applying(placement) }
+            guard CGRect(around: p).intersects(near) else { continue }
+            let from = widths[index] * strokeWidth / 2, to = widths[index + 1] * strokeWidth / 2
+            let steps = min(12, max(2, Int((hypot(p[3].x - p[0].x, p[3].y - p[0].y) / 2).rounded(.up))))
+            var last = p[0], lastRadius = from
+            spot(last, lastRadius)
+            for step in 1...steps {
+                let t = CGFloat(step) / CGFloat(steps), u = 1 - t
+                let a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t
+                let next = CGPoint(x: a * p[0].x + b * p[1].x + c * p[2].x + d * p[3].x, y: a * p[0].y + b * p[1].y + c * p[2].y + d * p[3].y)
+                let radius = from + (to - from) * t, length = hypot(next.x - last.x, next.y - last.y)
+                if length > 0.001 {
+                    let x = -(next.y - last.y) / length, y = (next.x - last.x) / length
+                    path.addLines(between: [
+                        CGPoint(x: last.x + x * lastRadius, y: last.y + y * lastRadius), CGPoint(x: next.x + x * radius, y: next.y + y * radius),
+                        CGPoint(x: next.x - x * radius, y: next.y - y * radius), CGPoint(x: last.x - x * lastRadius, y: last.y - y * lastRadius),
+                    ])
+                    path.closeSubpath()
+                }
+                spot(next, radius)
+                (last, lastRadius) = (next, radius)
+            }
+        }
+        return path
+    }
+
     // MARK: - Pointer
 
     func hitTest(_ point: CGPoint) -> Bool { distance(to: point) < max(8, strokeWidth * 2) }
 
     /// For somebody who is writing: the dot of an i must not pick up the i.
     func isOnInk(_ point: CGPoint) -> Bool { distance(to: point) < strokeWidth / 2 + 2 }
+
+    func isRubbed(_ point: CGPoint, _ reach: CGFloat) -> Bool { distance(to: point) < self.reach + reach }
 
     private func distance(to point: CGPoint) -> CGFloat {
         let points = points
@@ -107,7 +162,7 @@ final class PenAnnotation: Annotation {
     func handleAtPoint(_ point: CGPoint) -> ResizeHandle? {
         guard isSelected else { return nil }
         if strokeControlHit(point) { return .strokeControl }
-        return corners.first { abs($0.1.x - point.x) <= 5 * ResizeHandle.unit && abs($0.1.y - point.y) <= 5 * ResizeHandle.unit }?.0
+        return corners.first { abs($0.1.x - point.x) <= 5 * ResizeHandle.unit * ResizeHandle.reach && abs($0.1.y - point.y) <= 5 * ResizeHandle.unit * ResizeHandle.reach }?.0
     }
 
     var handleSpots: [CGRect] {
@@ -131,7 +186,7 @@ final class PenAnnotation: Annotation {
         drawStrokeControlDot(in: ctx)
     }
 
-    func duplicated() -> Annotation { PenAnnotation(points: points, color: color, strokeWidth: strokeWidth) }
+    func duplicated() -> Annotation { PenAnnotation(points: points, color: color, strokeWidth: strokeWidth, widths: widths) }
 
     // MARK: - Smooth lines
 

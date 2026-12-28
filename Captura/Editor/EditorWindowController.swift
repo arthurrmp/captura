@@ -1636,7 +1636,7 @@ final class EditorWindowController: NSWindowController {
         guard canvasView.applyCrop() else { return }
         if detailSearch != nil { lookForDetails() }
         Haptics.tap()
-        state.tool = .annotate(.arrow)
+        state.tool = .annotate(canvasView.pen.isNear ? .pen : .arrow)
         let size = canvasView.image.size
         state.showToast(icon: "crop", "Cropped to \(Int(size.width)) \u{00D7} \(Int(size.height))")
     }

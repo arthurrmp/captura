@@ -5,6 +5,8 @@ enum EditorMode {
     case tool(AnnotationTool)
     case select
     case crop
+    /// Takes away what is drawn, with a pen.
+    case erase
 }
 
 final class EditorCanvasView: NSView {
@@ -163,8 +165,9 @@ final class EditorCanvasView: NSView {
         didSet {
             commitTextEditing()
             endStroke()
-            if case .tool = mode {
-                deselectAll()
+            switch mode {
+            case .tool, .erase: deselectAll()
+            case .select, .crop: break
             }
             if case .crop = mode { openCrop() } else {
                 cropRect = nil
@@ -223,7 +226,24 @@ final class EditorCanvasView: NSView {
     private var pressedMark: Annotation?
     /// Where the pen went. With Shift the line is straight from `straightFrom` on.
     private var penPoints: [CGPoint] = []
+    /// How hard the pen pressed at each of them.
+    private var penForces: [CGFloat] = []
     private var straightFrom: Int?
+    /// See `PencilInput`.
+    private(set) var pen = Pen()
+    /// The button of the mouse is down, or a finger.
+    private var isPressed = false
+    /// A pen touched, or came near.
+    var onPen: (() -> Void)?
+    /// Two taps on the side of an Apple Pencil.
+    var onPenTap: (() -> Void)?
+    /// The marks that go when the eraser is lifted.
+    private var rubbed = Set<UUID>()
+    /// Where the eraser touched, where it was last, and if it never left that place.
+    private var rub: (start: CGPoint, last: CGPoint, isTap: Bool)?
+    /// Comes when the pen rests, and what it made of the line then.
+    private var rest: (at: CGPoint, timer: Timer)?
+    private var shape: (drawn: DrawnShape, at: CGPoint, isPulled: Bool)?
     private var pendingGeometryRestore: (() -> Void)?
     private var didDragSelection = false
 
@@ -299,10 +319,15 @@ final class EditorCanvasView: NSView {
         film?.show(CGRect(origin: CGPoint(x: -frameOrigin.x, y: -frameOrigin.y), size: capture.size))
     }
 
-    private func share(of mark: Annotation) -> CGFloat { presence?(mark) ?? 1 }
+    private func share(of mark: Annotation) -> CGFloat { (presence?(mark) ?? 1) * (rubbed.contains(mark.id) ? 0.25 : 1) }
 
     /// A point of the screen for what people take hold of, over a film.
     private var controlUnit: CGFloat { isOverFilm ? screenPoint : 1 }
+    private func askHandles() {
+        ResizeHandle.unit = controlUnit
+        // The tip of a pen covers what it is about to take hold of.
+        ResizeHandle.reach = pen.isNear ? 1.6 : 1
+    }
 
     private func hasHandles(_ mark: Annotation) -> Bool { mark.isSelected || focus.contains { $0 === mark } || !isOverFilm && !madeWithWords.contains(mark.id) }
 
@@ -319,6 +344,10 @@ final class EditorCanvasView: NSView {
 
     /// Escape with the button still down. False when nothing was drawn or moved.
     func cancelDrag() -> Bool {
+        if rub != nil {
+            stopRubbing()
+            return true
+        }
         guard dragStart != nil || cropDrag != nil else { return false }
         if let number = pendingNumber {
             annotations.removeAll { $0 === number }
@@ -709,7 +738,7 @@ final class EditorCanvasView: NSView {
 
     /// The cursor that makes sense for whatever is under the pointer.
     private func cursor(at point: CGPoint) -> NSCursor {
-        ResizeHandle.unit = controlUnit
+        askHandles()
         if isPickingActive { return .pointingHand }
         if isTextSelectionActive { return .iBeam }
 
@@ -728,10 +757,12 @@ final class EditorCanvasView: NSView {
             }
             return .crosshair
         }
+        if isErasing { return .eraser }
+        if pen.isNear, pen.isWriting(at: ProcessInfo.processInfo.systemUptime), case .tool(.pen) = mode { return inkCursor }
 
         // Handles show how they resize, and a hand is for what a drag moves.
         // Everywhere else a drag draws.
-        for annotation in reachable.reversed() where hasHandles(annotation) {
+        for annotation in reachable.reversed() where canGrabHandle(of: annotation) {
             if let handle = annotation.handleAtPoint(point) {
                 return handle.cursor
             }
@@ -745,12 +776,22 @@ final class EditorCanvasView: NSView {
             return .arrow
         case .tool(.text):
             return .iBeam
-        case .tool:
-            return .crosshair
-        case .crop:
+        case .tool(.pen) where pen.isNear:
+            return inkCursor
+        case .tool, .crop, .erase:
             return .crosshair
         }
     }
+
+    /// The line that comes next. Kept, because it is asked for with every step.
+    private var inkCursor: NSCursor {
+        let width = currentStrokeWidth / screenPoint
+        if let kept = keptInk, kept.color == currentColor, kept.width == width { return kept.cursor }
+        let cursor = NSCursor.ink(currentColor, width: width)
+        keptInk = (currentColor, width, cursor)
+        return cursor
+    }
+    private var keptInk: (color: NSColor, width: CGFloat, cursor: NSCursor)?
 
     /// Re-evaluates the cursor for the current pointer position, used when
     /// state changes without a mouse move (tool switch, drag end, OCR mode).
@@ -808,6 +849,10 @@ final class EditorCanvasView: NSView {
         }
         wasOverChrome = false
         let point = convert(event.locationInWindow, from: nil)
+        // Nothing presses while it only moves, also if its end was never told.
+        liftPen(at: event.timestamp, wrote: false)
+        (pen.strays, isPressed) = (0, false)
+        feel(event)
 
         if isPickingActive, let targets = pickTargets {
             let hovered = targets.indices.last { targets[$0].rect.insetBy(dx: -6, dy: -6).contains(point) }
@@ -1016,11 +1061,17 @@ final class EditorCanvasView: NSView {
         for mark in marks {
             let seen = (mark as? MagnifierAnnotation).map(detailLook)
             inks.append(Ink(area: content) { rect in
-                mark.look(in: rect).map { .painted(Self.number($0, content.intersection(rect.insetBy(dx: -14, dy: -14)), self.isCard, seen)) } ?? .nothing
+                mark.look(in: rect).map { .painted(Self.number($0, content.intersection(rect.insetBy(dx: -14, dy: -14)), self.isCard, seen, self.rubbed.contains(mark.id))) } ?? .nothing
             } draw: { [self] ctx in
                 clipToCard(content, in: ctx)
                 ctx.clip(to: content)
+                let isLeaving = rubbed.contains(mark.id)
+                if isLeaving {
+                    ctx.setAlpha(share(of: mark))
+                    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+                }
                 paint(mark, in: ctx)
+                if isLeaving { ctx.endTransparencyLayer() }
             })
         }
         return inks + edgeInk
@@ -1040,9 +1091,20 @@ final class EditorCanvasView: NSView {
         #if DEBUG
         if hidesHandles { return [] }
         #endif
-        if case .crop = mode { return [] }
+        switch mode {
+        case .crop, .erase: return []
+        case .select, .tool: break
+        }
         let unit = screenPoint, dot = ResizeHandle.unit
-        return reachable.filter(hasHandles).compactMap { mark in
+        // A word that was written has one frame, and not one for each letter.
+        let letters = isOverFilm ? focus.filter { $0 is PenAnnotation && !$0.isSelected && isThere($0) } : []
+        let word = letters.count > 1 ? CGRect(around: letters.flatMap { [$0.inkBounds.origin, CGPoint(x: $0.inkBounds.maxX, y: $0.inkBounds.maxY)] }).insetBy(dx: -4 * unit, dy: -4 * unit) : nil
+        let around = word.map { word in
+            Ink(area: word.insetBy(dx: -3 * unit, dy: -3 * unit)) { rect in
+                word.edges(3 * unit).contains(where: rect.intersects) ? .painted(Self.number(word, unit)) : .nothing
+            } draw: { $0.strokeThinFrame(word, radius: 5, alpha: 0.45, unit: unit) }
+        }
+        return [around].compactMap { $0 } + reachable.filter { hasHandles($0) && !(word != nil && $0 is PenAnnotation && !$0.isSelected) }.compactMap { mark in
             // What the line below is about. Arrows and lines have handles that say it.
             let frame = isOverFilm && !mark.isSelected && !(mark is ArrowAnnotation || mark is LineAnnotation)
                 ? (mark.staysInPicture ? mark.bounds : mark.inkBounds).insetBy(dx: -4 * unit, dy: -4 * unit) : nil
@@ -1647,14 +1709,19 @@ final class EditorCanvasView: NSView {
 
     // MARK: - Mouse Events
 
+    /// A pen draws at once, also when another app was in front.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { event?.isFromPen == true }
+
     override func mouseDown(with event: NSEvent) {
+        guard touches(event) else { return }
         var point = convert(event.locationInWindow, from: nil)
         let wasTyping = isEditingText
-        ResizeHandle.unit = controlUnit
+        askHandles()
         onPress?()
         commitTextEditing()
+        if isErasing, !isPickingActive, !isTextSelectionActive { return startRubbing(at: point) }
         // Nothing hangs over the edge of a video.
-        if isOverFilm, case .tool = mode, !reachable.contains(where: { hasHandles($0) && $0.handleAtPoint(point) != nil }) {
+        if isOverFilm, case .tool = mode, !reachable.contains(where: { canGrabHandle(of: $0) && $0.handleAtPoint(point) != nil }) {
             guard imageRect.insetBy(dx: -16 * screenPoint, dy: -16 * screenPoint).contains(point) else {
                 deselectAll()
                 needsDisplay = true
@@ -1683,6 +1750,8 @@ final class EditorCanvasView: NSView {
             handleSelectionMouseDown(at: point, clickCount: event.clickCount)
         case .tool(let tool):
             handleToolMouseDown(tool: tool, at: point, clickCount: event.clickCount, endsTyping: wasTyping)
+        case .erase:
+            break
         case .crop:
             if let buttons = cropButtonRects() {
                 if buttons.cancel.contains(point) {
@@ -1715,7 +1784,12 @@ final class EditorCanvasView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        let isPen = event.isFromPen
+        guard isPen || pen.strays == 0 && !(pen.isDown && pen.isDrawn) else { return }
+        if isPen { pen.isDrawn = true }
+        feel(event)
         let point = convert(event.locationInWindow, from: nil)
+        if rub != nil { return keepRubbing(to: point) }
 
         if isTextSelectionActive {
             guard let start = textSelectionStart, let blocks = textBlocks else { return }
@@ -1741,6 +1815,8 @@ final class EditorCanvasView: NSView {
                 handleToolMouseDrag(to: point, modifiers: modifiers)
             case .crop:
                 handleCropMouseDrag(to: point, modifiers: modifiers)
+            case .erase:
+                break
             }
         }
 
@@ -1749,7 +1825,12 @@ final class EditorCanvasView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        guard lifts(event) else { return }
         let point = convert(event.locationInWindow, from: nil)
+        // Not a dot: who taps on their own ink again and again wants to move it.
+        let wrote = !penPoints.isEmpty && tempAnnotation != nil
+        defer { liftPen(at: event.timestamp, wrote: wrote) }
+        if rub != nil { return finishRubbing(at: point) }
         defer {
             // Whatever the tool is by now.
             tempAnnotation = nil
@@ -1775,6 +1856,8 @@ final class EditorCanvasView: NSView {
             }
             cropDrag = nil
             cropDragBaseRect = nil
+        case .erase:
+            break
         }
 
         dragStart = nil
@@ -1803,7 +1886,7 @@ final class EditorCanvasView: NSView {
     /// starting a geometry edit. Returns false when nothing is there.
     private func grabAnnotation(at point: CGPoint, onlySelected: Bool = false) -> Bool {
         // Handles win over bodies; topmost annotation wins.
-        for annotation in reachable.reversed() where hasHandles(annotation) {
+        for annotation in reachable.reversed() where canGrabHandle(of: annotation) {
             if let handle = annotation.handleAtPoint(point) {
                 deselectAll()
                 annotation.isSelected = true
@@ -1960,12 +2043,12 @@ final class EditorCanvasView: NSView {
     /// number badges, preferring up-right. Searches outward in rings so a
     /// crowded or edge click still lands the badge in open space with a visible
     /// leader, instead of dropping it on the click point where it is useless.
-    private func numberBadgeCenter(for target: CGPoint) -> CGPoint {
+    private func numberBadgeCenter(for target: CGPoint, of own: NumberAnnotation? = nil) -> CGPoint {
         let scale = markScale, radius = 14 * scale
         // Keep the badge at least this far from the target so the balloon
         // pointer always draws (it is suppressed below radius + 2).
         let minGap = radius + 20 * scale
-        let others = annotations.compactMap { ($0 as? NumberAnnotation)?.badgeRect }
+        let others = annotations.compactMap { $0 === own ? nil : ($0 as? NumberAnnotation)?.badgeRect }
         let room = imageRect.insetBy(dx: radius + 6, dy: radius + 6) // with its shadow
 
         func badgeRect(_ center: CGPoint) -> CGRect {
@@ -1993,12 +2076,9 @@ final class EditorCanvasView: NSView {
             distance += 22 * scale
         }
         if let fallback { return fallback }
-        // Image too small for any offset: clamp a preferred up-right spot in,
-        // keeping the gap so the pointer still shows.
-        return CGPoint(
-            x: min(max(target.x + minGap * 0.7, room.minX), room.maxX),
-            y: min(max(target.y + minGap * 0.7, room.minY), room.maxY)
-        )
+        // The picture is too small for it: then it hangs over the edge, and
+        // still points.
+        return CGPoint(x: target.x + minGap * 0.7, y: target.y + minGap * 0.7)
     }
 
     // MARK: - OCR text selection
@@ -2620,6 +2700,12 @@ final class EditorCanvasView: NSView {
     /// mark under it, and what is selected can be moved and resized, like
     /// everything that has a handle.
     private func handleToolMouseDown(tool: AnnotationTool, at point: CGPoint, clickCount: Int, endsTyping: Bool) {
+        // Between two letters every touch is a part of the writing.
+        if tool == .pen, pen.isDown, pen.isWriting(at: pen.touched) {
+            dragStart = point
+            deselectAll()
+            return beginDrawing(tool, at: point)
+        }
         if clickCount == 2, let text = reachable.last(where: { $0.hitTest(point) }) as? TextAnnotation {
             beginTextEditing(at: point, existing: text)
             return
@@ -2643,8 +2729,10 @@ final class EditorCanvasView: NSView {
     /// the mouse counts for the whole app.
     private func endStroke() {
         NSEvent.isMouseCoalescingEnabled = true
-        penPoints = []
+        (penPoints, penForces) = ([], [])
         isDotUnwanted = false
+        rest?.timer.invalidate()
+        (rest, shape) = (nil, nil)
     }
 
     private func beginDrawing(_ tool: AnnotationTool, at point: CGPoint) {
@@ -2663,7 +2751,7 @@ final class EditorCanvasView: NSView {
             pendingNumber = annotation
             needsDisplay = true
         case .pen:
-            penPoints = [point]
+            (penPoints, penForces) = ([point], [pen.force])
             straightFrom = nil
             // Every point of a hand counts, or a fast circle gets edges.
             NSEvent.isMouseCoalescingEnabled = false
@@ -2675,7 +2763,7 @@ final class EditorCanvasView: NSView {
     private func handleToolMouseDrag(to rawPoint: CGPoint, modifiers: NSEvent.ModifierFlags = []) {
         guard let start = dragStart, case .tool(let tool) = mode else { return }
         if pressedMark != nil {
-            guard hypot(rawPoint.x - start.x, rawPoint.y - start.y) >= 4 * screenPoint else { return }
+            guard hypot(rawPoint.x - start.x, rawPoint.y - start.y) >= (pen.isDown ? 6 : 4) * screenPoint else { return }
             pressedMark = nil
             deselectAll()
             beginDrawing(tool, at: start)
@@ -2731,7 +2819,11 @@ final class EditorCanvasView: NSView {
             // Only a frame until somebody lets go: the glass would hide what they draw around.
             tempAnnotation = inside.isEmpty ? nil : MagnifierAnnotation(detail: inside, color: currentColor, strokeWidth: 3 * markScale)
         case .number:
-            pendingNumber?.moveBadge(to: point)
+            // It always points at something: a circle on that place would hide
+            // it, and a hand always moves a little while it clicks.
+            guard let number = pendingNumber, let target = number.tailPoint else { break }
+            let isAside = hypot(point.x - target.x, point.y - target.y) > max(number.badgeRect.width / 2 + 8 * markScale, 4 * screenPoint)
+            number.moveBadge(to: isAside ? point : numberBadgeCenter(for: target, of: number))
         case .text, .pen:
             break
         }
@@ -2739,12 +2831,21 @@ final class EditorCanvasView: NSView {
 
     private func drawPen(to point: CGPoint, straight: Bool) {
         guard let start = penPoints.first else { return }
-        // The first small step is still a click.
-        guard tempAnnotation != nil || hypot(point.x - start.x, point.y - start.y) >= 3 * screenPoint else { return }
+        if shape != nil { return pullShape(to: point) }
+        // The first small step is still a click. A pen is quieter than a mouse,
+        // and the letters it writes are smaller.
+        let fine: CGFloat = pen.isDown ? 0.5 : 1
+        guard tempAnnotation != nil || hypot(point.x - start.x, point.y - start.y) >= 3 * fine * screenPoint else {
+            // As thick as it was pressed, for a dot.
+            if penForces.count == 1 { penForces[0] = max(penForces[0], pen.force) }
+            return
+        }
+        waitForRest(at: point)
         var points: [CGPoint]
         if straight {
             straightFrom = straightFrom ?? penPoints.count
             penPoints = Array(penPoints.prefix(straightFrom!))
+            penForces = Array(penForces.prefix(straightFrom!))
             let from = penPoints.last!, end = clamped(Self.straightened(from: from, to: point), to: drawingRoom)
             points = penPoints
             // Straight from the first point on, whatever was drawn before it.
@@ -2755,11 +2856,209 @@ final class EditorCanvasView: NSView {
             points.append(end)
         } else {
             straightFrom = nil
-            if let last = penPoints.last, hypot(point.x - last.x, point.y - last.y) >= 3 * screenPoint { penPoints.append(point) }
+            if let last = penPoints.last, hypot(point.x - last.x, point.y - last.y) >= 3 * fine * screenPoint {
+                penPoints.append(point)
+                penForces.append(pen.force)
+            }
             points = penPoints
             if points.last != point { points.append(point) }
         }
-        tempAnnotation = PenAnnotation(points: PenAnnotation.steadied(points, reach: 1.5 * screenPoint), color: currentColor, strokeWidth: currentStrokeWidth)
+        let forces = penForces + Array(repeating: pen.force, count: points.count - penForces.count)
+        tempAnnotation = PenAnnotation(
+            points: PenAnnotation.steadied(points, reach: 1.5 * fine * screenPoint), color: currentColor, strokeWidth: currentStrokeWidth,
+            widths: pen.isDown ? Pen.widths(for: forces) : nil
+        )
+    }
+
+    // MARK: A shape
+
+    /// The pen stays where it is at the end of a line: then the line becomes
+    /// the shape that was meant.
+    private func waitForRest(at point: CGPoint) {
+        guard pen.isDown else { return }
+        if let rest, hypot(point.x - rest.at.x, point.y - rest.at.y) < 2.5 * screenPoint { return }
+        rest?.timer.invalidate()
+        let timer = Timer(timeInterval: 0.55, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.makeShape() } }
+        RunLoop.main.add(timer, forMode: .common)
+        rest = (point, timer)
+    }
+
+    private func makeShape() {
+        guard case .tool(.pen) = mode, pen.isDown, shape == nil, let rest, tempAnnotation is PenAnnotation else { return }
+        let size = CGRect(around: penPoints).size
+        guard hypot(size.width, size.height) >= 32 * screenPoint, let drawn = DrawnShape(penPoints, unit: screenPoint) else { return }
+        shape = (drawn, rest.at, false)
+        tempAnnotation = mark(for: drawn)
+        Haptics.tap()
+        needsDisplay = true
+        onDrag?()
+    }
+
+    private func pullShape(to point: CGPoint) {
+        guard let shape else { return }
+        // The hand that lifts the pen moves it a little.
+        guard shape.isPulled || hypot(point.x - shape.at.x, point.y - shape.at.y) >= 5 * screenPoint else { return }
+        self.shape?.isPulled = true
+        tempAnnotation = mark(for: shape.drawn.pulled(from: shape.at, to: point))
+    }
+
+    private func mark(for shape: DrawnShape) -> Annotation {
+        func end(_ start: CGPoint, _ end: CGPoint) -> CGPoint { clamped(Self.straightened(from: start, to: end), to: drawingRoom) }
+        switch shape {
+        case .line(let from, let to): return LineAnnotation(start: from, end: end(from, to), color: currentColor, strokeWidth: currentStrokeWidth)
+        case .arrow(let from, let to): return ArrowAnnotation(start: from, end: end(from, to), color: currentColor, strokeWidth: currentStrokeWidth, headLength: currentArrowHeadLength)
+        case .rectangle(let area): return RectangleAnnotation(bounds: area.intersection(drawingRoom), color: currentColor, strokeWidth: currentStrokeWidth)
+        case .ellipse(let area): return EllipseAnnotation(bounds: area.intersection(drawingRoom), color: currentColor, strokeWidth: currentStrokeWidth)
+        }
+    }
+
+    // MARK: A pen
+
+    /// The eraser, or the other end of a pen that has one.
+    private var isErasing: Bool {
+        if case .erase = mode { return true }
+        guard pen.isTurned, case .tool = mode else { return false }
+        return true
+    }
+
+    /// A pen draws over the ends of arrows, unless somebody chose that arrow.
+    private func canGrabHandle(of mark: Annotation) -> Bool {
+        guard hasHandles(mark) else { return false }
+        if pen.isNear, case .tool(.pen) = mode { return mark.isSelected }
+        return true
+    }
+
+    /// Which hand moves here, and how hard it presses.
+    private func feel(_ event: NSEvent) {
+        let isPen = event.isFromPen
+        if pen.isNear != isPen {
+            pen.isNear = isPen
+            if isPen { onPen?() }
+        }
+        guard isPen else { return }
+        pen.force = CGFloat(event.pressure)
+        pen.most = max(pen.most, pen.force)
+    }
+
+    /// False for the hand that rests on the glass while the pen draws.
+    private func touches(_ event: NSEvent) -> Bool {
+        guard event.isFromPen || !pen.isBusy(at: event.timestamp) else {
+            pen.strays += 1
+            return false
+        }
+        feel(event)
+        guard event.isFromPen else {
+            isPressed = true
+            return true
+        }
+        // The hand often lands before the tip. Then it was only the hand.
+        if isPressed {
+            giveUp()
+            pen.strays = 1
+        }
+        onPen?()
+        (pen.isDown, pen.isDrawn, pen.touched, pen.most) = (true, false, event.timestamp, pen.force)
+        holdPage(true)
+        return true
+    }
+
+    private func lifts(_ event: NSEvent) -> Bool {
+        guard event.isFromPen || pen.strays == 0 else {
+            pen.strays -= 1
+            return false
+        }
+        isPressed = false
+        return true
+    }
+
+    /// A press that somebody else takes over, as a finger that scrolls: it was
+    /// never meant for the canvas.
+    override func mouseCancelled(with event: NSEvent) {
+        guard lifts(event) else { return }
+        giveUp()
+        liftPen(at: event.timestamp, wrote: false)
+    }
+
+    private func giveUp() {
+        isPressed = false
+        _ = cancelDrag()
+        tempAnnotation = nil
+        endStroke()
+        // A box for text that was opened just now.
+        if editingTextAnnotation == nil, typedText?.text.isEmpty == true { cancelTextEditing() }
+        needsDisplay = true
+    }
+
+    func isHeldByPen(at time: TimeInterval) -> Bool { pen.isBusy(at: time) }
+
+    /// After everything it drew is done.
+    private func liftPen(at time: TimeInterval, wrote: Bool) {
+        guard pen.isDown else { return }
+        (pen.isDown, pen.lifted) = (false, time)
+        if wrote { pen.wrote = time }
+        Pen.log.notice("touch of \(time - self.pen.touched, format: .fixed(precision: 2)) s, pressed up to \(self.pen.most, format: .fixed(precision: 2))")
+        DispatchQueue.main.asyncAfter(deadline: .now() + Pen.handLeaves + 0.05) { [weak self] in
+            // The next line has begun: then it does this.
+            if let self, !pen.isDown, pen.lifted == time { holdPage(false) }
+        }
+    }
+
+    /// Fingers scroll and zoom. Not while the pen draws: a hand lies there.
+    private func holdPage(_ isHeld: Bool) {
+        if #available(macOS 27.0, *) { enclosingScrollView?.isTouchScrollingEnabled = !isHeld }
+    }
+
+    override func changeMode(with event: NSEvent) { onPenTap?() }
+
+    override func tabletProximity(with event: NSEvent) {
+        pen.isTurned = event.isEnteringProximity && event.pointingDeviceType == .eraser
+        refreshCursor()
+    }
+
+    // MARK: The eraser
+
+    private func startRubbing(at point: CGPoint) {
+        rub = (point, point, true)
+        rubbed = []
+        touch(point)
+    }
+
+    private func keepRubbing(to point: CGPoint) {
+        guard let (start, last, _) = rub else { return }
+        if hypot(point.x - start.x, point.y - start.y) >= 6 * screenPoint { rub?.isTap = false }
+        // A fast hand jumps, and nothing on the way may stay.
+        let steps = max(1, Int(hypot(point.x - last.x, point.y - last.y) / (4 * screenPoint)))
+        for step in 1...steps {
+            let part = CGFloat(step) / CGFloat(steps)
+            touch(CGPoint(x: last.x + (point.x - last.x) * part, y: last.y + (point.y - last.y) * part))
+        }
+        rub?.last = point
+    }
+
+    private func touch(_ point: CGPoint) {
+        let new = reachable.filter { !$0.isArea && !rubbed.contains($0.id) && $0.isRubbed(at: point, reach: 8 * screenPoint) }
+        guard !new.isEmpty else { return }
+        rubbed.formUnion(new.map(\.id))
+        Haptics.tap()
+        needsDisplay = true
+        onDrag?()
+    }
+
+    private func finishRubbing(at point: CGPoint) {
+        keepRubbing(to: point)
+        guard let rub else { return }
+        var gone = rubbed
+        // A tap takes one mark: the one on top of those that went pale. Where
+        // nothing is drawn, what lies over the picture.
+        if rub.isTap { gone = Set([reachable.last { rubbed.isEmpty ? $0.isArea && $0.hitTest(rub.start) : rubbed.contains($0.id) }?.id].compactMap { $0 }) }
+        stopRubbing()
+        removeAnnotations(ids: gone)
+    }
+
+    private func stopRubbing() {
+        (rub, rubbed) = (nil, [])
+        needsDisplay = true
+        onDrag?()
     }
 
     /// Any direction, but level, upright and 45 degrees are easy to hit.
@@ -2779,7 +3078,7 @@ final class EditorCanvasView: NSView {
         }
         if tool == .pen {
             if tempAnnotation == nil, let place = penPoints.first, !isDotUnwanted {
-                tempAnnotation = PenAnnotation(points: [place], color: currentColor, strokeWidth: currentStrokeWidth)
+                tempAnnotation = PenAnnotation(points: [place], color: currentColor, strokeWidth: currentStrokeWidth, widths: pen.isDown ? Pen.widths(for: penForces)?.map { max(1, $0) } : nil)
             }
         }
         guard let temp = tempAnnotation else { return }
@@ -3296,6 +3595,7 @@ final class EditorCanvasView: NSView {
             onAdjustStrokeWidth?(event.scrollingDeltaY > 0 ? 1 : -1)
             return
         }
+        if isHeldByPen(at: event.timestamp) { return }
         super.scrollWheel(with: event)
     }
 

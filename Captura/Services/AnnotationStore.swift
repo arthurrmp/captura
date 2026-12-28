@@ -59,6 +59,8 @@ struct CodableAnnotation: Codable, Equatable, Sendable {
     var detail: [Double]?
     /// Of a line drawn by hand: x, y, x, y, ...
     var points: [Double]?
+    /// How wide a line of a pen is at each of them.
+    var widths: [Double]?
 }
 
 enum AnnotationStore {
@@ -126,7 +128,8 @@ enum AnnotationStore {
             // A hundredth of a point is enough, and keeps the file small.
             return CodableAnnotation(
                 kind: .pen, color: rgba(p.color), strokeWidth: Double(p.strokeWidth),
-                points: p.points.flatMap { point($0).map { ($0 * 100).rounded() / 100 } }
+                points: p.points.flatMap { point($0).map { ($0 * 100).rounded() / 100 } },
+                widths: p.widths?.map { (Double($0) * 100).rounded() / 100 }
             )
         case let t as TextAnnotation:
             return CodableAnnotation(
@@ -183,7 +186,9 @@ enum AnnotationStore {
         case .pen:
             guard let all = item.points, all.count >= 2 else { return nil }
             let points = stride(from: 0, to: all.count - 1, by: 2).map { CGPoint(x: all[$0], y: all[$0 + 1]) }
-            return PenAnnotation(points: points, color: color(item.color), strokeWidth: stroke(item.strokeWidth))
+            // The file could say anything.
+            let widths = item.widths.map { $0.map { CGFloat($0.isFinite ? min(2, max(0.2, $0)) : 1) } }
+            return PenAnnotation(points: points, color: color(item.color), strokeWidth: stroke(item.strokeWidth), widths: widths)
         case .text:
             guard let b = cgRect(item.bounds), let text = item.text else { return nil }
             return TextAnnotation(origin: b.origin, text: text, color: color(item.color), fontSize: item.fontSize.map { CGFloat($0) } ?? 16)

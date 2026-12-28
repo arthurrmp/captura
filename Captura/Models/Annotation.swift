@@ -14,6 +14,8 @@ enum ResizeHandle: CaseIterable {
     /// what people take hold of must not shrink with it. The canvas sets it before
     /// it draws or asks.
     nonisolated(unsafe) static var unit: CGFloat = 1
+    /// How much further than it looks it can be taken hold of. For a pen.
+    nonisolated(unsafe) static var reach: CGFloat = 1
     static func spot(_ center: CGPoint) -> CGRect { CGRect(x: center.x - 4 * unit, y: center.y - 4 * unit, width: 8 * unit, height: 8 * unit) }
 
     /// Case names describe rect coordinates (minY = "top"), but the canvas is
@@ -161,7 +163,7 @@ extension Annotation {
     func strokeControlHit(_ point: CGPoint) -> Bool {
         guard isSelected, supportsStrokeControl else { return false }
         let dot = strokeControlPoint
-        return hypot(point.x - dot.x, point.y - dot.y) <= 9 * ResizeHandle.unit
+        return hypot(point.x - dot.x, point.y - dot.y) <= 9 * ResizeHandle.unit * ResizeHandle.reach
     }
 
     /// Shared by every stroke-dot drag: up = thicker, down = thinner. The
@@ -184,8 +186,7 @@ extension Annotation {
     func handleAtPoint(_ point: CGPoint) -> ResizeHandle? {
         guard isSelected else { return nil }
         if strokeControlHit(point) { return .strokeControl }
-        let handleSize = 8 * ResizeHandle.unit
-        let handles = handleRects(handleSize: handleSize)
+        let handles = handleRects(handleSize: 8 * ResizeHandle.unit * ResizeHandle.reach)
         for (handle, rect) in handles {
             if rect.contains(point) { return handle }
         }
@@ -325,7 +326,7 @@ final class ArrowAnnotation: Annotation {
     }
 
     /// Points along the (possibly curved) shaft, used for hit testing and bounds.
-    private func shaftSamples() -> [CGPoint] {
+    func shaftSamples() -> [CGPoint] {
         guard let control = controlPoint else { return [startPoint, endPoint] }
         return stride(from: 0.0, through: 1.0, by: 1.0 / 24).map { t in
             let u = 1 - t
@@ -383,7 +384,7 @@ final class ArrowAnnotation: Annotation {
     // Arrow handles are always live (no selection required).
     func handleAtPoint(_ point: CGPoint) -> ResizeHandle? {
         if strokeControlHit(point) { return .strokeControl }
-        let grabRadius = 9 * ResizeHandle.unit
+        let grabRadius = 9 * ResizeHandle.unit * ResizeHandle.reach
         let handles: [(ResizeHandle, CGPoint)] = [
             (.lineStart, startPoint), (.lineEnd, endHandlePoint), (.curveMid, midHandlePoint),
         ]
@@ -601,7 +602,7 @@ final class LineAnnotation: Annotation {
     // Line handles are always live (no selection required).
     func handleAtPoint(_ point: CGPoint) -> ResizeHandle? {
         if strokeControlHit(point) { return .strokeControl }
-        let grabRadius = 9 * ResizeHandle.unit
+        let grabRadius = 9 * ResizeHandle.unit * ResizeHandle.reach
         if hypot(point.x - startPoint.x, point.y - startPoint.y) <= grabRadius { return .lineStart }
         if hypot(point.x - endPoint.x, point.y - endPoint.y) <= grabRadius { return .lineEnd }
         return nil
@@ -1297,7 +1298,7 @@ final class NumberAnnotation: Annotation {
 
     // The tail end is a live handle, like arrow endpoints.
     func handleAtPoint(_ point: CGPoint) -> ResizeHandle? {
-        if let tail = tailPoint, hypot(point.x - tail.x, point.y - tail.y) <= 9 * ResizeHandle.unit {
+        if let tail = tailPoint, hypot(point.x - tail.x, point.y - tail.y) <= 9 * ResizeHandle.unit * ResizeHandle.reach {
             return .lineEnd
         }
         return nil

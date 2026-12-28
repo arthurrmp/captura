@@ -95,6 +95,7 @@ final class RecordingEditor: ObservableObject {
     private var shownInFilm: [VideoEdits.Mark]?
     private var observers: [Any] = []
     private var lateChange: DispatchWorkItem?
+    private var lateZoom: DispatchWorkItem?
 
     /// One picture of the finished video.
     private static let step = VideoPlan.Time.step
@@ -224,11 +225,23 @@ final class RecordingEditor: ObservableObject {
             known.insert(mark.id)
             if mark.time == nil, !(mark is BlurAnnotation) { mark.time = usualTime }
         }
-        if !new.isEmpty { focus = new; explain(new) }
+        // The letters of one word belong together: their time is pulled as one.
+        let isWriting = !new.isEmpty && canvas.pen.isNear && new.allSatisfy { $0 is PenAnnotation }
+        if !new.isEmpty {
+            let goesOn = isWriting && !canvas.hasSelection && focus.allSatisfy { $0 is PenAnnotation && $0.time == new[0].time }
+            focus = goesOn ? focus + new : new
+            explain(new)
+        }
         tools.showSelectedCover()
         showFilm()
         showTimes()
-        readZoom()
+        lateZoom?.cancel()
+        if isWriting {
+            // The picture must not move under the pen.
+            let late = DispatchWorkItem { [weak self] in self?.readZoom() }
+            lateZoom = late
+            DispatchQueue.main.asyncAfter(deadline: .now() + Pen.writes, execute: late)
+        } else { readZoom() }
         NSAccessibility.post(element: canvas, notification: .layoutChanged)
         remember()
     }

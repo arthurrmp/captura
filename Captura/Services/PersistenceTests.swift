@@ -17,7 +17,7 @@ enum PersistenceTests {
         let highlight = HighlightAnnotation(bounds: CGRect(x: 15, y: 16, width: 120, height: 22), color: .systemOrange, strokeWidth: 20)
         let number = NumberAnnotation(target: CGPoint(x: 300, y: 200), badgeCenter: CGPoint(x: 260, y: 250), number: 3, color: .systemPink)
 
-        let pen = PenAnnotation(points: [CGPoint(x: 10, y: 10), CGPoint(x: 40, y: 30), CGPoint(x: 60, y: 10)], color: .systemRed, strokeWidth: 6)
+        let pen = PenAnnotation(points: [CGPoint(x: 10, y: 10), CGPoint(x: 40, y: 30), CGPoint(x: 60, y: 10)], color: .systemRed, strokeWidth: 6, widths: [0.5, 1.25, 0.75])
 
         let originals: [Annotation] = [arrow, line, rect, ellipse, text, blur, highlight, number, pen]
         let background = CaptureBackground.presets.first { $0.id == "Ocean" } ?? .none
@@ -75,7 +75,7 @@ enum PersistenceTests {
         } else { check("number type", false) }
 
         if let p = restored[safe: 8] as? PenAnnotation {
-            check("pen points", p.points.count == 3 && close(p.points[1], CGPoint(x: 40, y: 30)) && p.strokeWidth == 6)
+            check("pen points", p.points.count == 3 && close(p.points[1], CGPoint(x: 40, y: 30)) && p.strokeWidth == 6 && p.widths == [0.5, 1.25, 0.75])
         } else { check("pen type", false) }
 
         print("persist: \(passed)/\(total) passed")
