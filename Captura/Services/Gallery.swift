@@ -3406,6 +3406,8 @@ enum Gallery {
         await wait(0.6)
         await look("video-edit-spotlight")
         canvas.performUndo()
+        editor.setZoom(true)
+        editor.stop()
         window.close()
         await store.finish(id)
         await wait(0.6)
