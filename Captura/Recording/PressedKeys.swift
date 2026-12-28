@@ -78,10 +78,12 @@ enum PressedKeys {
     static let stays = 1.8, together = 0.9
     private static let coming = 0.08, going = 0.25, most = 3
 
-    static func signs(_ presses: [Press], _ time: VideoTime, until end: Double) -> [Sign] {
+    /// `start` and `end` are in the time of the video: what was pressed before is cut off.
+    static func signs(_ presses: [Press], _ time: VideoTime, from start: Double = 0, until end: Double) -> [Sign] {
         var signs: [Sign] = [], last = (keys: "", count: 0)
         for press in presses where !time.skips(press.time) {
             let now = time.clock(press.time)
+            guard now >= start - 1e-6 else { continue }
             guard now < end else { break }
             guard var sign = signs.last, now < sign.end else {
                 signs.append(Sign(words: [press.keys], start: now, end: min(end, now + stays)))
@@ -155,8 +157,16 @@ final class KeyListener {
     static var isForReal = false
     #endif
 
-    init(_ recorder: ScreenRecorder) {
+    private let isInVideo: () -> Bool
+
+    /// `area`: what is recorded, on the screen.
+    init(_ target: CaptureTarget, area: @escaping () -> NSRect?, recorder: ScreenRecorder) {
         self.recorder = recorder
+        isInVideo = {
+            guard let app = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return true }
+            let top = NSScreen.screens.first?.frame.maxY ?? 0
+            return Self.isInVideo(target, area(), app: Int(app), windows: Self.windows().map { ($0.id, $0.owner, NSRect(x: $0.frame.minX, y: top - $0.frame.maxY, width: $0.frame.width, height: $0.frame.height)) })
+        }
         let others = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in MainActor.assumeIsolated { self?.hear(event) } }
         let own = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             MainActor.assumeIsolated { self?.hear(event) }
@@ -170,6 +180,23 @@ final class KeyListener {
         monitors = []
     }
 
+    /// Somebody can answer a message elsewhere while a window is filmed: what they press
+    /// there is not in the video. `windows`: from the front to the back.
+    nonisolated static func isInVideo(_ target: CaptureTarget, _ area: NSRect?, app: Int, windows: [(id: CGWindowID, owner: Int, frame: NSRect)]) -> Bool {
+        if case .window(let id) = target { return windows.first { $0.id == id }.map { $0.owner == app } ?? false }
+        // Its first window has the keyboard. Without one it is the desktop, or a menu bar.
+        guard let area, let window = windows.first(where: { $0.owner == app }) else { return true }
+        return window.frame.intersects(area)
+    }
+
+    private static func windows() -> [(id: CGWindowID, owner: Int, frame: CGRect)] {
+        ((CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []).compactMap { info in
+            guard info[kCGWindowLayer as String] as? Int == 0, info[kCGWindowAlpha as String] as? Double != 0, let id = info[kCGWindowNumber as String] as? CGWindowID,
+                  let owner = info[kCGWindowOwnerPID as String] as? Int, let bounds = info[kCGWindowBounds as String], let frame = CGRect(dictionaryRepresentation: bounds as! CFDictionary) else { return nil }
+            return (id, owner, frame)
+        }
+    }
+
     func hear(_ event: NSEvent) {
         guard !event.isARepeat, !IsSecureEventInputEnabled() else { return }
         let isTyping = event.timestamp - typedAt < 2
@@ -178,6 +205,7 @@ final class KeyListener {
             typedAt = event.timestamp
             return
         }
+        guard isInVideo() else { return }
         recorder.notePress(keys, ago: max(0, ProcessInfo.processInfo.systemUptime - event.timestamp))
     }
 }

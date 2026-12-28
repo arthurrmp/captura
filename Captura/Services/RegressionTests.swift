@@ -2389,15 +2389,6 @@ enum RegressionTests {
     /// The spotlight and the magnifier. Both are made of the picture itself.
     private static func lights(_ open: (NSImage?, URL?) -> EditorWindowController) async {
         /// Gray, from 0 to 255, or -1 where nothing is. The place is in points.
-        func gray(_ image: NSImage, _ x: CGFloat, _ y: CGFloat) -> Int {
-            let picture = cgImage(image), scale = CGFloat(picture.width) / image.size.width
-            guard let part = picture.cropping(to: CGRect(x: (x * scale).rounded(.down), y: CGFloat(picture.height) - 1 - (y * scale).rounded(.down), width: 1, height: 1)) else { return -2 }
-            let data = pixels(part)
-            return data[3] < 8 ? -1 : (Int(data[0]) + Int(data[1]) + Int(data[2])) / 3
-        }
-        func isShownRight(_ canvas: EditorCanvasView) -> Bool {
-            canvas.testShown().map { meanError($0.shown, $0.right) < 0.6 } ?? false
-        }
         let file = TestRun.folder.appendingPathComponent("lights-\(UUID().uuidString).captura")
         let editor = open(nil, file), canvas = editor.testCanvas, state = editor.testState
         check("S is the spotlight", editor.testKey(key("s", kVK_ANSI_S)) && state.tool == .annotate(.spotlight) && state.isColorless)
@@ -2488,6 +2479,7 @@ enum RegressionTests {
         glasses.performUndo()
         check("and back", glass.bounds.origin == far && glass.detail.origin == seen)
         large.window?.close()
+        lightsAndCrops(open)
 
         // Kept with the picture, and the same after opening it again.
         canvas.addAnnotation(MagnifierAnnotation(detail: CGRect(x: 40, y: 40, width: 60, height: 30), bounds: CGRect(x: 500, y: 60, width: 180, height: 90), color: .white, strokeWidth: 3))
@@ -2512,6 +2504,93 @@ enum RegressionTests {
         let bare = round.testCanvas.renderFinalImage()
         check("and the background is not made darker", gray(card, 4, 4) == gray(bare, 4, 4) && card.size == bare.size)
         round.window?.close()
+    }
+
+    /// 0 to 255, from the bottom left. -1 is see-through.
+    private static func gray(_ image: NSImage, _ x: CGFloat, _ y: CGFloat) -> Int {
+        let picture = cgImage(image), scale = CGFloat(picture.width) / image.size.width
+        guard let part = picture.cropping(to: CGRect(x: (x * scale).rounded(.down), y: CGFloat(picture.height) - 1 - (y * scale).rounded(.down), width: 1, height: 1)) else { return -2 }
+        let data = pixels(part)
+        return data[3] < 8 ? -1 : (Int(data[0]) + Int(data[1]) + Int(data[2])) / 3
+    }
+
+    private static func isShownRight(_ canvas: EditorCanvasView) -> Bool {
+        canvas.testShown().map { meanError($0.shown, $0.right) < 0.6 } ?? false
+    }
+
+    /// A crop can take away what is in the light, or a part of what the glass shows.
+    private static func lightsAndCrops(_ open: (NSImage?, URL?) -> EditorWindowController) {
+        func crop(_ canvas: EditorCanvasView, _ area: CGRect) {
+            canvas.mode = .crop
+            canvas.setCropSelection(area)
+            canvas.applyCrop()
+        }
+        /// Grey, with a dark and a light place next to each other.
+        let paper = SamplePicture.draw(NSSize(width: 800, height: 500)) { _ in
+            NSColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1).setFill()
+            NSRect(x: 0, y: 0, width: 800, height: 500).fill()
+            NSColor.black.setFill()
+            NSRect(x: 160, y: 200, width: 30, height: 100).fill()
+            NSColor.white.setFill()
+            NSRect(x: 190, y: 200, width: 30, height: 100).fill()
+        }
+        let first = open(paper, nil), canvas = first.testCanvas
+        canvas.addAnnotation(SpotlightAnnotation(bounds: CGRect(x: 100, y: 210, width: 100, height: 80), radius: 8))
+        let dark = gray(canvas.renderFinalImage(), 600, 100)
+        crop(canvas, CGRect(x: 300, y: 50, width: 400, height: 400))
+        let bright = gray(canvas.renderFinalImage(), 300, 100)
+        check("a light outside the crop does not darken the rest", dark < 70 && abs(bright - 128) <= 2 && isShownRight(canvas), "\(dark) \(bright)")
+        canvas.performUndo()
+        check("without the crop it is there again", gray(canvas.renderFinalImage(), 600, 100) == dark)
+        crop(canvas, CGRect(x: 150, y: 50, width: 400, height: 400))
+        let part = canvas.renderFinalImage()
+        check("a part of it stays a light", gray(part, 44, 200) == 255 && gray(part, 300, 100) == dark, "\(gray(part, 44, 200)) \(gray(part, 300, 100))")
+        first.window?.close()
+
+        let second = open(paper, nil), glasses = second.testCanvas
+        // Twice as large: 140...240 is shown at 400...600.
+        glasses.addAnnotation(MagnifierAnnotation(detail: CGRect(x: 140, y: 210, width: 100, height: 80), bounds: CGRect(x: 400, y: 170, width: 200, height: 160), color: .systemRed, strokeWidth: 3))
+        glasses.deselectAll()
+        func row(_ picture: NSImage, _ left: CGFloat, _ y: CGFloat = 250) -> [Int] { [420, 460, 520, 580].map { gray(picture, $0 - left, y) } }
+        let whole = row(glasses.renderFinalImage(), 0)
+        crop(glasses, CGRect(x: 175, y: 0, width: 600, height: 500))
+        let cut = row(glasses.renderFinalImage(), 175)
+        check("the glass has no hole where the crop cut something off", abs(whole[0] - 128) <= 2 && whole[1] < 4 && whole[2] > 251 && Array(cut[2...]) == Array(whole[2...]) && cut[0] < 200 && isShownRight(glasses), "\(whole) \(cut)")
+        second.join(NSImage(cgImage: Self.canvas(100, 100) { $0.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1)); $0.fill(CGRect(x: 0, y: 0, width: 100, height: 100)) }, size: NSSize(width: 100, height: 100)), at: .right)
+        let joined = glasses.annotations.last as? MagnifierAnnotation, after = row(glasses.renderFinalImage(), 175)
+        check("beside another picture it shows the same", Array(after[2...]) == Array(whole[2...]) && joined?.detail == CGRect(x: 0, y: 210, width: 65, height: 80) && joined?.bounds == CGRect(x: 295, y: 170, width: 130, height: 160), "\(after) \(joined?.detail ?? .zero) \(joined?.bounds ?? .zero)")
+        glasses.performUndo()
+        glasses.performUndo()
+        check("and all of it comes back", row(glasses.renderFinalImage(), 0) == whole)
+        crop(glasses, CGRect(x: 300, y: 0, width: 400, height: 500))
+        let gone = row(glasses.renderFinalImage(), 300)
+        check("with nothing to show there is no glass", gone.allSatisfy { abs($0 - 128) <= 2 } && glasses.reachable.isEmpty, "\(gone)")
+        second.window?.close()
+
+        // The page is painted in whole pixels: a cover that ends where the detail begins.
+        let plain = open(SamplePicture.draw(NSSize(width: 800, height: 500)) { _ in
+            NSColor.white.setFill()
+            NSRect(x: 0, y: 0, width: 800, height: 500).fill()
+        }, nil), secret = open(SamplePicture.draw(NSSize(width: 800, height: 500)) { _ in
+            NSColor.white.setFill()
+            NSRect(x: 0, y: 0, width: 800, height: 500).fill()
+            NSColor.black.setFill()
+            NSRect(x: 40, y: 200, width: 40.5, height: 100).fill()
+        }, nil)
+        for editor in [plain, secret] {
+            editor.testCanvas.addAnnotations([
+                BlurAnnotation(bounds: CGRect(x: 30, y: 190, width: 50.3, height: 120), color: .systemBlue),
+                MagnifierAnnotation(detail: CGRect(x: 80.4, y: 210, width: 60, height: 80), bounds: CGRect(x: 400, y: 100, width: 240, height: 320), color: .white, strokeWidth: 3),
+            ])
+        }
+        let glass = CGRect(x: 380, y: 80, width: 280, height: 360)
+        func inside(_ editor: EditorWindowController) -> CGImage {
+            let picture = cgImage(editor.testCanvas.renderFinalImage()), scale = CGFloat(picture.width) / 800
+            return picture.cropping(to: CGRect(x: glass.minX * scale, y: (500 - glass.maxY) * scale, width: glass.width * scale, height: glass.height * scale))!
+        }
+        check("not one pixel from under a cover gets into the glass", meanError(inside(plain), inside(secret)) == 0)
+        plain.window?.close()
+        secret.window?.close()
     }
 
     private static func numbersAndText(_ open: (NSImage?, URL?) -> EditorWindowController) async {

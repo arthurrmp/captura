@@ -128,7 +128,11 @@ final class FaceBubble {
         put()
     }
 
-    func isReady() { view.isWaiting = false }
+    func isReady() {
+        view.isWaiting = false
+        // Only a camera that runs can be told to be a mirror.
+        view.needsLayout = true
+    }
 
     func close() { panel.orderOut(nil) }
 

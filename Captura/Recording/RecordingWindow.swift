@@ -218,6 +218,8 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
         func disk(_ url: URL) -> NSObject? { (try? url.resourceValues(forKeys: [.volumeIdentifierKey]))?.volumeIdentifier as? NSObject }
         guard let here = disk(film), here == disk(copy.deletingLastPathComponent()), (try? FileManager.default.copyItem(at: film, to: copy)) != nil else { return film }
         dropFilm()
+        // It has the date of the film, and what is old is tidied away.
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: copy.path)
         playedFilm = copy
         return copy
     }
@@ -308,7 +310,10 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
                 await store.finish(zoom)
                 guard let self, !Task.isCancelled, jobs != nil else { return }
                 // When it did not work, the store has said so.
-                guard store.entry(zoom)?.look == now else { return stopWaiting(editor) }
+                guard store.entry(zoom)?.look == now else {
+                    if store.isStuck(zoom, url) { break }
+                    return stopWaiting(editor)
+                }
                 let new = wish(editor.look, isTaken: true)
                 guard new != now else { break }
                 // Somebody went on drawing meanwhile.
@@ -421,7 +426,7 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
                     Task { @MainActor in if model?.gifProgress != nil { model?.gifProgress = value } }
                 }
                 // It would show what somebody has covered since.
-                if let now = model.editor?.look.edits, now != shown, now.hides {
+                if let now = model.editor?.look.edits, now != shown, now.hides(from: shown ?? VideoEdits()) {
                     try? FileManager.default.removeItem(at: result)
                     HUD.show(icon: "photo.stack", "You changed the video, so the GIF was not kept. Make it once more", duration: 4)
                     return

@@ -127,7 +127,11 @@ Never put squarish corners on a one-row glass bar.
   is unplugged, the recording goes on, and the video has them until that moment.
 - **Shortcuts are for reading** (`PressedKeys`): there at once, for two seconds of the video
   also where it is faster. The same one again is counted. They stand below in the middle, and
-  above when the person is there.
+  above when the person is there. Only what is pressed in the recorded window or area
+  belongs to the video (`KeyListener.isInVideo`), not an answer in another app beside it.
+- **What the camera filmed is never thrown away because something else failed.** Without room
+  on the disk the video is let out without the person, says so, and gets them later. At worst
+  the film of the camera is a video of its own, beside the other one.
 - **Their switches are in the editor only when there is something to show.**
 
 ## Changing a video
@@ -228,7 +232,8 @@ Never put squarish corners on a one-row glass bar.
   else is never brought back.
 - **Until a cover, a crop or a cut is in the file, the file stays in the app.** Every way out asks
   `ZoomStore.isReady`: copy, drag, share, save, GIF, Finder. A copy waits, and
-  after a failure the clipboard stays empty. Quitting waits for it, and after a crash the
+  after a failure the clipboard stays empty. Only when nothing but the person, the shortcuts or
+  the zoom is missing the file goes out as it is (`isStuck`): that hides nothing. Quitting waits for it, and after a crash the
   next start goes on.
 - **Of the keyboard only that somebody types**, never which keys, and only after a
   click while recording. With "Show shortcuts" switched on also which shortcuts, and keys

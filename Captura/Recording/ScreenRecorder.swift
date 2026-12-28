@@ -132,6 +132,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     private var pointerTimer: DispatchSourceTimer?
     /// Films the person, once there is a picture of them.
     private var faceWriter: FaceWriter?
+    private var faceEnd: Task<Bool, Never>?
     /// The last one from before the start: the video begins with it.
     private var faceBefore: CVPixelBuffer?
     private var person: Face?
@@ -344,7 +345,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     /// A picture of the camera, with its time on the clock of the Mac.
     func receive(face picture: CVPixelBuffer, at host: CMTime) {
         queue.async { [self] in
-            guard person != nil, !ended else { return }
+            guard person != nil, faceEnd == nil, !ended else { return }
             let time = stream?.synchronizationClock.map { CMSyncConvertTime(host, from: CMClockGetHostTimeClock(), to: $0) } ?? host
             guard let origin else { return faceBefore = picture }
             if let resumedAt, time < resumedAt { return }
@@ -361,10 +362,28 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         }
     }
 
-    /// The film of the camera, when it is complete. After `stop`.
+    /// The camera is gone: what it filmed until now is all there is.
+    func endFace() {
+        queue.async { [self] in
+            guard let writer = faceWriter else { return person = nil }
+            guard faceEnd == nil else { return }
+            faceEnd = Task { await writer.finish() }
+        }
+    }
+
+    /// The camera films no more, and its film is complete.
+    func hasWholeFace() async -> Bool { await queue.sync { faceEnd }?.value ?? false }
+
+    /// The film of the camera. After `stop`. Also one that could not be finished: most of
+    /// it is on the disk.
     func finishedFace() async -> URL? {
         guard let writer = queue.sync(execute: { faceWriter }) else { return nil }
-        return await writer.finish() ? RecordingFiles.face(of: rawURL) : nil
+        let film = RecordingFiles.face(of: rawURL), end = queue.sync { faceEnd }
+        let isWhole = if let end { await end.value } else { await writer.finish() }
+        if isWhole { return film }
+        if await ZoomStore.isReadable(film) { return film }
+        writer.cancel()
+        return nil
     }
 
     /// The time in the file; nil before the first picture and in a pause.
@@ -686,6 +705,7 @@ private final class FaceWriter: @unchecked Sendable {
         if adaptor.append(picture, withPresentationTime: time) { last = time }
     }
 
+    /// Once, when nothing more comes.
     func finish() async -> Bool {
         guard writer.status == .writing, last.isValid else { return false }
         input.markAsFinished()
@@ -696,7 +716,7 @@ private final class FaceWriter: @unchecked Sendable {
     }
 
     func cancel() {
-        writer.cancelWriting()
+        if writer.status == .writing { writer.cancelWriting() }
         try? FileManager.default.removeItem(at: writer.outputURL)
     }
 }

@@ -238,6 +238,8 @@ enum VideoEditTests {
         check("a spotlight comes and goes, and two share the darkness", shown == ["111", "100", "110", "010", "111"], "\(shown)")
         let plan = try VideoPlan(entry, lit)
         check("only while it comes and goes every picture is new", plan.isMoving(at: 2.9) && !plan.isMoving(at: 4) && plan.isMoving(at: 4.9) && !plan.isMoving(at: 7) && plan.layers.count == 1)
+        let cropped = [spot(50, nil), spot(400, nil)].map { (try? VideoPlan(entry, VideoLook(edits: VideoEdits(crop: CGRect(x: 300, y: 50, width: 300, height: 300), marks: [$0]))).layers.count) ?? -1 }
+        check("a light outside the crop does not darken the video", cropped == [0, 1], "\(cropped)")
         // While the film goes closer the light stays on its place.
         entry.activity = clicks
         let near = VideoLook(zooms: true, edits: VideoEdits(marks: [.init(mark: AnnotationStore.encode(SpotlightAnnotation(bounds: CGRect(x: 480, y: 300, width: 300, height: 160), radius: 8))!, time: nil)])), close = try VideoPlan(entry, near), closer = try await render(film, entry, near, "near")

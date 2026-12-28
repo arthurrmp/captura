@@ -77,7 +77,7 @@ final class RecordingEditor: ObservableObject {
     private var face: Face
     private let faces = FaceFrames()
     private let over = FilmOverlay()
-    private var signs: (list: [PressedKeys.Sign], clock: VideoTime, end: Double)?
+    private var signs: (list: [PressedKeys.Sign], clock: VideoTime, start: Double, end: Double)?
     private var faceBefore: Face?
 
     /// The film that is played, with everything about it that is needed at once. `asset` has
@@ -352,6 +352,10 @@ final class RecordingEditor: ObservableObject {
     }
 
     #if DEBUG
+    /// What the player really has at the moment, in the time of the film. Nil: it still has
+    /// other cuts than the video.
+    var testShown: Double? { cutting != nil || reel == .film || reel == time ? reel.film(player.currentTime().seconds) : nil }
+
     /// The rhythm of a screen that is asleep has stopped, but tests go on.
     private func testTick() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { [weak self] in
@@ -390,8 +394,8 @@ final class RecordingEditor: ObservableObject {
             over.show(face, at: moment, clock)
         } else { over.show(nil, at: moment, clock) }
         guard hasKeys, showsKeys, !isCropping else { return over.show(nil, share: 0) }
-        let end = clock.clock(span.upperBound)
-        if signs?.clock != clock || signs?.end != end { signs = (PressedKeys.signs(entry.activity.keys, clock, until: end), clock, end) }
+        let start = clock.clock(span.lowerBound), end = clock.clock(span.upperBound)
+        if signs?.clock != clock || signs?.start != start || signs?.end != end { signs = (PressedKeys.signs(entry.activity.keys, clock, from: start, until: end), clock, start, end) }
         let time = clock.clock(moment), sign = signs?.list.first { $0.start <= time + 1e-6 && time < $0.end - 1e-6 }
         over.show(sign?.words, share: sign?.share(at: time) ?? 0)
     }
@@ -480,6 +484,8 @@ final class RecordingEditor: ObservableObject {
         showTimes()
         (steps, undone) = ([], [])
         cutting = timing
+        // Undo is only about the time now.
+        over.isFixed = true
         canvas.mode = .select
         showSteps()
         moveView(softly: true)
@@ -487,6 +493,7 @@ final class RecordingEditor: ObservableObject {
 
     func cancelCut() {
         guard cutting != nil else { return }
+        stop()
         cutting = nil
         endCut()
     }
@@ -504,13 +511,16 @@ final class RecordingEditor: ObservableObject {
     }
 
     private func show(_ new: Timing) {
-        timing = new
-        time = time(of: new)
+        let next = time(of: new)
+        // It plays with the old cuts.
+        if next != reel { stop() }
+        (timing, time) = (new, next)
         go(to: now)
     }
 
     private func endCut() {
         (steps, undone, pulledTime) = ([], [], nil)
+        over.isFixed = false
         showSteps()
         canvas.mode = .tool(tools.styledTool)
         state.tool = .annotate(tools.styledTool)
@@ -673,8 +683,9 @@ final class RecordingEditor: ObservableObject {
 
     private func seek() {
         guard !isSeeking, let time = wish else { return }
-        // The player has not all of the film just now, or only some of its pictures.
-        if cutting != nil, !isPlaying, reel.skips(time) || reel.pieces(in: time...time + Self.step).contains(where: { $0.speed != 1 }) { play(by: .film) }
+        // The player has not all of the film just now, or only some of its pictures, or it
+        // still has cuts that are not there any more.
+        if !isPlaying, cutting == nil ? reel != self.time : reel.skips(time) || reel.pieces(in: time...time + Self.step).contains(where: { $0.speed != 1 }) { play(by: .film) }
         wish = nil
         isSeeking = true
         let item = player.currentItem

@@ -177,16 +177,25 @@ struct VideoPlan: Sendable {
     /// Something moves, also while the film stands still.
     func isMoving(at time: Double) -> Bool {
         let clock = self.time.clock(time)
-        if camera.isMoving(at: clock) || layers.contains(where: { $0.isChanging(at: time) }) || signs.contains(where: { $0.sign.isChanging(at: clock) }) { return true }
+        if camera.isMoving(at: clock) || layers.contains(where: { $0.isChanging(at: time) }) || signs[near(clock)].contains(where: { $0.sign.isChanging(at: clock) }) { return true }
         return faceBox(at: time) != faceBox(at: time - Time.step)
     }
 
     /// Where the person is, in pixels of the result.
     func faceBox(at time: Double) -> CGRect? { face?.box(at: self.time.clock(time), self.time, in: size) }
+    /// The shortcuts around this moment. In hours there are thousands, and every picture asks.
+    private func near(_ clock: Double) -> Range<Int> {
+        var (low, high) = (0, signs.count)
+        while low < high {
+            let middle = (low + high) / 2
+            if signs[middle].sign.start <= clock { low = middle + 1 } else { high = middle }
+        }
+        return max(0, low - 2)..<min(signs.count, low + 2)
+    }
     /// What is shown of the shortcuts, and how much of it.
     func sign(at time: Double) -> (sign: Sign, share: Double)? {
         let clock = self.time.clock(time)
-        return signs.first { $0.sign.start <= clock + 1e-6 && clock < $0.sign.end - 1e-6 }.map { ($0, $0.sign.share(at: clock)) }
+        return signs[near(clock)].first { $0.sign.start <= clock + 1e-6 && clock < $0.sign.end - 1e-6 }.map { ($0, $0.sign.share(at: clock)) }
     }
 
     /// The film as it is, only perhaps in another size and shorter.
@@ -247,8 +256,10 @@ extension VideoPlan {
             layers.append(Layer(ink: .highlight(Self.rgb(item.mark.color)), place: place, time: item.time))
         }
         let lights = others.compactMap { item in
-            (item.mark as? SpotlightAnnotation).map { spot in
-                Light(box: CGRect(
+            (item.mark as? SpotlightAnnotation).flatMap { spot -> Light? in
+                // Outside the crop it would only darken all of the video.
+                if let crop = look.edits.crop, spot.bounds.isGone(in: crop) { return nil }
+                return Light(box: CGRect(
                     x: spot.bounds.minX * scale.width, y: (points.height - spot.bounds.maxY) * scale.height, width: spot.bounds.width * scale.width, height: spot.bounds.height * scale.height
                 ), radius: spot.radius * scale.width, time: item.time)
             }
@@ -267,15 +278,15 @@ extension VideoPlan {
         let time = look.edits.time(entry.length), face = marks == .all && entry.face != nil ? look.edits.face : nil
         self.init(
             size: size, film: entry.film, part: part, camera: camera, layers: layers, cut: look.edits.cut, time: time, face: face,
-            signs: marks == .all && look.edits.keys ? Self.signs(entry.activity.keys, time, until: time.clock(look.edits.cut?.upperBound ?? entry.length), face, size) : []
+            signs: marks == .all && look.edits.keys ? Self.signs(entry.activity.keys, time, from: time.clock(look.edits.cut?.lowerBound ?? 0), until: time.clock(look.edits.cut?.upperBound ?? entry.length), face, size) : []
         )
     }
 
     /// The shortcuts as pictures.
-    static func signs(_ keys: [PressedKeys.Press], _ time: VideoTime, until end: Double, _ face: Face?, _ size: CGSize) -> [Sign] {
+    static func signs(_ keys: [PressedKeys.Press], _ time: VideoTime, from start: Double = 0, until end: Double, _ face: Face?, _ size: CGSize) -> [Sign] {
         guard !keys.isEmpty, let painter = ZoomPainter.shared else { return [] }
         var inks: [[String]: MTLTexture] = [:]
-        return PressedKeys.signs(keys, time, until: end).compactMap { sign in
+        return PressedKeys.signs(keys, time, from: start, until: end).compactMap { sign in
             guard let ink = inks[sign.words] ?? PressedKeys.picture(sign.words, height: PressedKeys.height(in: size), space).flatMap(painter.texture), CGFloat(ink.width) <= size.width, CGFloat(ink.height) <= size.height else { return nil }
             inks[sign.words] = ink
             let box = PressedKeys.box(CGSize(width: ink.width, height: ink.height), in: size, face: face?.box(at: sign.start, time, in: size))

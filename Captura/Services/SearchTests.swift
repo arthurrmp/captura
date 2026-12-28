@@ -9,6 +9,7 @@ enum SearchTests {
     static func run() async {
         finding()
         await reading()
+        await notReading()
         await forReal()
     }
 
@@ -112,11 +113,98 @@ enum SearchTests {
         words.end()
     }
 
+    /// Without power, without a reader, and with a picture that ends it.
+    private static func notReading() async {
+        let box = RegressionTests.RecentsBox(), history = box.history, words = history.words
+        let all = (0..<40).map { history.record(Capture(image: RegressionTests.RecentsBox.secret, source: "Page \($0)"))! }
+        await RunningWrites.finish()
+        let asked = Asked()
+        var hasPower = false
+        words.hasPowerToSpare = { hasPower }
+        func settle(_ isDone: () async -> Bool) async { for _ in 0..<200 where await !isDone() { try? await Task.sleep(for: .milliseconds(20)) } }
+        func rest() async {
+            words.end()
+            try? await Task.sleep(for: .milliseconds(100))
+            await RunningWrites.finish()
+        }
+
+        words.reader = { files, each in
+            for (index, file) in files.enumerated() {
+                try? await Task.sleep(for: .milliseconds(10))
+                await asked.add(file)
+                await each(index, "my password")
+            }
+        }
+        await words.begin()
+        await settle { await asked.files.count > 2 }
+        words.end()
+        try? await Task.sleep(for: .milliseconds(700))
+        let few = await asked.files.count
+        check("on a battery it stops with the search", few == 16, "\(few) of 40")
+        hasPower = true
+        await words.begin()
+        await settle { await asked.files.count > 18 }
+        words.end()
+        await settle { await asked.files.count == 40 }
+        check("with power it reads on", await asked.files.count == 40, "\(await asked.files.count) of 40")
+        await rest()
+
+        // The reader does not work at all.
+        for item in all { OriginalFile.dropTraces(of: item.url) }
+        await asked.clear()
+        words.reader = { files, _ in
+            await asked.add(files[0])
+            throw CocoaError(.featureUnsupported)
+        }
+        await words.begin()
+        await settle { words.missing > 0 }
+        check("without a reader it does not try for every group, and says so", await asked.files.count == 1 && words.left == 0 && words.missing == 40, "\(await asked.files.count) times, \(words.missing) missing")
+        words.end()
+        check("only to somebody who searches", words.missing == 0)
+        await words.begin()
+        await settle { words.missing > 0 }
+        check("and not again at once", await asked.files.count == 1 && words.missing == 40)
+        await rest()
+
+        // Two of them end the other process.
+        let other = RegressionTests.RecentsBox(), last = other.history.words
+        let items = (0..<10).map { other.history.record(Capture(image: RegressionTests.RecentsBox.secret, source: "Page \($0)"))! }
+        await RunningWrites.finish()
+        await asked.clear()
+        let bad = [items[3].url, items[7].url]
+        last.reader = { files, each in
+            await asked.add(files[0])
+            for (index, file) in files.enumerated() {
+                if bad.contains(file) { return }
+                await each(index, "my password")
+            }
+        }
+        await last.begin()
+        await settle { last.missing == 2 }
+        let found = await last.find("password").count
+        check("a picture that ends the reader does not take the others with it", found == 8 && last.missing == 2 && last.left == 0, "\(found) found, \(last.missing) missing")
+        check("and is left out", await asked.files.count == 3, "\(await asked.files.count) times")
+        last.end()
+
+        // On a full disk the cover is only in the memory.
+        let held = items[0]
+        await RunningWrites.finish()
+        check("before the cover it is known", OriginalFile.hasWords(held.url))
+        other.history.hold(held, SamplePicture.hills(NSSize(width: 400, height: 300)))
+        let isDropped = !OriginalFile.hasWords(held.url)
+        await last.begin()
+        let after = await last.find("password").map(\.id)
+        check("a cover that the disk did not take hides the words too", isDropped && !after.contains(held.id) && after.count == 7, "\(after.count) found")
+        last.end()
+        other.history.hold(held, nil)
+    }
+
     private actor Asked {
         private(set) var files: [URL] = []
         private var words = "my password", before: (@Sendable () async -> Void)?
         var answer: String { get async { let now = words; await before?(); return now } }
         func add(_ file: URL) { files.append(file) }
+        func clear() { files = [] }
         func set(_ words: String) { self.words = words }
         func set(_ before: (@Sendable () async -> Void)?) { self.before = before }
     }

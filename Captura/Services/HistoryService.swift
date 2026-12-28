@@ -352,6 +352,9 @@ final class HistoryService: ObservableObject {
         if image == nil { lacksRoom.remove(item.id) }
         guard image != nil else { return }
         try? FileManager.default.removeItem(at: exportFile(for: item))
+        // On a full disk nothing says that what is known about it is old.
+        OriginalFile.dropTraces(of: item.url)
+        words.changed(item)
         guard retry == nil else { return }
         retry = Task { [weak self] in
             while self?.held.isEmpty == false {
@@ -742,6 +745,8 @@ final class HistoryService: ObservableObject {
     /// Nobody edited it since then.
     func isAsRead(_ item: HistoryItem, _ marks: Date?) -> Bool { held[item.id] == nil && version(of: item) == marks }
     func isKept(_ item: HistoryItem) -> Bool { items.contains { $0.id == item.id } }
+    /// Its last edits are not on the disk.
+    func isHeld(_ item: HistoryItem) -> Bool { held[item.id] != nil }
 
     /// What was read in this picture as it is now.
     nonisolated static func words(of url: URL) -> String? { OriginalFile(url)?.words(marks: version(of: url)) }

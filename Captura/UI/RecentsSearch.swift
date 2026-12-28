@@ -1,3 +1,4 @@
+import Carbon
 import SwiftUI
 
 /// What somebody looks for in Recents.
@@ -55,7 +56,7 @@ struct RecentsSearch: View {
             }
         }
         .overlay(alignment: .bottom) { if search.found != nil, words.left > 0 { stillReading } }
-        .overlay { if search.found?.isEmpty == true, words.left == 0 { Text("Nothing found").font(.system(size: 13)).foregroundStyle(Design.quiet) } }
+        .overlay { if search.found?.isEmpty == true, words.left == 0 { nothing } }
         .task { await words.begin() }
         .onDisappear { words.end() }
         .task(id: Question(words: search.words, version: words.version, count: history.items.count)) { await look() }
@@ -106,7 +107,8 @@ struct RecentsSearch: View {
     }
 
     private func back() {
-        if search.words.isEmpty { search.stop() } else { search.words = "" }
+        // A place in the old words is no place in the new ones.
+        if search.words.isEmpty { search.stop() } else { (place, search.words) = (nil, "") }
     }
 
     // MARK: - The keyboard
@@ -122,6 +124,8 @@ struct RecentsSearch: View {
     }
 
     private func move(_ press: KeyPress) -> KeyPress.Result {
+        // In Japanese and Chinese they go through what the letters can mean.
+        if (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() == true { return .ignored }
         let isSideways = press.key == .leftArrow || press.key == .rightArrow
         // In the words, the arrows move between the letters.
         if isSideways, search.found != nil || search.chosen == nil { return .ignored }
@@ -174,6 +178,16 @@ struct RecentsSearch: View {
         ForEach(found) { picture in
             FoundRow(picture: picture, history: history, isChosen: picture.id == search.chosen).id(picture.id)
         }
+    }
+
+    private var nothing: some View {
+        VStack(spacing: 4) {
+            Text("Nothing found").font(.system(size: 13))
+            if words.missing > 0 {
+                Text(words.missing == 1 ? "One screenshot could not be read" : "\(words.missing) screenshots could not be read").font(.system(size: 11)).monospacedDigit()
+            }
+        }
+        .foregroundStyle(Design.quiet)
     }
 
     private var stillReading: some View {
@@ -253,6 +267,13 @@ struct PanelWatch: NSViewRepresentable {
         var onType: (String) -> Bool = { _ in false }
         private var visible: NSKeyValueObservation?
         private var keys: Any?
+        /// Typed before the field was there.
+        private var early: [NSEvent]?
+        /// Japanese, Chinese and others make words out of the letters.
+        var makesWords: () -> Bool = {
+            guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(), let kind = TISGetInputSourceProperty(source, kTISPropertyInputSourceType) else { return false }
+            return Unmanaged<CFString>.fromOpaque(kind).takeUnretainedValue() != kTISTypeKeyboardLayout
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -266,7 +287,7 @@ struct PanelWatch: NSViewRepresentable {
             guard isVisible != (keys != nil) else { return }
             guard isVisible else {
                 keys.map(NSEvent.removeMonitor)
-                keys = nil
+                (keys, early) = (nil, nil)
                 return onClose()
             }
             keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -276,10 +297,31 @@ struct PanelWatch: NSViewRepresentable {
         }
 
         private func take(_ event: NSEvent) -> Bool {
+            if early != nil {
+                early?.append(event)
+                return true
+            }
             let held = event.modifierFlags.intersection([.command, .control, .option])
-            if held == .command { return event.charactersIgnoringModifiers?.lowercased() == "f" && onType("") }
+            if held == .command { return event.charactersIgnoringModifiers?.lowercased() == "f" && open("", []) }
             guard held.isEmpty, let text = event.characters, let first = text.unicodeScalars.first, CharacterSet.alphanumerics.contains(first) else { return false }
-            return onType(text)
+            return makesWords() ? open("", [event]) : open(text, [])
+        }
+
+        private func open(_ text: String, _ events: [NSEvent]) -> Bool {
+            guard onType(text) else { return false }
+            early = events
+            Task { await hand() }
+            return true
+        }
+
+        /// The field gets them as if they were typed in it.
+        private func hand() async {
+            for _ in 0..<60 where !(window?.firstResponder is NSTextView) { try? await Task.sleep(for: .milliseconds(8)) }
+            // It selects what is in it, and then lets go of that.
+            try? await Task.sleep(for: .milliseconds(20))
+            let events = early ?? []
+            early = nil
+            for event in events { window?.sendEvent(event) }
         }
     }
 }

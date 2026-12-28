@@ -128,7 +128,7 @@ enum VideoPieces {
             tracks[part.url] = (asset, track, format)
         }
         guard let format = common(tracks.values.map(\.format)) else { throw Unfit() }
-        let writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
+        let writer = try AVAssetWriter(outputURL: destination, fileType: RecordingFiles.kind(destination))
         writer.shouldOptimizeForNetworkUse = true
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
         input.expectsMediaDataInRealTime = false

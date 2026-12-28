@@ -63,18 +63,19 @@ actor ZoomAhead {
         let asset = AVURLAsset(url: raw)
         let there = try await asset.load(.duration).seconds
         guard there - Self.behind - start.seconds >= Self.shortest, let film = try await asset.loadTracks(withMediaType: .video).first?.load(.naturalSize) else { return false }
-        let size = recorder.fileSize, stamp = ZoomStore.FileStamp(raw)
-        guard let stamp else { return false }
+        let size = recorder.fileSize, face = recorder.face
+        guard let stamp = ZoomStore.FileStamp(raw) else { return false }
+        // The camera is a file of its own, which grows by itself. Until it is gone.
+        var filmed = Double.infinity
+        if face != nil, !(await recorder.hasWholeFace()) {
+            guard let length = try? await AVURLAsset(url: RecordingFiles.face(of: raw)).load(.duration).seconds, length - 0.1 - start.seconds >= Self.shortest else { return false }
+            filmed = length
+        }
         let entry = ZoomStore.Entry(activity: recorder.finishedActivity, length: there, film: film, size: size, quality: recorder.settings.quality.rawValue, file: stamp)
-        let camera = closer.map { entry.camera(ZoomCamera.whole, size, closer: $0) } ?? ZoomCamera(), face = recorder.face
+        let camera = closer.map { entry.camera(ZoomCamera.whole, size, closer: $0) } ?? ZoomCamera()
         // When it goes back out is only known once some quiet time has passed.
         let open = camera.steps.last { $0.side == 1 && $0.time + 5 > there }?.time ?? .infinity
-        var end = min(there - Self.behind, open - 0.2, start.seconds + Self.longest)
-        // The camera is a file of its own, which grows by itself.
-        if face != nil {
-            guard let filmed = try? await AVURLAsset(url: RecordingFiles.face(of: raw)).load(.duration).seconds else { return false }
-            end = min(end, filmed - 0.1)
-        }
+        let end = min(there - Self.behind, open - 0.2, start.seconds + Self.longest, filmed - 0.1)
         guard end - start.seconds >= Self.shortest else { return false }
         let began = Date()
         let plan = VideoPlan(

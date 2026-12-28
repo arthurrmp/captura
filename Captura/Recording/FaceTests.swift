@@ -23,9 +23,14 @@ enum FaceTests {
             places()
             names()
             signs()
+            place()
             try notes()
+            async let left: Void = leaving(folder)
             try await recording(folder)
+            try await left
             try await store(folder)
+            try await noRoom(folder)
+            try await quick(folder)
         } catch { check("tests", false, "\(error)") }
         return failures
     }
@@ -84,9 +89,21 @@ enum FaceTests {
         let timed = signs([(1, "A"), (5, "B"), (12, "C"), (29.5, "D")], cut, until: cut.clock(30))
         check("what is cut out takes its shortcuts along", timed.map(\.words) == [["A"], ["C"], ["D"]])
         check("in a fast part they stay long enough to read", timed.count == 3 && timed[1].start == 4.5 && abs(timed[1].end - timed[1].start - PressedKeys.stays) < 1e-9 && timed[2].end == cut.clock(30), "\(timed.map { [$0.start, $0.end] })")
+        let start = PressedKeys.signs([(1, "A"), (4.9, "B"), (5.2, "C")].map { .init(time: $0.0, keys: $0.1) }, .film, from: 5, until: 60)
+        check("what was pressed in a start that is cut off is not shown", start.map(\.words) == [["C"]] && start.first?.isFirst == true, "\(start.map(\.words))")
         let video = CGSize(width: 1600, height: 900), size = CGSize(width: 200, height: 50), low = PressedKeys.box(size, in: video, face: Face.box(Face.corner, 0.24, in: video))
         check("below in the middle, or above when somebody is there", low.midX == 800 && low.maxY == 855 && PressedKeys.box(size, in: video, face: Face.box(CGPoint(x: 0.5, y: 1), 0.24, in: video)).minY == 45)
         check("they can be read in every size", PressedKeys.height(in: CGSize(width: 300, height: 200)) == 26 && PressedKeys.picture(["\u{21E7} \u{2318} S", "Esc"], height: 80, CGColorSpaceCreateDeviceRGB())?.height == 80)
+    }
+
+    /// Only what is pressed in what is recorded.
+    private static func place() {
+        let windows: [(id: CGWindowID, owner: Int, frame: NSRect)] = [(1, 10, NSRect(x: 0, y: 0, width: 400, height: 400)), (2, 20, NSRect(x: 500, y: 0, width: 400, height: 400)), (3, 10, NSRect(x: 900, y: 0, width: 400, height: 400))]
+        func isIn(_ target: CaptureTarget, _ area: NSRect?, _ app: Int) -> Bool { KeyListener.isInVideo(target, area, app: app, windows: windows) }
+        check("in a video of a window, only the shortcuts of its app", isIn(.window(1), windows[0].frame, 10) && !isIn(.window(1), windows[0].frame, 20) && !isIn(.window(9), nil, 10))
+        let part = NSRect(x: 450, y: 50, width: 300, height: 300), region = CaptureTarget.region(SelectedRegion(rect: part, displayID: 1, cocoaRect: part))
+        check("in a video of an area, only of what is in it", isIn(region, part, 20) && !isIn(region, part, 10) && isIn(region, part, 30))
+        check("in a video of the screen, all of them", isIn(.screen(1), NSRect(x: 0, y: 0, width: 1600, height: 900), 10) && isIn(.screen(1), NSRect(x: 0, y: 0, width: 1600, height: 900), 20))
     }
 
     /// Notes of an older Captura, and all of the new things there and back.
@@ -244,7 +261,121 @@ enum FaceTests {
         check("the shortcut is in the video, for a moment", isNear(shades[0], 0x26272A, 20) && isNear(shades[1], gray) && isNear(shades[2], gray), shades.map { String(format: "%06X", $0) }.joined(separator: " "))
     }
 
+    /// The camera is unplugged in the middle: what comes after it is made ahead, too.
+    private static func leaving(_ folder: URL) async throws {
+        try RecordingFiles.newRawURL()
+        var settings = RecordingSettings()
+        settings.face = Face(size: 0.3)
+        let recorder = ScreenRecorder(rawURL: RecordingFiles.workingDirectory.appendingPathComponent("leaving.mov"), settings: settings)
+        recorder.testSize(size)
+        try recorder.testStart(size: size)
+        let ahead = ZoomAhead(recorder, closer: nil), person = plain(CGSize(width: 1280, height: 720), red, blue)
+        await ahead.start()
+        recorder.receive(face: person, at: CMClockGetTime(CMClockGetHostTimeClock()))
+        recorder.testFrame(plain(size, gray))
+        let start = CACurrentMediaTime()
+        while CACurrentMediaTime() - start < 5 {
+            recorder.receive(face: person, at: CMClockGetTime(CMClockGetHostTimeClock()))
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        recorder.endFace()
+        // One that was on its way.
+        recorder.receive(face: person, at: CMClockGetTime(CMClockGetHostTimeClock()))
+        try? await Task.sleep(for: .seconds(9))
+        _ = try await recorder.stop()
+        let found = await recorder.finishedFace(), made = await ahead.finish()
+        defer { try? FileManager.default.removeItem(at: made.folder) }
+        guard let found, let face = recorder.face else { return check("a camera that was unplugged stays in the video", false) }
+        let end = made.pieces.last?.end.seconds ?? 0
+        check("without the camera it still works ahead", end > 5.5, await ahead.notes.joined(separator: ", "))
+        let file = folder.appendingPathComponent("Leaving.mp4"), store = ZoomStore(folder: folder.appendingPathComponent("leaving"))
+        try await RecordingFiles.export(AVURLAsset(url: recorder.rawURL), range: nil, to: file)
+        guard let id = await store.add(file, activity: recorder.finishedActivity, size: size, quality: .balanced, person: (found, face)) else { return check("it is stored", false) }
+        store.take(made, for: id)
+        store.begin(id, file: file, zooms: false, closer: 1.75, keys: false)
+        await store.finish(id)
+        let there = try await colors(file, face, at: 4.5), gone = try await colors(file, face, at: 6.5)
+        check("a camera that was unplugged stays in the video until then", isThere(there) && !isThere(gone) && store.usedPieces, "\(words(there)), \(words(gone))")
+    }
+
     // MARK: - The file
+
+    /// The disk is full: the recording is still a mov, and nothing can be added to it.
+    private static func noRoom(_ folder: URL) async throws {
+        let home = folder.appendingPathComponent("full"), store = ZoomStore(folder: home), manager = FileManager.default, person = plain(CGSize(width: 720, height: 720), red, blue)
+        let first = folder.appendingPathComponent("raw.mp4"), file = folder.appendingPathComponent("Full.mov"), filmed = folder.appendingPathComponent("full-camera.mov")
+        try await VideoEditTests.stripes(first, size: size, pictures: 1, each: 4)
+        try await RecordingFiles.export(AVURLAsset(url: first), range: nil, to: file)
+        try await camera(filmed, seconds: 4) { _ in person }
+        let face = Face(size: 0.4)
+        guard let id = await store.add(file, activity: RecordingActivity(points: CGSize(width: 1280, height: 720)), size: size, quality: .balanced, person: (filmed, face)) else { return check("a recording that is still a mov keeps its camera", false) }
+        let board = NSPasteboard(name: NSPasteboard.Name("dev.arthurmachado.Captura.room-test-\(ProcessInfo.processInfo.processIdentifier)"))
+        defer { board.releaseGlobally() }
+        func copied() -> String? { (board.readObjects(forClasses: [NSURL.self]) as? [URL])?.first?.lastPathComponent }
+        store.room = .max / 2
+        store.begin(id, file: file, zooms: false, closer: 1.75, keys: true)
+        store.copy(file, id, to: board, showsWait: false)
+        await store.finish(id)
+        check("without room the video can be copied as it is", copied() == "Full.mov" && HUD.message == String(localized: "The video is saved, but without the camera"), "\(copied() ?? "-"), \(HUD.message)")
+        check("and dragged out", store.handOut(file, id) == file && store.face(id) != nil)
+        // Something that has to be hidden is not let out.
+        var look = store.entry(id)!.wanted
+        look.edits.crop = CGRect(x: 0, y: 0, width: 640, height: 720)
+        store.want(look, id, file: file)
+        await store.finish(id)
+        check("but not when something has to be hidden in it", store.handOut(file, id) == nil)
+        look.edits.crop = nil
+        store.want(look, id, file: file)
+        await store.finish(id)
+        store.room = 0
+        check("with room it is tried again", store.handOut(file, id) == nil && store.jobs[id] != nil)
+        await store.finish(id)
+        let now = try await colors(file, face, at: 2)
+        check("and then the camera is in it", isThere(now) && store.handOut(file, id) == file, words(now))
+        check("the film stays a film", (try await AVURLAsset(url: store.film(id, of: file)).load(.duration).seconds) > 3.9 && store.film(id, of: file) != file)
+        store.want(VideoLook(), id, file: file)
+        await store.finish(id)
+        check("and comes back", !isThere(try await colors(file, face, at: 2)) && store.isReady(id))
+
+        // The video cannot be opened: its camera is not thrown away.
+        let broken = folder.appendingPathComponent("Broken.mp4"), other = folder.appendingPathComponent("other.mov")
+        try Data("nothing".utf8).write(to: broken)
+        try await camera(other, seconds: 1) { _ in person }
+        let none = await store.addRecovered(broken, other, face), beside = folder.appendingPathComponent("Broken (\(String(localized: "Camera"))).mov")
+        check("a camera without its video is a video of its own", none == nil && manager.fileExists(atPath: beside.path))
+    }
+
+    /// Sixty pictures in a second, for a while, and then nothing new on the screen.
+    private static func quick(_ folder: URL) async throws {
+        let raw = folder.appendingPathComponent("quick-raw.mov"), file = folder.appendingPathComponent("Quick.mp4"), filmed = folder.appendingPathComponent("quick-camera.mov"), person = plain(CGSize(width: 720, height: 720), red, blue)
+        let writer = try AVAssetWriter(outputURL: raw, fileType: .mov), input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 1280, AVVideoHeightKey: 720])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+        writer.add(input)
+        guard writer.startWriting() else { throw RecordingError.writer(writer.error) }
+        writer.startSession(atSourceTime: .zero)
+        for number in 0...60 {
+            while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(1)) }
+            adaptor.append(plain(size, 0x404040 + number), withPresentationTime: CMTime(value: CMTimeValue(number), timescale: 60))
+        }
+        input.markAsFinished()
+        writer.endSession(atSourceTime: CMTime(value: 4, timescale: 1))
+        await writer.finishWriting()
+        try await RecordingFiles.export(AVURLAsset(url: raw), range: nil, to: file)
+        try await camera(filmed, seconds: 4) { _ in person }
+        let store = ZoomStore(folder: folder.appendingPathComponent("quick"))
+        guard let id = await store.add(file, activity: RecordingActivity(points: size), size: size, quality: .balanced, person: (filmed, Face())) else { return check("a quick recording", false) }
+        store.begin(id, file: file, zooms: false, closer: 1.75, keys: false)
+        await store.finish(id)
+        let asset = AVURLAsset(url: file), reader = try AVAssetReader(asset: asset), output = AVAssetReaderTrackOutput(track: try await asset.loadTracks(withMediaType: .video)[0], outputSettings: nil)
+        reader.add(output)
+        reader.startReading()
+        var counts = [0, 0, 0, 0]
+        while let sample = output.copyNextSampleBuffer() {
+            guard sample.numSamples > 0, sample.presentationTimeStamp.isNumeric, case let second = Int(sample.presentationTimeStamp.seconds + 1e-6), counts.indices.contains(second) else { continue }
+            counts[second] += 1
+        }
+        check("with the camera, sixty pictures in a second stay sixty, and a still screen has thirty", (58...62).contains(counts[0]) && (28...33).contains(counts[2]), "\(counts)")
+    }
 
     /// A film of the camera, in the time of the screen.
     static func camera(_ url: URL, seconds: Double, _ frame: (Double) -> CVPixelBuffer) async throws {

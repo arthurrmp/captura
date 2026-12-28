@@ -74,7 +74,7 @@ enum VideoTrimmer {
     private static func encode(_ asset: AVAsset, _ picture: AVAssetTrack, start: CMTime, end: CMTime, zoom: Zoom?, isCut: Bool = true, hasSound: Bool = true, to destination: URL, progress: (@Sendable (Double) -> Void)?) async throws {
         let natural = try await picture.load(.naturalSize), size = zoom?.plan.size ?? natural
         let frameRate = try await picture.load(.nominalFrameRate)
-        let writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
+        let writer = try AVAssetWriter(outputURL: destination, fileType: RecordingFiles.kind(destination))
         writer.shouldOptimizeForNetworkUse = true
 
         let bits: Int
@@ -115,7 +115,7 @@ enum VideoTrimmer {
         for piece in pieces {
             // The ends as they were asked for, not as sums of seconds.
             let low = piece.film.lowerBound == start.seconds ? start : CMTime(film: piece.film.lowerBound), high = piece.film.upperBound == end.seconds ? end : CMTime(film: piece.film.upperBound)
-            stretches.append(try await Stretch(asset, picture, piece, start: low, end: high, face: zoom?.plan.face == nil ? nil : zoom?.face, rate: frameRate))
+            stretches.append(try await Stretch(asset, picture, piece, start: low, end: high, face: zoom?.plan.face == nil ? nil : zoom?.face))
         }
         let opens = time.isPlain ? start : CMTime(film: time.clock(start.seconds)), closes = time.isPlain ? end : CMTime(film: stretches.last.map { $0.piece.end } ?? 0)
 
@@ -199,13 +199,9 @@ enum VideoTrimmer {
         let output: AVAssetReaderTrackOutput
         /// The person at the same time.
         let faces: FaceReader?
-        /// With them there is always something new. That many sixtieths of a second are
-        /// between two pictures, unless the view moves.
-        let pause: Int
 
-        init(_ asset: AVAsset, _ picture: AVAssetTrack, _ piece: VideoTime.Piece, start: CMTime, end: CMTime, face: URL?, rate: Float) async throws {
+        init(_ asset: AVAsset, _ picture: AVAssetTrack, _ piece: VideoTime.Piece, start: CMTime, end: CMTime, face: URL?) async throws {
             if let face { faces = try await FaceReader(face, from: start, to: end) } else { faces = nil }
-            pause = rate > 35 ? 1 : 2
             (self.piece, self.start, self.end) = (piece, start, end)
             // From the picture that is on screen at `start`, which began earlier.
             let first = max(try await cursor(picture, at: start)?.shownAt ?? .zero, .zero)
@@ -282,15 +278,17 @@ enum VideoTrimmer {
 
         /// The person moves all the time. The film and the camera each have pictures at
         /// their own moments: both go into one steady rhythm, or there would be twice as many.
+        /// Thirty in a second are enough for the person, but not while the film itself has more.
         private func showFace(_ item: (frame: CVPixelBuffer, time: CMTime), until next: CMTime, _ stretch: Stretch, _ plan: VideoPlan) async {
             let shift = CMTime(film: stretch.piece.shift)
+            let isQuick = (next - item.time).seconds < 0.025
             var number = Int(CMTimeConvertScale(item.time, timescale: 60, method: .roundTowardPositiveInfinity).value)
             if item.time == stretch.start {
                 await append(item.frame, item.time.seconds, at: item.time + shift, stretch)
                 if CMTime(value: CMTimeValue(number), timescale: 60) <= item.time { number += 1 }
             }
             while case let time = CMTime(value: CMTimeValue(number), timescale: 60), time < next, !Task.isCancelled {
-                if number % stretch.pause == 0 || plan.isMoving(at: time.seconds) { await append(item.frame, time.seconds, at: time + shift, stretch) }
+                if isQuick || number % 2 == 0 || plan.isMoving(at: time.seconds) { await append(item.frame, time.seconds, at: time + shift, stretch) }
                 number += 1
             }
         }

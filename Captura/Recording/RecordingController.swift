@@ -232,7 +232,7 @@ final class RecordingController {
         Haptics.tap()
         // A test must not hear what the person at this Mac does.
         if !TestRun.isActive || ClickListener.isForReal { clicks = ClickListener(target, recorder: recorder) }
-        if preferences.recordKeys, !TestRun.isActive { keys = KeyListener(recorder) }
+        if preferences.recordKeys, !TestRun.isActive { keys = KeyListener(target, area: { [weak self] in self?.area() }, recorder: recorder) }
         model.hasMicrophone = preferences.recordMicrophone
         model.start()
         model.phase = .recording
@@ -339,10 +339,17 @@ final class RecordingController {
                 if let made, let zoom { ZoomStore.shared.take(made, for: zoom) }
                 // The video is safe; the zoom comes on top. A film that was made
                 // for it still needs its chosen size when it was switched off.
+                let hasRoom = zoom.map { ZoomStore.shared.hasRoom($0, file) } ?? true
                 if zooms || recorder.settings.zooms || person != nil || !activity.keys.isEmpty, let zoom {
                     ZoomStore.shared.begin(zoom, file: file, zooms: zooms, closer: closer, keys: true)
+                    // It says so at once. Why the recording stopped is said after that.
+                    if !hasRoom { await ZoomStore.shared.finish(zoom) }
                 }
-                if wasFilmed, person == nil || zoom == nil { problem = String(localized: "The video is saved, but without the camera") }
+                if let person, zoom == nil, await RecordingFiles.keep(face: person, beside: file) {
+                    problem = String(localized: "The camera is saved as a video of its own")
+                } else if wasFilmed, person == nil || zoom == nil || !hasRoom {
+                    problem = String(localized: "The video is saved, but without the camera")
+                }
             } catch {
                 AppState.debugLog("finishing the recording failed: \(error)")
                 await ahead?.throwAway()
@@ -351,7 +358,7 @@ final class RecordingController {
                 // Whatever reached the disk can still be opened.
                 saved = await RecordingFiles.recover(recorder.rawURL, in: folder, source: source)
                 if let file = saved { zoom = await ZoomStore.shared.addRecovered(file, RecordingFiles.face(of: recorder.rawURL), recorder.face) }
-                problem = if saved != nil { "" } else if FileManager.default.fileExists(atPath: recorder.rawURL.path) {
+                problem = if saved != nil { wasFilmed && zoom == nil ? String(localized: "The video is saved, but without the camera") : "" } else if FileManager.default.fileExists(atPath: recorder.rawURL.path) {
                     String(localized: "The recording could not be saved. Captura will try again when it restarts")
                 } else if case RecordingError.noFrames = error {
                     String(localized: "There was nothing to save: no picture came from the screen")
@@ -371,7 +378,8 @@ final class RecordingController {
                 let isElsewhere = savedFolder.standardizedFileURL != folder.standardizedFileURL
                 await onFinish(saved, zoom, reason.map { $0 != .person } ?? false)
                 if let message = reason?.message(saved: length, elsewhere: isElsewhere ? savedFolder.folderName : nil) {
-                    HUD.show(icon: "stop.circle", .plain(message), duration: 6, untilSeen: true)
+                    let more = problem.isEmpty ? "" : Locale.betweenSentences + String(localized: "The camera is not in it.")
+                    HUD.show(icon: "stop.circle", .plain(message + more), duration: 6, untilSeen: true)
                 } else if isElsewhere {
                     HUD.show(
                         icon: "folder.badge.questionmark",
@@ -606,6 +614,7 @@ final class RecordingController {
         // What was filmed until now stays in the video.
         closeBubble()
         closeCamera()
+        recorder?.endFace()
         HUD.show(icon: "person.crop.circle", "The camera is gone. The recording goes on without it", duration: 5, untilSeen: true)
     }
 

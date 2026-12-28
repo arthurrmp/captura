@@ -114,6 +114,8 @@ enum TextHelper {
         process.qualityOfService = .utility
         (process.standardInput, process.standardOutput, process.standardError) = (input, output, FileHandle.nullDevice)
         do { try process.run() } catch { throw Stopped(hasStarted: false) }
+        // When the other process is gone already, writing to it must not end Captura.
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         try await withTaskCancellationHandler {
             try input.fileHandleForWriting.write(contentsOf: JSONEncoder().encode(files.map(\.path)))
             try input.fileHandleForWriting.close()

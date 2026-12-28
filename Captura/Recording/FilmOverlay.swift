@@ -10,6 +10,8 @@ final class FilmOverlay: NSView {
     var film = NSRect.zero { didSet { if film != oldValue { place() } } }
 
     var onMove: ((CGPoint) -> Void)?, onResize: ((Double) -> Void)?
+    /// Nobody can move the person now.
+    var isFixed = false { didSet { person.isFixed = isFixed } }
     /// The hand comes and goes.
     var onGrab: (() -> Void)?, onDrop: (() -> Void)?
 
@@ -116,6 +118,12 @@ private final class PersonView: NSView {
     private let round = CALayer(), below = CALayer(), film = CALayer(), handle = CALayer()
     private static let air: CGFloat = 26, dot: CGFloat = 12
     private var isPointed = false { didSet { showHandle() } }
+    var isFixed = false {
+        didSet {
+            showHandle()
+            window?.invalidateCursorRects(for: self)
+        }
+    }
     private var hand: (isPull: Bool, from: NSPoint)? { didSet { showHandle() } }
 
     /// In the view around it.
@@ -180,12 +188,12 @@ private final class PersonView: NSView {
         window?.invalidateCursorRects(for: self)
     }
 
-    private func showHandle() { handle.opacity = isPointed || hand != nil ? 1 : 0 }
+    private func showHandle() { handle.opacity = !isFixed && isPointed || hand != nil ? 1 : 0 }
 
     private func isOnHandle(_ point: NSPoint) -> Bool { hypot(point.x - spot.x, point.y - spot.y) <= 12 }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        guard !isHidden else { return nil }
+        guard !isHidden, !isFixed else { return nil }
         let place = convert(point, from: superview)
         return hypot(place.x - middle.x, place.y - middle.y) <= circle.width / 2 || isOnHandle(place) ? self : nil
     }
@@ -199,6 +207,7 @@ private final class PersonView: NSView {
     override func mouseExited(with event: NSEvent) { isPointed = false }
 
     override func resetCursorRects() {
+        guard !isFixed else { return }
         addCursorRect(bounds.insetBy(dx: Self.air, dy: Self.air), cursor: .openHand)
         let place: NSCursor.FrameResizePosition = switch (inward.width < 0, inward.height < 0) {
         case (true, true): .topLeft

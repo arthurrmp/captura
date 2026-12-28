@@ -49,6 +49,13 @@ final class ZoomStore: ObservableObject {
         /// The changes are in the file. Until then it can show what somebody
         /// has covered.
         var isReady: Bool { look.edits == wanted.edits }
+        /// Only what Captura adds by itself is not in the file: the person, the shortcuts
+        /// and the zoom. Nobody would see too much in it.
+        var lacksOnlyExtras: Bool {
+            var rest = wanted.edits
+            (rest.face, rest.keys) = (look.edits.face, look.edits.keys)
+            return look.edits == rest && (look.edits.face == nil || look.edits.face == wanted.edits.face) && (wanted.edits.keys || !look.edits.keys)
+        }
 
         private func most(_ part: CGRect, _ size: CGSize, closer: Double? = nil) -> Double {
             ZoomCamera.most(
@@ -123,6 +130,8 @@ final class ZoomStore: ObservableObject {
     /// Work that did not succeed. Only a person starts it again, or the next
     /// start of Captura.
     private(set) var failed: Set<String> = []
+    /// Of those: not because the disk was full. Trying again would not help.
+    private var hopeless: Set<String> = []
     /// Files in somebody's folder that still show what was covered or cut off.
     private(set) var uncovered: Set<String> = []
     /// Wishes that the disk did not take. Forgotten ones would make an uncovered
@@ -130,6 +139,8 @@ final class ZoomStore: ObservableObject {
     private var unsaved: [String: VideoLook] = [:]
     /// What was copied last: it is the address of a file that can change.
     private var lastCopy: (pasteboard: NSPasteboard, change: Int, file: URL)?
+    /// Has to stay free on the disk. Tests make it full.
+    var room: Int64 = 500_000_000
     /// Quiet limit; the oldest go first.
     var mostBytes = 5_000_000_000
 
@@ -176,17 +187,26 @@ final class ZoomStore: ObservableObject {
         return (asset, track)
     }
 
+    /// Also one that was cut short: every few seconds of it are on the disk.
+    static func isReadable(_ face: URL) async -> Bool { (try? await track(face)).flatMap { $0 }.map { $0.track.timeRange.duration.seconds > 0.1 } ?? false }
+
     /// Remembers a new recording and its clicks. `file` is the film itself. `person`: what
     /// the camera filmed, and where it was; the file comes here.
     func add(_ file: URL, activity: RecordingActivity, size: CGSize, quality: RecordingQuality, person: (film: URL, face: Face)? = nil) async -> String? {
-        guard ZoomPainter.shared != nil, file.pathExtension.lowercased() == "mp4", let stamp = FileStamp(file) else { return nil }
+        guard ZoomPainter.shared != nil, ["mp4", "mov"].contains(file.pathExtension.lowercased()), let stamp = FileStamp(file) else { return nil }
         let asset = AVURLAsset(url: file)
         guard let length = try? await asset.load(.duration).seconds,
               let film = try? await asset.loadTracks(withMediaType: .video).first?.load(.naturalSize) else { return nil }
         let id = UUID().uuidString
         var entry = Entry(activity: activity, length: length, film: film, size: size, quality: quality.rawValue, file: stamp, path: file.path, place: try? file.bookmarkData())
         if let person, take(person.film, id) { entry.face = person.face }
-        return write(entry, id) ? id : nil
+        guard write(entry, id) else {
+            // Nobody would find it here.
+            if let person { try? FileManager.default.moveItem(at: filmed(id), to: person.film) }
+            unsaved[id] = nil
+            return nil
+        }
+        return id
     }
 
     private func take(_ film: URL, _ id: String) -> Bool {
@@ -215,8 +235,12 @@ final class ZoomStore: ObservableObject {
     /// their film can be read. Nil: nothing to add.
     func addRecovered(_ file: URL, _ film: URL, _ face: Face?) async -> String? {
         guard FileManager.default.fileExists(atPath: film.path) else { return nil }
-        guard let filmed = try? await Self.track(film), filmed.track.timeRange.duration.seconds > 0.1, let id = await adopt(file, person: (film, face ?? Face())) else {
+        guard await Self.isReadable(film) else {
             try? FileManager.default.removeItem(at: film)
+            return nil
+        }
+        guard let id = await adopt(file, person: (film, face ?? Face())) else {
+            _ = await RecordingFiles.keep(face: film, beside: file)
             return nil
         }
         begin(id, file: file, zooms: false, closer: 1, keys: false)
@@ -268,9 +292,34 @@ final class ZoomStore: ObservableObject {
     /// The file, or a message that it has to wait.
     func handOut(_ file: URL, _ id: String?) -> URL? {
         guard let id, jobs[id] != nil || !isCurrent(id) else { return isThere(file) ? file : nil }
+        guard !isStuck(id, file) else {
+            guard isThere(file) else { return nil }
+            sayWhatIsMissing(id)
+            return file
+        }
         tryAgain(id, file)
         HUD.show(icon: "hourglass", editing.contains(id) ? "This video is still open in the editor" : jobs[id]?.percent.map { "Saving \($0)%. One moment" } ?? "Saving. One moment", duration: 2)
         return nil
+    }
+
+    /// The person or the shortcuts could not be added, and cannot be now. Better a video
+    /// without them than none.
+    func isStuck(_ id: String, _ file: URL) -> Bool {
+        jobs[id] == nil && failed.contains(id) && entry(id)?.lacksOnlyExtras == true && (hopeless.contains(id) || !hasRoom(id, file))
+    }
+
+    func hasRoom(_ id: String, _ file: URL) -> Bool {
+        RecordingFiles.freeSpace(at: file.deletingLastPathComponent()) > Int64(FileStamp(film(id, of: file))?.bytes ?? 0) + room
+    }
+
+    private func sayWhatIsMissing(_ id: String) {
+        guard let entry = entry(id) else { return }
+        let isFace = entry.wanted.edits.face != nil && entry.look.edits.face == nil
+        HUD.show(
+            icon: isFace ? "person.crop.circle" : "exclamationmark.triangle",
+            isFace ? "The video is saved, but without the camera" : entry.wanted.edits.keys && !entry.look.edits.keys ? "The video is saved, but without the shortcuts" : "The changes are not in the video. It could not be saved",
+            duration: 6, untilSeen: true
+        )
     }
 
     /// After work that did not succeed: a person wants the file now.
@@ -322,6 +371,7 @@ final class ZoomStore: ObservableObject {
     func want(_ look: VideoLook, _ id: String, file: URL) {
         note(look, id, file: file)
         failed.remove(id)
+        hopeless.remove(id)
         let before = jobs[id]?.task
         before?.cancel()
         count += 1
@@ -410,7 +460,11 @@ final class ZoomStore: ObservableObject {
             onMove?(file, moved, id)
             return want(entry.wanted, id, file: moved)
         }
-        if isReady {
+        if result == .failed, !isReady {
+            failed.insert(id)
+            if hasRoom(id, file) { hopeless.insert(id) }
+        }
+        if isReady || isStuck(id, file) {
             if let copy = copies.removeValue(forKey: id) { deliver(copy, waited: true, isQuiet: editing.contains(id)) }
         } else if result != .done {
             // Better nothing on the clipboard than what somebody has covered.
@@ -434,6 +488,8 @@ final class ZoomStore: ObservableObject {
             if entry(id).flatMap(whereabouts).map(isInTrash) != true {
                 HUD.show(icon: "exclamationmark.triangle", "The video was moved, so the changes are not in it", duration: 6, untilSeen: true)
             }
+        } else if result == .failed, isStuck(id, file) {
+            sayWhatIsMissing(id)
         } else if result == .failed || result == .changed && !isReady {
             failed.insert(id)
             HUD.show(
@@ -529,7 +585,7 @@ final class ZoomStore: ObservableObject {
         }
 
         let manager = FileManager.default
-        guard RecordingFiles.freeSpace(at: file.deletingLastPathComponent()) > Int64(FileStamp(film)?.bytes ?? 0) + 500_000_000 else { throw CocoaError(.fileWriteOutOfSpace) }
+        guard hasRoom(id, file) else { throw CocoaError(.fileWriteOutOfSpace) }
         let place = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: file, create: true)
         defer { try? manager.removeItem(at: place) }
         let made = place.appendingPathComponent(file.lastPathComponent)
@@ -617,6 +673,10 @@ final class ZoomStore: ObservableObject {
         guard id.map({ jobs[$0] != nil || !isCurrent($0) }) == true || isThere(file) else { return }
         pasteboard.clearContents()
         let copy = (pasteboard, pasteboard.changeCount, file)
+        if let id, isStuck(id, file) {
+            deliver(copy)
+            return sayWhatIsMissing(id)
+        }
         if let id, !isCurrent(id) { tryAgain(id, file) }
         guard let id, jobs[id] != nil || !isCurrent(id) else { return deliver(copy) }
         copies[id] = copy
@@ -692,6 +752,7 @@ final class ZoomStore: ObservableObject {
         jobs[id] = nil
         copies[id] = nil
         failed.remove(id)
+        hopeless.remove(id)
         uncovered.remove(id)
         unsaved[id] = nil
         dropAhead(id)

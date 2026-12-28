@@ -89,7 +89,14 @@ final class FaceReader: @unchecked Sendable {
         output = AVAssetReaderTrackOutput(track: track, outputSettings: ZoomPainter.attributes)
         output.alwaysCopiesSampleData = false
         reader.add(output)
-        guard reader.startReading() else { throw RecordingError.writer(reader.error) }
+    }
+
+    /// Not before it is its turn: a video with many cuts has one for each part, and only
+    /// so many can be open at the same time.
+    private var isOpen = false
+    private func open() {
+        isOpen = true
+        guard reader.startReading() else { return }
         next = read()
     }
 
@@ -104,6 +111,7 @@ final class FaceReader: @unchecked Sendable {
 
     /// Of a moment of the film. Only ever a later one than before.
     func picture(at time: Double) -> CVPixelBuffer? {
+        if !isOpen { open() }
         while let next, next.time <= time + 0.004 {
             now = next
             number += 1

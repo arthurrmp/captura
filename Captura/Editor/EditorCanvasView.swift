@@ -624,8 +624,14 @@ final class EditorCanvasView: NSView {
     /// that someone puts on a cover stays on top of it.
     /// The lights are first: with the pointer everything in them comes before them.
     private var inDrawingOrder: [Annotation] {
-        annotations.filter { $0 is SpotlightAnnotation } + annotations.filter { $0 is TranslationPatchAnnotation } + Self.covers(in: annotations)
-            + annotations.filter { !$0.isInPaper }
+        annotations.filter { $0 is SpotlightAnnotation && !hasNothingLeft($0) } + annotations.filter { $0 is TranslationPatchAnnotation } + Self.covers(in: annotations)
+            + annotations.filter { !$0.isInPaper && !hasNothingLeft($0) }
+    }
+
+    /// A crop took away the place that is in the light, or the one that is made larger: a
+    /// light outside would only darken all of the picture.
+    private func hasNothingLeft(_ mark: Annotation) -> Bool {
+        (mark as? SpotlightAnnotation)?.bounds.isGone(in: imageRect) ?? (mark as? MagnifierAnnotation)?.detail.isGone(in: imageRect) ?? false
     }
 
     /// The strongest last, whatever was drawn last: a blur is made from the
@@ -1210,8 +1216,10 @@ final class EditorCanvasView: NSView {
 
     /// Highlights belong to what is read, other marks would only be in the way.
     private func marks(in glass: MagnifierAnnotation) -> [Annotation] {
-        (inDrawingOrder + [unfinished].compactMap { $0 }).filter {
-            ($0 is TranslationPatchAnnotation || $0 is BlurAnnotation || $0 is HighlightAnnotation) && $0.bounds.intersects(glass.detail)
+        // It is painted in whole pixels, so a little more of the page is in it.
+        let seen = glass.detail.insetBy(dx: -1 / pixelScale, dy: -1 / pixelScale)
+        return (inDrawingOrder + [unfinished].compactMap { $0 }).filter {
+            ($0 is TranslationPatchAnnotation || $0 is BlurAnnotation || $0 is HighlightAnnotation) && $0.bounds.intersects(seen)
         }
     }
 
@@ -1224,8 +1232,9 @@ final class EditorCanvasView: NSView {
     /// The detail pixel by pixel, already without what is covered: made larger from the
     /// bare picture, the edge of a cover would show a little of what is under it.
     private func detail(of glass: MagnifierAnnotation) -> (picture: CGImage, place: CGRect)? {
-        let scale = pixelScale, area = glass.detail.intersection(pictureRect)
-        guard !area.isNull, area.width > 0, area.height > 0 else { return nil }
+        // Where a crop took a part of it the page goes on, as beside every picture.
+        let scale = pixelScale, left = glass.detail.intersection(pictureRect), area = imageHasTransparency ? left : glass.detail
+        guard !left.isNull, left.width > 0, left.height > 0 else { return nil }
         let place = CGRect(x: (area.minX * scale).rounded(.down) / scale, y: (area.minY * scale).rounded(.down) / scale, width: 0, height: 0)
             .union(CGRect(x: (area.maxX * scale).rounded(.up) / scale, y: (area.maxY * scale).rounded(.up) / scale, width: 0, height: 0))
         guard let ctx = CGContext(
@@ -1241,6 +1250,9 @@ final class EditorCanvasView: NSView {
             ctx.setFillColor(CGColor(gray: 1, alpha: 1))
             ctx.fill(place)
             paintBackground(content, in: ctx)
+        } else {
+            ctx.setFillColor(edgeFillColor.cgColor)
+            ctx.fill(place)
         }
         paintPicture(content, in: ctx, marks: marks)
         for mark in marks where mark is HighlightAnnotation { paint(mark, in: ctx) }
@@ -2512,7 +2524,10 @@ final class EditorCanvasView: NSView {
         let before = page, seen = Set(reachable.map(\.id)), cut = cutMarks(in: frameInCapture)
         var moving: [Annotation] = [], marks: [Annotation] = []
         for mark in annotations where seen.contains(mark.id) {
-            if mark.staysInPicture, !imageRect.contains(mark.bounds) {
+            if let glass = mark as? MagnifierAnnotation, let part = glass.cut(to: imageRect) {
+                part.move(by: shift)
+                marks.append(part)
+            } else if mark.staysInPicture, !(mark is MagnifierAnnotation), !imageRect.contains(mark.bounds) {
                 // Its blocks go with its size, and must not get smaller now.
                 let part = (mark as? BlurAnnotation).map { BlurAnnotation(bounds: $0.bounds, blurRadius: $0.blockSize, color: $0.color) } ?? mark.duplicated()
                 part.bounds = mark.bounds.intersection(imageRect).offsetBy(dx: shift.width, dy: shift.height)

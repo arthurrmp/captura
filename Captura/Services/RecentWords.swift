@@ -11,6 +11,9 @@ import AppKit
 final class RecentWords: ObservableObject {
     /// Pictures that somebody who searches now cannot find by their words yet.
     @Published private(set) var left = 0
+    /// Pictures whose words nobody could read: nothing found does not mean that it
+    /// is not there.
+    @Published private(set) var missing = 0
     /// Goes up when there is more to find.
     @Published private(set) var version = 0
 
@@ -20,8 +23,13 @@ final class RecentWords: ObservableObject {
     private var isSearching = false
     /// To read, the newest first.
     private var waiting: [HistoryItem] = []
+    /// Taken or edited now. They are read on a battery too, the old ones are not.
+    private var fresh: Set<String> = []
     /// Could not be read. Not again and again: at the next start.
     private var unreadable: Set<String> = []
+    /// The last time the reader itself did not work, as on a full disk. Trying is half a
+    /// minute of work, so not for every screenshot.
+    private var failed: Date?
     private var reading: Task<Void, Never>?
     private var catchingUp: Task<Void, Never>?
 
@@ -29,6 +37,7 @@ final class RecentWords: ObservableObject {
     var reader: ([URL], @escaping @Sendable (Int, String?) async -> Void) async throws -> Void = { try await TextHelper.words(in: $0, each: $1) }
     /// Without a battery to save. Tests never start by themselves.
     var isAllowed: () -> Bool = { !TestRun.isActive && !ProcessInfo.processInfo.isLowPowerModeEnabled }
+    var hasPowerToSpare: () -> Bool = { TextHelper.hasPowerToSpare }
 
     init(_ history: HistoryService) { self.history = history }
 
@@ -40,6 +49,7 @@ final class RecentWords: ObservableObject {
         guard isAllowed() || isSearching else { return }
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds), tolerance: .seconds(1))
+            self?.fresh.insert(item.id)
             self?.add([item])
         }
     }
@@ -57,8 +67,8 @@ final class RecentWords: ObservableObject {
         guard !TestRun.isActive else { return }
         catchingUp = Task { [weak self] in
             try? await Task.sleep(for: .seconds(180), tolerance: .seconds(60))
-            guard !Task.isCancelled, TextHelper.hasPowerToSpare, let self else { return }
-            await add(unread(), whileThereIsPower: true)
+            guard !Task.isCancelled, let self, hasPowerToSpare() else { return }
+            await add(unread())
         }
     }
 
@@ -67,21 +77,24 @@ final class RecentWords: ObservableObject {
         return await Task.detached(priority: .utility) { items.filter { HistoryService.words(of: $0.url) == nil } }.value
     }
 
-    private func add(_ items: [HistoryItem], whileThereIsPower isQuiet: Bool = false) {
+    private func add(_ items: [HistoryItem]) {
+        guard failed.map({ Date().timeIntervalSince($0) > (isSearching ? 300 : 3_600) }) ?? true else { return count() }
         let known = Set(waiting.map(\.id))
         waiting += items.filter { !known.contains($0.id) && !unreadable.contains($0.id) && history.isKept($0) }
         waiting.sort { $0.date > $1.date }
         count()
         guard reading == nil, !waiting.isEmpty else { return }
         reading = Task { [weak self] in
-            while let self, !waiting.isEmpty {
-                // It goes on another day, or when somebody searches.
-                if isQuiet, !isSearching, !TextHelper.hasPowerToSpare { waiting = []; break }
+            while let self {
+                // They go on another day, or when somebody searches.
+                if !isSearching, !hasPowerToSpare() { waiting.removeAll { !self.fresh.contains($0.id) } }
+                guard !waiting.isEmpty else { break }
                 // Not too many: a newer one goes before the rest of them.
                 let some = Array(waiting.prefix(16))
                 waiting.removeFirst(some.count)
                 await read(some)
-                count(plus: 0)
+                fresh.subtract(some.map(\.id))
+                count()
             }
             self?.reading = nil
             self?.count()
@@ -91,6 +104,8 @@ final class RecentWords: ObservableObject {
     private func count(plus more: Int = 0) {
         let now = isSearching ? waiting.count + more : 0
         if left != now { left = now }
+        let lost = isSearching && now == 0 ? history.items.count { !$0.isRecording && pages[$0.id]?.isRead != true } : 0
+        if missing != lost { missing = lost }
     }
 
     private func read(_ items: [HistoryItem]) async {
@@ -108,11 +123,37 @@ final class RecentWords: ObservableObject {
         guard !files.isEmpty else { return }
         count(plus: files.count)
         let list = files
-        try? await reader(list.map(\.file)) { [weak self] index, words in
-            guard list.indices.contains(index) else { return }
-            await self?.took(words, list[index].marks, of: list[index].item)
-            await self?.count(plus: list.count - index - 1)
+        answers = 0
+        do {
+            try await reader(list.map(\.file)) { [weak self] index, words in
+                guard list.indices.contains(index) else { return }
+                await self?.took(words, list[index].marks, of: list[index].item)
+                await self?.answered(index + 1, of: list.count)
+            }
+            failed = nil
+        } catch {
+            (failed, waiting, fresh) = (Date(), [], [])
+            return
         }
+        // It ended in the middle of one: that one is left out, and the rest go on.
+        guard answers < list.count else { return }
+        crashes = answers == 0 ? crashes + 1 : 0
+        guard crashes < 3 else {
+            // Not one of them was read, so it is not the pictures.
+            (failed, waiting, fresh, crashes) = (Date(), [], [], 0)
+            return
+        }
+        unreadable.insert(list[answers].item.id)
+        waiting = list[(answers + 1)...].map(\.item).filter(history.isKept) + waiting
+    }
+    /// One after the other, without a single answer.
+    private var crashes = 0
+
+    /// How many of those that are read now are done.
+    private var answers = 0
+    private func answered(_ done: Int, of all: Int) {
+        answers = done
+        count(plus: all - done)
     }
 
     private func took(_ words: String?, _ marks: Date?, of item: HistoryItem) {
@@ -132,9 +173,9 @@ final class RecentWords: ObservableObject {
     func begin() async {
         guard !isSearching else { return }
         isSearching = true
-        let items = history.items
+        let items = history.items, held = Set(items.filter(history.isHeld).map(\.id))
         let known = await Task.detached(priority: .userInitiated) {
-            items.map { RecentPage($0, $0.isRecording ? "" : HistoryService.words(of: $0.url)) }
+            items.map { RecentPage($0, $0.isRecording ? "" : held.contains($0.id) ? nil : HistoryService.words(of: $0.url)) }
         }.value
         guard isSearching else { return }
         for page in known where pages[page.item.id] == nil { pages[page.item.id] = page }
@@ -150,9 +191,11 @@ final class RecentWords: ObservableObject {
     }
 
     func find(_ words: String) async -> [FoundPicture] {
-        // Taken since the search began, or edited: by its name at least.
-        let pages = history.items.map { pages[$0.id] ?? RecentPage($0, nil) }
-        return await Task.detached(priority: .userInitiated) { RecentPage.find(words, in: pages) }.value
+        let items = history.items, pages = pages
+        return await Task.detached(priority: .userInitiated) {
+            // Taken since the search began, or edited: by its name at least.
+            RecentPage.find(words, in: items.map { pages[$0.id] ?? RecentPage($0, nil) })
+        }.value
     }
 }
 

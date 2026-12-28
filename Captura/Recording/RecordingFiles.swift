@@ -25,6 +25,20 @@ enum RecordingFiles {
         }
     }
 
+    /// A film of the camera that cannot be added to its video: it stays beside that, as a
+    /// video of its own. False when it could only go to the Trash.
+    static func keep(face film: URL, beside video: URL) async -> Bool {
+        let name = "\(video.deletingPathExtension().lastPathComponent) (\(String(localized: "Camera")))"
+        do { try FileManager.default.moveItem(at: film, to: unusedURL(video.deletingLastPathComponent(), name, "mov")) } catch {
+            _ = try? await NSWorkspace.shared.recycle([film])
+            return false
+        }
+        return true
+    }
+
+    /// Almost always mp4. A recording that could not be converted stays what it is.
+    static func kind(_ file: URL) -> AVFileType { file.pathExtension.lowercased() == "mov" ? .mov : .mp4 }
+
     /// Marks a raw file as in use for as long as this process lives, so a
     /// second Captura does not take a running recording for a crashed one.
     /// The system drops the lock by itself when the process dies.
@@ -146,7 +160,7 @@ enum RecordingFiles {
         }
         session.shouldOptimizeForNetworkUse = true
         if let range { session.timeRange = range }
-        try await session.export(to: destination, as: .mp4)
+        try await session.export(to: destination, as: kind(destination))
     }
 
     private static func mix(_ asset: AVAsset, sounds: [AVAssetTrack], to destination: URL) async throws {

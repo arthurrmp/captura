@@ -58,6 +58,14 @@ final class SpotlightAnnotation: Annotation {
     func hitTest(_ point: CGPoint) -> Bool { bounds.contains(point) }
 }
 
+extension CGRect {
+    /// A crop left nothing of it, or only a line.
+    func isGone(in part: CGRect) -> Bool {
+        let left = intersection(part)
+        return left.isNull || left.width < min(3, width) || left.height < min(3, height) || left.isEmpty
+    }
+}
+
 // MARK: - Magnifier
 
 /// A glass that shows a small detail larger. It opens over the detail and can be pulled
@@ -115,6 +123,19 @@ final class MagnifierAnnotation: Annotation {
     }
 
     func place(at glass: CGRect) { bounds = Self.inside(glass, room) }
+
+    /// The same with only what is left of the detail in this part of the picture. Nil when
+    /// nothing is cut off.
+    func cut(to part: CGRect) -> MagnifierAnnotation? {
+        guard isOpen, detail.width > 0, !(part.contains(detail) && part.contains(bounds)), !detail.isGone(in: part) else { return nil }
+        let left = detail.intersection(part), factor = bounds.width / detail.width
+        let glass = CGRect(
+            x: bounds.minX + (left.minX - detail.minX) * factor, y: bounds.minY + (left.minY - detail.minY) * factor, width: left.width * factor, height: left.height * factor
+        )
+        let copy = MagnifierAnnotation(detail: left, bounds: Self.inside(glass, part), color: color, strokeWidth: strokeWidth)
+        copy.room = part
+        return copy
+    }
 
     // MARK: Its place
 
