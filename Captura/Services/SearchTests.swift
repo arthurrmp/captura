@@ -30,6 +30,8 @@ enum SearchTests {
         check("without capitals and accents", found("muller") == ["Mail", "Notes"] && found("MÜLLER") == found("muller"))
         check("all the words, in any order", found("order invoice") == ["Mail"] && found("cabin invoice").isEmpty)
         check("the app and the day count too", found("mail yesterday") == ["Mail"] && found("safari k-4471") == ["Safari"] && found("24 december") == ["Notes"])
+        let screenshots = Set(found("screenshot"))
+        check("in the language of Captura too", found("mail \(String(localized: "yesterday"))") == ["Mail"] && Set(found(String(localized: "Screenshot"))) == screenshots && screenshots.count == pages.count)
         check("one that nobody read yet has its name", found("terminal") == ["Terminal"])
         check("words that begin so come first", found("car") == ["Notes", "Preview"], "\(found("car"))")
         check("part of a sentence without spaces", found("渋谷") == ["Maps"])

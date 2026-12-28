@@ -309,6 +309,16 @@ clear anyway.
 Short, everyday words. Say what happens for the person: "Copy text from the
 screen", not "OCR". Sentence case. No middle dots or slogans.
 
+**Every text is there in every language** (`Localizable.xcstrings`: English, Portuguese,
+Spanish, French, German, Japanese, Chinese). The parts of the app take a
+`LocalizedStringResource`, so a plain string does not compile; `.plain` is for names, prices
+and sizes, and everything else is `String(localized:)`. `scripts/texts.py` says what is
+missing. No sentence is put together from pieces, except a list of things. The words are
+those of macOS in that language, and as short as the English ones: German is a third longer,
+so a new row is looked at in German too (`Captura -AppleLanguages '(de)' --preview-gallery`).
+What Captura compares or stores never depends on the language, and the search also knows the
+English words.
+
 ## Colors
 
 | Name | Light | Dark | For |

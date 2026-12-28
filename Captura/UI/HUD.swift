@@ -13,8 +13,9 @@ enum HUD {
 
     /// `untilSeen` keeps the message until the pointer moves after its time
     /// is up: for news that somebody who is away must not miss.
-    static func show(icon: String, _ message: String, swatch: NSColor? = nil, duration: TimeInterval = 1.8, untilSeen: Bool = false) {
+    static func show(icon: String, _ message: LocalizedStringResource, swatch: NSColor? = nil, duration: TimeInterval = 1.8, untilSeen: Bool = false) {
         dismissTask?.cancel()
+        let message = String(localized: message)
         self.message = message
         // For VoiceOver: the message is only drawn.
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [

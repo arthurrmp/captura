@@ -191,9 +191,9 @@ final class MicrophoneModel: ObservableObject {
     @Published var news: String?
     @Published var devices: [Microphones.Device] = []
 
-    static let silent = "The microphone hears nothing"
-    static let switched = "Now using the Mac\u{2019}s microphone"
-    static let gone = "Your voice is no longer recorded"
+    static let silent = String(localized: "The microphone hears nothing")
+    static let switched = String(localized: "Now using the Mac\u{2019}s microphone")
+    static let gone = String(localized: "Your voice is no longer recorded")
 
     var line: String? { news ?? (hearsNothing ? Self.silent : nil) }
 

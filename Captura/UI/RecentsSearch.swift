@@ -85,7 +85,7 @@ struct RecentsSearch: View {
     private var field: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").font(.system(size: 13, weight: .medium)).foregroundStyle(Design.quiet)
-            TextField("", text: $search.words, selection: $place, prompt: Text("A word, an app or a day").foregroundStyle(Design.quiet))
+            TextField(text: $search.words, selection: $place, prompt: Text("A word, an app or a day").foregroundStyle(Design.quiet)) { EmptyView() }
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
                 .focused($isTyping)
@@ -212,7 +212,7 @@ private struct FoundRow: View {
                     RecentTile(item: item, history: history, size: CGSize(width: 85, height: 54), isPart: true)
                     VStack(alignment: .leading, spacing: 3) {
                         if let line = picture.line {
-                            line.reduce(Text("")) { text, part in
+                            line.reduce(Text(verbatim: "")) { text, part in
                                 Text("\(text)\(Text(part.text).font(.system(size: 13, weight: part.isFound ? .semibold : .regular)).foregroundStyle(part.isFound ? Design.ink : Design.quiet))")
                             }
                             .lineLimit(2)

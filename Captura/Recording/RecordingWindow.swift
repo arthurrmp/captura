@@ -161,7 +161,7 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
 
     private func nameFile() {
         window?.title = url.deletingPathExtension().lastPathComponent
-        model.name = "\(url.deletingPathExtension().lastPathComponent), in \(url.deletingLastPathComponent().lastPathComponent)"
+        model.name = String(localized: "\(url.deletingPathExtension().lastPathComponent), in \(url.deletingLastPathComponent().folderName)")
     }
 
     // MARK: - Opening
@@ -282,7 +282,7 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
                 nameFile()
             }
             guard let editor = model.editor, waiting != nil, let job = ZoomStore.shared.jobs[zoom] else { return }
-            let toast = EditorState.Toast(icon: "hourglass", message: job.percent.map { "Saving \($0)%" } ?? "Saving\u{2026}")
+            let toast = EditorState.Toast(icon: "hourglass", message: job.percent.map { String(localized: "Saving \($0)%") } ?? String(localized: "Saving\u{2026}"))
             guard editor.state.standing != toast else { return }
             editor.state.standing = toast
             editor.state.hideToast()
@@ -448,7 +448,7 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
                 try Self.copy(source, to: destination)
                 HUD.show(icon: "checkmark.circle.fill", "Saved \(destination.lastPathComponent)")
             } catch {
-                HUD.show(icon: "exclamationmark.triangle", error.localizedDescription, duration: 4)
+                HUD.show(icon: "exclamationmark.triangle", .plain(error.localizedDescription), duration: 4)
             }
         }
     }
@@ -668,7 +668,7 @@ private struct RecordingRoot: View {
 
     /// Something that is in the video or not. Lit, not filled: the filled one is Copy.
     private struct ShownToggle: View {
-        let title: String, icon: String
+        let title: LocalizedStringResource, icon: String
         let isOn: Bool, isResting: Bool, isNarrow: Bool
         let set: (Bool) -> Void
 

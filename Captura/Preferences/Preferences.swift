@@ -51,7 +51,7 @@ struct HotkeyCombo: Equatable {
 
 private func keyCodeToString(_ keyCode: UInt32) -> String {
     let symbols: [Int: String] = [
-        kVK_Space: "Space", kVK_Return: "\u{21A9}", kVK_Tab: "\u{21E5}", kVK_Delete: "\u{232B}",
+        kVK_Space: KeyNames.space, kVK_Return: "\u{21A9}", kVK_Tab: "\u{21E5}", kVK_Delete: "\u{232B}",
         kVK_ForwardDelete: "\u{2326}", kVK_Escape: "\u{238B}", kVK_Home: "\u{2196}", kVK_End: "\u{2198}",
         kVK_PageUp: "\u{21DE}", kVK_PageDown: "\u{21DF}",
         kVK_LeftArrow: "\u{2190}", kVK_RightArrow: "\u{2192}", kVK_UpArrow: "\u{2191}", kVK_DownArrow: "\u{2193}",
@@ -214,7 +214,7 @@ final class Preferences: ObservableObject {
     @Published var hidesDesktopFiles: Bool {
         didSet { save() }
     }
-    static let recentsChoices: [(days: Int, title: String)] = [(1, "A day"), (7, "A week"), (30, "A month"), (365, "A year")]
+    static let recentsChoices: [(days: Int, title: String)] = [(1, String(localized: "A day")), (7, String(localized: "A week")), (30, String(localized: "A month")), (365, String(localized: "A year"))]
     /// How long Recents keeps a picture.
     @Published var recentsDays: Int {
         didSet { save() }
@@ -367,8 +367,8 @@ final class Preferences: ObservableObject {
 
     /// Beside the main shortcut: a good choice, and only a choice.
     var mainShortcutAdvice: String {
-        let advice = areaHotkey == .areaDefault ? "Recommended." : "We recommend \(HotkeyCombo.areaDefault.displayString)."
-        return areaHotkey == nil ? advice : "\(advice) Click the keys to change them."
+        let advice = areaHotkey == .areaDefault ? String(localized: "Recommended.") : String(localized: "We recommend \(HotkeyCombo.areaDefault.displayString).")
+        return areaHotkey == nil ? advice : advice + Locale.betweenSentences + String(localized: "Click the keys to change them.")
     }
 
     /// Only those that nobody changed: the rest is somebody's own choice.

@@ -10,10 +10,10 @@ enum CaptureMode: CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .photo: "Photo"
-        case .video: "Video"
-        case .scroll: "Scroll"
-        case .text: "Text"
+        case .photo: String(localized: "Photo")
+        case .video: String(localized: "Video")
+        case .scroll: String(localized: "Scroll")
+        case .text: String(localized: "Text")
         }
     }
 
@@ -301,7 +301,7 @@ private struct SegmentButton: View {
                 }
             }
             .contentShape(Rectangle())
-            .hint(isEnabled ? mode.title : "Already recording", isEnabled ? key : nil)
+            .hint(isEnabled ? .plain(mode.title) : "Already recording", isEnabled ? key : nil)
             .accessibilityElement()
             .accessibilityLabel(mode.title)
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)

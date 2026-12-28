@@ -48,7 +48,7 @@ struct ShortcutRecorder: View {
     @Binding var combo: HotkeyCombo?
     /// The action that already has these keys.
     var user: (HotkeyCombo) -> String? = { _ in nil }
-    var name = "Keyboard shortcut"
+    var name = String(localized: "Keyboard shortcut")
 
     @State private var isRecording = false
     @State private var heldModifiers: UInt32 = 0
@@ -80,7 +80,7 @@ struct ShortcutRecorder: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Shortcut for \(name)")
-        .accessibilityValue(combo?.displayString ?? "None")
+        .accessibilityValue(combo?.displayString ?? String(localized: "None"))
         .accessibilityHint(isRecording ? "Recording, press the new shortcut now" : "Starts recording a new shortcut")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { isRecording = true }
@@ -91,9 +91,9 @@ struct ShortcutRecorder: View {
     /// combos would steal ordinary typing. F-keys are allowed on their own.
     private func problem(_ combo: HotkeyCombo) -> String? {
         if !HotkeyCombo.functionKeys.contains(combo.keyCode), combo.modifiers & UInt32(cmdKey | controlKey | optionKey) == 0 {
-            return "Hold \u{2318}, \u{2325} or \u{2303} too"
+            return String(localized: "Hold \u{2318}, \u{2325} or \u{2303} too")
         }
-        return user(combo).map { "\u{201C}\($0)\u{201D} uses these keys" }
+        return user(combo).map { String(localized: "\u{201C}\($0)\u{201D} uses these keys") }
     }
 
     private var capsField: some View {
@@ -101,7 +101,7 @@ struct ShortcutRecorder: View {
             if isRecording {
                 let held = HotkeyCombo.modifierParts(from: heldModifiers)
                 if held.isEmpty || refusal != nil {
-                    Text(refusal ?? "Press the keys")
+                    Text(refusal ?? String(localized: "Press the keys"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(refusal == nil ? Design.quiet : Design.ink)
                         .padding(.horizontal, 6)

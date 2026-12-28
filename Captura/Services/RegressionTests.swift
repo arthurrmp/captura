@@ -1664,7 +1664,7 @@ enum RegressionTests {
 
         // Why a translation did not work.
         let english = ["Please bring the blue folder to the meeting on Tuesday"], target = Locale.Language(identifier: "en")
-        func why(_ error: Error, _ to: Locale.Language) -> String { EditorWindowController.whyNotTranslated(error, english, to: to) }
+        func why(_ error: Error, _ to: Locale.Language) -> String { String(localized: EditorWindowController.whyNotTranslated(error, english, to: to)) }
         check("a translation says why not", why(TranslationError.unsupportedLanguagePairing, target) == "This text is already in English"
             && why(TranslationError.unsupportedLanguagePairing, Locale.Language(identifier: "de")).hasPrefix("This Mac cannot")
             && why(TranslationError.notInstalled, target) == "These languages are not on this Mac yet" && why(CocoaError(.fileNoSuchFile), target).hasPrefix("Could not translate"))

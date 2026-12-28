@@ -124,13 +124,15 @@ enum SystemShortcuts {
         guard !conflicts.isEmpty, !UserDefaults.captura.bool(forKey: offeredKey) else { return }
         UserDefaults.captura.set(true, forKey: offeredKey)
 
-        let combos = conflicts.map(\.combo.displayString).joined(separator: " and ")
+        let combos = conflicts.map(\.combo.displayString).formatted(.list(type: .and).locale(.words))
         let alert = NSAlert()
         // The same words as in the settings.
-        alert.messageText = "macOS also uses \(combos) for screenshots"
-        alert.informativeText = "One press starts both. Turn off the macOS \(conflicts.count == 1 ? "one" : "ones")? You can turn \(conflicts.count == 1 ? "it" : "them") on again in System Settings, under Keyboard."
-        alert.addButton(withTitle: "Turn off")
-        alert.addButton(withTitle: "Keep both")
+        alert.messageText = String(localized: "macOS also uses \(combos) for screenshots")
+        alert.informativeText = conflicts.count == 1
+            ? String(localized: "One press starts both. Turn off the macOS one? You can turn it on again in System Settings, under Keyboard.")
+            : String(localized: "One press starts both. Turn off the macOS ones? You can turn them on again in System Settings, under Keyboard.")
+        alert.addButton(withTitle: String(localized: "Turn off"))
+        alert.addButton(withTitle: String(localized: "Keep both"))
         NSApp.activate(ignoringOtherApps: true)
         if alert.runModal() == .alertFirstButtonReturn {
             turnOff(conflicts)

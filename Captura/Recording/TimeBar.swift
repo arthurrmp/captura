@@ -33,7 +33,7 @@ struct TimeBar: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            BarIcon(icon: editor.isPlaying ? "pause.fill" : "play.fill", label: editor.isPlaying ? "Stop" : "Play", keys: "Space", size: 32, action: editor.playOrStop)
+            BarIcon(icon: editor.isPlaying ? "pause.fill" : "play.fill", label: editor.isPlaying ? "Stop" : "Play", keys: KeyNames.space, size: 32, action: editor.playOrStop)
             Text(clock(now, isExact: isExact || isPulling)).foregroundStyle(.white).frame(minWidth: 44, alignment: .trailing)
             GeometryReader { space in
                 let shown = part ?? span
@@ -108,11 +108,11 @@ struct TimeBar: View {
     /// Tenths, because marks are placed by them.
     private func clock(_ time: Double, isExact: Bool) -> String {
         let tenths = Int((time * 10 + 0.001).rounded(.down))
-        return RecordingModel.clock(Double(tenths / 10)) + (isExact ? ".\(tenths % 10)" : "")
+        return RecordingModel.clock(Double(tenths / 10)) + (isExact ? "\(Locale.words.decimalSeparator ?? ".")\(tenths % 10)" : "")
     }
 
     /// How long a piece is.
-    private func said(_ time: Double) -> String { time >= 60 ? clock(time, isExact: true) : String(format: "%.1f s", time) }
+    private func said(_ time: Double) -> String { time >= 60 ? clock(time, isExact: true) : String(localized: "\(time.formatted(.number.precision(.fractionLength(1)).locale(.words))) s") }
 
     /// Marks that are there at the same time get two rows, so nobody takes them
     /// for one.

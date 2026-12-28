@@ -56,7 +56,7 @@ final class PinnedPicture: NSPanel, ShownInPictures {
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .fullScreenDisallowsTiling, .ignoresCycle]
-        let menu = [("Copy", copy), ("Edit", edit), ("Close", { [weak self] in self?.leave() })]
+        let menu: [(LocalizedStringResource, () -> Void)] = [("Copy", copy), ("Edit", edit), ("Close", { [weak self] in self?.leave() })]
         let host = PinnedPictureHost(rootView: PinnedPictureView(model: model, menu: menu, edit: edit, close: { [weak self] in self?.leave() }))
         host.sizingOptions = []
         contentView = host
@@ -245,7 +245,7 @@ private final class PinnedPictureModel: ObservableObject {
 
 private struct PinnedPictureView: View {
     @ObservedObject var model: PinnedPictureModel
-    let menu: [(String, () -> Void)]
+    let menu: [(LocalizedStringResource, () -> Void)]
     let edit: () -> Void
     let close: () -> Void
 
@@ -271,12 +271,12 @@ private struct PinnedPictureView: View {
             .padding(PinnedPicture.room)
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Picture on top")
-            .accessibilityActions { ForEach(menu, id: \.0) { Button($0.0, action: $0.1) } }
+            .accessibilityActions { ForEach(menu, id: \.0.key) { Button($0.0, action: $0.1) } }
     }
 }
 
 private struct PinHandle: NSViewRepresentable {
-    let menu: [(String, () -> Void)]
+    let menu: [(LocalizedStringResource, () -> Void)]
     let open: () -> Void
     @Binding var isHovered: Bool
 
@@ -295,7 +295,7 @@ final class PinHandleView: NSView {
     typealias Corner = (x: CGFloat, y: CGFloat)
     fileprivate static let reach: CGFloat = 20
 
-    fileprivate var items: [(String, () -> Void)] = []
+    fileprivate var items: [(LocalizedStringResource, () -> Void)] = []
     fileprivate var open: () -> Void = {}
     fileprivate var onHover: (Bool) -> Void = { _ in }
     private var start: (pointer: NSPoint, frame: NSRect, corner: Corner?)?
@@ -372,12 +372,12 @@ final class QuickMenu: NSMenu, NSMenuDelegate {
     private let actions: [() -> Void]
     private let onOpen: (Bool) -> Void
 
-    init(_ items: [(String, () -> Void)], onOpen: @escaping (Bool) -> Void = { _ in }) {
+    init(_ items: [(LocalizedStringResource, () -> Void)], onOpen: @escaping (Bool) -> Void = { _ in }) {
         actions = items.map(\.1)
         self.onOpen = onOpen
         super.init(title: "")
         for (index, item) in items.enumerated() {
-            let entry = NSMenuItem(title: item.0, action: #selector(choose(_:)), keyEquivalent: "")
+            let entry = NSMenuItem(title: String(localized: item.0), action: #selector(choose(_:)), keyEquivalent: "")
             entry.target = self
             entry.tag = index
             addItem(entry)

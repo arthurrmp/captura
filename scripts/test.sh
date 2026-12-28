@@ -14,7 +14,8 @@ LOGS="$(mktemp -d)"
 
 run() {
   local log="$LOGS/$(echo "$*" | tr -cd 'a-zA-Z' | cut -c1-20)$RANDOM"
-  "$APP" "$@" > "$log" 2>&1 & local app=$!
+  # The checks compare English texts, also on a Mac in another language.
+  "$APP" -AppleLanguages '(en)' "$@" > "$log" 2>&1 & local app=$!
   # A part that is stuck says where, and does not hold up the others.
   ( for _ in $(seq 240); do sleep 1; kill -0 $app 2>/dev/null || exit; done
     sample $app 1 -file "$log.stuck" > /dev/null 2>&1; kill -9 $app ) &
@@ -45,6 +46,8 @@ run --preview-gallery "$LOGS/record-use" --only record-use &
 run --preview-gallery "$LOGS/zoom" --only zoom &
 run --preview-gallery "$LOGS/video-edit" --only video-edit &
 run --preview-gallery "$LOGS/video-time" --only video-time &
+run --preview-gallery "$LOGS/video-person" --only video-person &
+run --preview-gallery "$LOGS/lights" --only lights &
 run --preview-gallery "$LOGS/scroll" --only scroll &
 run --preview-gallery "$LOGS/card-use" --only card-use &
 run --preview-gallery "$LOGS/choose" --only aim,modes &
@@ -65,6 +68,7 @@ run --preview-gallery "$LOGS/card-real" --only card-real -saveDirectory "file://
   -copyToClipboardAfterCapture '<false/>' -autoSaveToFolder '<true/>' -openEditorAfterCapture '<false/>' &
 wait
 
+scripts/texts.py > "$LOGS/texts"; echo "$? texts in every language" >> "$LOGS/results"; grep -v '^All texts' "$LOGS/texts"
 grep -hE '^(PASS|FAIL)|Fatal error' "$LOGS"/test* "$LOGS"/preview* | sort | uniq -c | sort -k2 | sed 's/^ *[0-9]* //'
 echo
 sort -r "$LOGS/results" | awk '{ code = $1; $1 = ""; print (code == 0 ? "ok    " : "FAILED (exit " code ")") $0; bad += code != 0 } END { exit bad > 0 }'

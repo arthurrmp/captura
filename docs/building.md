@@ -25,6 +25,8 @@ Debug builds: launch with `--preview-editor`, `--preview-selection`, `--preview-
 
 `scripts/test.sh` builds and runs every self-test side by side. The screen has to be unlocked, and the recording tests need the Screen Recording permission.
 
+`scripts/texts.py` says which texts are not in every language yet. It reads what the last debug build found, and runs with the tests too.
+
 `scripts/speed.sh` measures how long things take and how much memory they need. Put another copy first to compare with it: `BASE=/path/Captura.app scripts/speed.sh editor`.
 
 ## Tech notes

@@ -183,11 +183,11 @@ final class SelectionOverlayView: NSView {
         // Everything here is painted: this is what VoiceOver reads.
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
-        setAccessibilityLabel(onWholeScreen == nil ? "Choose an area" : "Choose what to capture")
-        let shortcut = again.map { "Press \($0.keys) to \($0.record == nil ? "take" : "record") the whole screen at once. " } ?? ""
+        setAccessibilityLabel(onWholeScreen == nil ? String(localized: "Choose an area") : String(localized: "Choose what to capture"))
+        let shortcut = again.map { $0.record == nil ? String(localized: "Press \($0.keys) to take the whole screen at once.") : String(localized: "Press \($0.keys) to record the whole screen at once.") }
         setAccessibilityHelp(onWholeScreen == nil
-            ? "Drag over an area of the screen. Press Escape to cancel."
-            : "Drag over an area, or click a window. \(shortcut)Press Escape to cancel.")
+            ? String(localized: "Drag over an area of the screen. Press Escape to cancel.")
+            : [String(localized: "Drag over an area, or click a window."), shortcut, String(localized: "Press Escape to cancel.")].compactMap { $0 }.joined(separator: " "))
         let wholeScreen: (() -> Void)? = onWholeScreen == nil ? nil : { [weak self] in self?.pickWholeScreen() }
         let view = MessageHost(rootView: OverlayMessage(
             onWholeScreen: wholeScreen, again: again,
@@ -628,7 +628,7 @@ private struct OverlayMessage: View {
 /// A key and what it does. A click does the same.
 private struct MessageKey: View {
     let keys: String
-    let title: String
+    let title: LocalizedStringResource
     let action: () -> Void
     @State private var isHovered = false
 

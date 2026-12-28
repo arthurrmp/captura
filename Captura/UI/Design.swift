@@ -157,7 +157,7 @@ struct InkSwitch: ToggleStyle {
 
 /// A few options side by side; the chosen one is filled, and the fill slides.
 struct Choice<Value: Hashable>: View {
-    let label: String
+    let label: LocalizedStringResource
     let options: [(value: Value, title: String)]
     @Binding var selection: Value
     var height: CGFloat = 24
@@ -202,7 +202,7 @@ struct Choice<Value: Hashable>: View {
 
 /// A pop-up menu that looks like the quiet buttons next to it.
 struct InkMenu<Value: Hashable>: View {
-    let label: String
+    let label: LocalizedStringResource
     let options: [(value: Value, title: String)]
     @Binding var selection: Value
     /// On the button, when the words of the option are too long for it.
@@ -238,12 +238,12 @@ extension NSWindow {
     /// content view it resizes the window by itself, adds the title bar's
     /// height, and can loop until AppKit throws.
     @MainActor
-    static func captura(_ title: String, size: NSSize, style: NSWindow.StyleMask = [], hasToolbar: Bool = false, content: some View) -> NSWindow {
+    static func captura(_ title: LocalizedStringResource, size: NSSize, style: NSWindow.StyleMask = [], hasToolbar: Bool = false, content: some View) -> NSWindow {
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: style.union([.titled, .closable, .fullSizeContentView]), backing: .buffered, defer: false
         )
-        window.title = title
+        window.title = String(localized: title)
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         if hasToolbar {
@@ -386,7 +386,7 @@ enum Bar {
 /// Icon button for bars.
 struct BarIcon: View {
     let icon: String
-    let label: String
+    let label: LocalizedStringResource
     var keys: String?
     var size = Bar.control
     let action: () -> Void

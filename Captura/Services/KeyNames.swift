@@ -5,6 +5,8 @@ import Carbon
 /// are stored by position; a German or French keyboard has other letters
 /// there than an American one.
 enum KeyNames {
+    static let space = String(localized: "Space")
+
     /// For showing: the letter of the current keyboard, or nil for keys that
     /// have a symbol instead.
     static func printed(_ keyCode: UInt32) -> String? {

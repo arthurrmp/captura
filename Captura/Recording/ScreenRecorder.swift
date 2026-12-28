@@ -15,9 +15,9 @@ enum RecordingQuality: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .small: "Small"
-        case .balanced: "Balanced"
-        case .high: "Best"
+        case .small: String(localized: "Small")
+        case .balanced: String(localized: "Balanced")
+        case .high: String(localized: "Best")
         }
     }
 
@@ -78,9 +78,9 @@ enum RecordingError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .targetGone: "That window or display is no longer available."
-        case .noFrames: "macOS did not send any picture."
-        case .writer(let error): error?.localizedDescription ?? "The video file could not be written."
+        case .targetGone: String(localized: "That window or display is no longer available.")
+        case .noFrames: String(localized: "macOS did not send any picture.")
+        case .writer(let error): error?.localizedDescription ?? String(localized: "The video file could not be written.")
         }
     }
 }

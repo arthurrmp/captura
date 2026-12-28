@@ -143,7 +143,7 @@ enum Gallery {
 
     // MARK: - Windows
 
-    private static let settingsTabs = SettingsPage.allCases.map(\.title).map { $0.lowercased() }
+    private static let settingsTabs = SettingsPage.allCases.map { "\($0)" }
 
     private static func settings(_ state: AppState, tab: Int) -> NSWindow {
         PreferencesView.window(state, page: SettingsPage.allCases[tab])
@@ -2133,7 +2133,7 @@ enum Gallery {
         await wait(0.6)
         check("quiet for the first second", HUD.message == "Could not read the text")
         await wait(1)
-        check("then it says what it does", HUD.message == "Reading text", HUD.message)
+        check("then it says what it does", HUD.message == "Reading text\u{2026}", HUD.message)
         await picture("text-reading", around: bottomStrip(width: 520))
         _ = await slow.value
         check("and the text comes", HUD.message == "Copied 5 characters" && board.string(forType: .string) == "Hello", HUD.message)
@@ -2505,7 +2505,7 @@ enum Gallery {
         state.preferences.recordMicrophone = false
         for (index, reason) in [StopReason.windowClosed, .displayGone, .sleep, .diskFull, .unknown].enumerated() {
             guard let message = reason.message(saved: 760) else { continue }
-            HUD.show(icon: "stop.circle", message, duration: 20)
+            HUD.show(icon: "stop.circle", .plain(message), duration: 20)
             await wait(0.5)
             await picture("record-stopped-\(index + 1)", around: bottomStrip(width: 720))
         }

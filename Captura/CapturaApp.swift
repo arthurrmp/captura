@@ -384,7 +384,7 @@ final class AppState: ObservableObject {
     /// a cancel. If the permission is the reason, route to the permission step
     /// (grant, or relaunch when a fresh grant hasn't applied yet); otherwise
     /// it was a transient failure and that page would only mislead.
-    func captureFailed(_ error: Error?, _ message: String = "The picture could not be taken. Please try again") {
+    func captureFailed(_ error: Error?, _ message: LocalizedStringResource = "The picture could not be taken. Please try again") {
         request?.answer = .problem(.failed)
         Task {
             if await ScreenPermissions.isReason(for: error) {
@@ -443,7 +443,7 @@ final class AppState: ObservableObject {
             Clipboard.copy(image, of: document, options: preferences.clipboardOptions)
         }
         let card = CaptureCard.show(
-            image, isCopied: isCopied, isSaving: saving != nil, folder: preferences.saveDirectory.lastPathComponent,
+            image, isCopied: isCopied, isSaving: saving != nil, folder: preferences.saveDirectory.folderName,
             actions: .init(
                 edit: { [weak self] in self?.openFromHistory(item) },
                 copy: { [weak self] in self?.copy(item, made: made) },
@@ -472,7 +472,7 @@ final class AppState: ObservableObject {
         // Encoding a full-resolution capture is slow, keep it off the main thread.
         let data = await Task.detached(priority: .utility) { ImageEncoder.data(for: cgImage, pointSize: pointSize, options: options) }.value
         if let data, let url = await HistoryService.write(data, name, options.format, in: directory, isScreenshot: isScreenshot) { return url }
-        HUD.show(icon: "exclamationmark.triangle", "Could not save to \(directory.lastPathComponent)", duration: 3)
+        HUD.show(icon: "exclamationmark.triangle", "Could not save to \(directory.folderName)", duration: 3)
         return nil
     }
 
@@ -722,7 +722,7 @@ final class AppState: ObservableObject {
         let now = { [weak self] in self?.historyService.items.first { $0.url == url || zoom != nil && $0.zoom == zoom } ?? item }
         let card = CaptureCard.show(
             NSImage(cgImage: frame, size: NSSize(width: frame.width, height: frame.height)), isCopied: false, isSaving: false,
-            folder: url.deletingLastPathComponent().lastPathComponent, video: .init(file: url, seconds: seconds),
+            folder: url.deletingLastPathComponent().folderName, video: .init(file: url, seconds: seconds),
             actions: .init(
                 edit: { [weak self] in self?.openRecording(now().url, zoom: zoom) },
                 copy: { store.copy(now().url, zoom, to: Clipboard.pasteboard) },
@@ -1045,7 +1045,7 @@ final class AppState: ObservableObject {
             showOnboarding(at: OnboardingModel.permission)
         }
         if arguments.contains("--preview-hud") {
-            HUD.show(icon: "eyedropper.full", "#4A90D9 copied", swatch: .systemBlue, duration: 10)
+            HUD.show(icon: "eyedropper.full", "\("#4A90D9") copied", swatch: .systemBlue, duration: 10)
         }
 
         // `--capture-menubar <path>` captures the top strip of the main

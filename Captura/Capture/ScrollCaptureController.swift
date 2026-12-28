@@ -834,9 +834,9 @@ final class ScrollCaptureController {
         }
     }
 
-    static let fullMessage = "This is as long as one picture can be."
-    static let endMessage = "End of the page."
-    static let stoppedMessage = "Stopped. The picture is in Recents."
+    static let fullMessage: LocalizedStringResource = "This is as long as one picture can be."
+    static let endMessage: LocalizedStringResource = "End of the page."
+    static let stoppedMessage: LocalizedStringResource = "Stopped. The picture is in Recents."
 
     // MARK: - Auto-scroll (requires Accessibility)
 
@@ -904,7 +904,7 @@ final class ScrollCaptureController {
     private var hasContent: Bool { stitcher.map { $0.estimatedHeight > $0.height } ?? false }
 
     /// Done. `message` says why, when nobody pressed Done.
-    func finish(saying message: String? = nil) {
+    func finish(saying message: LocalizedStringResource? = nil) {
         end { [completion] picture in
             completion(picture)
             if let message { HUD.show(icon: "arrow.up.and.down.text.horizontal", message, duration: 3.5) }
@@ -953,7 +953,7 @@ final class ScrollCaptureController {
         }
     }
 
-    private func fail(_ message: String) {
+    private func fail(_ message: LocalizedStringResource) {
         HUD.show(icon: "exclamationmark.triangle", message)
         cancel()
     }
@@ -1136,14 +1136,20 @@ private final class ScrollCaptureModel: ObservableObject {
     @Published var preview: NSImage?
 
     /// The one line of words in the bar.
-    enum Line: String, CaseIterable {
-        case scroll = "Scroll down the page"
-        case scrolling = "Scrolling, move the pointer away to pause"
-        case paused = "Paused, move the pointer back to go on"
-        case waiting = "Waiting for the page"
-        case goingBack = "Lost the page, going back a little"
-        case lost = "Lost the page, scroll back a little"
-        case stopped = "The page stopped matching here. Everything above is saved."
+    enum Line: CaseIterable {
+        case scroll, scrolling, paused, waiting, goingBack, lost, stopped
+
+        var words: LocalizedStringResource {
+            switch self {
+            case .scroll: "Scroll down the page"
+            case .scrolling: "Scrolling, move the pointer away to pause"
+            case .paused: "Paused, move the pointer back to go on"
+            case .waiting: "Waiting for the page"
+            case .goingBack: "Lost the page, going back a little"
+            case .lost: "Lost the page, scroll back a little"
+            case .stopped: "The page stopped matching here. Everything above is saved."
+            }
+        }
 
         var isWarning: Bool { [.goingBack, .lost, .stopped].contains(self) }
     }
@@ -1222,7 +1228,7 @@ private struct ScrollControlPanel: View {
                 if model.line.isWarning {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.white)
                 }
-                Text(model.line.rawValue)
+                Text(model.line.words)
             }
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(.white)

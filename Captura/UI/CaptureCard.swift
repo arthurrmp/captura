@@ -89,7 +89,10 @@ final class CaptureCard {
     func follow(_ zoom: String) {
         jobs = ZoomStore.shared.$jobs.sink { [weak self] jobs in
             guard let self else { return }
-            let verb = model.isCopying ? "Copying" : "Saving", text = jobs[zoom].map { job in job.percent.map { "\(verb) \($0)%" } ?? "\(verb)\u{2026}" }
+            let isCopying = model.isCopying, text = jobs[zoom].map { job in
+                job.percent.map { isCopying ? String(localized: "Copying \($0)%") : String(localized: "Saving \($0)%") }
+                    ?? (isCopying ? String(localized: "Copying\u{2026}") : String(localized: "Saving\u{2026}"))
+            }
             guard model.working != text else { return }
             model.working = text
             // The store says what went wrong. Only this must not say the opposite.
@@ -143,7 +146,9 @@ final class CaptureCard {
         ))
         host.sizingOptions = []
         host.makeMenu = { [weak self] in
-            QuickMenu((video == nil ? [("Keep on top", { self?.keepOnTop() })] : []) + [("Move to the Trash", { self?.delete() })]) { self?.isBusy = $0 }
+            var items: [(LocalizedStringResource, () -> Void)] = [("Move to the Trash", { self?.delete() })]
+            if video == nil { items.insert(("Keep on top", { self?.keepOnTop() }), at: 0) }
+            return QuickMenu(items) { self?.isBusy = $0 }
         }
         panel.contentView = host
         // It never has the keyboard: nobody needs an order of its buttons.
@@ -409,9 +414,9 @@ final class CaptureCardModel: ObservableObject {
     /// What already happened, in words. The settings show it too.
     static func done(isCopied: Bool, isSaved: Bool) -> String? {
         switch (isCopied, isSaved) {
-        case (true, true): "Copied and saved"
-        case (true, false): "Copied"
-        case (false, true): "Saved"
+        case (true, true): String(localized: "Copied and saved")
+        case (true, false): String(localized: "Copied")
+        case (false, true): String(localized: "Saved")
         case (false, false): nil
         }
     }
@@ -435,7 +440,7 @@ private struct CaptureCardView: View {
     let keepOnTop: () -> Void
     let delete: () -> Void
     /// The name of the button under the pointer.
-    @State private var pointed: String?
+    @State private var pointed: LocalizedStringResource?
 
     var body: some View {
         ZStack {
@@ -445,7 +450,7 @@ private struct CaptureCardView: View {
                 .clipped()
             CardDragArea(picture: model.picture, click: edit, file: file, onDrag: onDrag, onEnter: onEnter)
             HStack {
-                if let working = model.working { CardBadge(text: working, icon: "hourglass") } else if model.isMissing { CardBadge(text: "Not saved", icon: "exclamationmark.triangle") } else if let done { CardBadge(text: done) }
+                if let working = model.working { CardBadge(text: working, icon: "hourglass") } else if model.isMissing { CardBadge(text: String(localized: "Not saved"), icon: "exclamationmark.triangle") } else if let done { CardBadge(text: done) }
                 Spacer(minLength: 0)
                 if let video = model.video { CardBadge(text: RecordingModel.clock(video.seconds.rounded()), icon: "video.fill") }
             }
@@ -478,7 +483,7 @@ private struct CaptureCardView: View {
     }
 
     private var isInFolder: Bool { model.savesItself && (model.isSaving || model.saved != nil) }
-    private var saveName: String { isInFolder ? "Show in Finder" : "Save to \(model.folder)" }
+    private var saveName: LocalizedStringResource { isInFolder ? "Show in Finder" : "Save to \(model.folder)" }
 
     private var controls: some View {
         ZStack {
@@ -504,7 +509,7 @@ private struct CaptureCardView: View {
     }
 
     /// Generous: just missing it would open the editor.
-    private func corner(_ place: Alignment, _ icon: String, _ label: String, _ action: @escaping () -> Void) -> some View {
+    private func corner(_ place: Alignment, _ icon: String, _ label: LocalizedStringResource, _ action: @escaping () -> Void) -> some View {
         CardButton(icon: icon, label: label, size: 28, reach: 8, isOnPicture: true, onPoint: { isInside in
             if isInside { pointed = label } else if pointed == label { pointed = nil }
         }, action: action)
@@ -530,7 +535,7 @@ struct CardBadge: View {
 
 struct CardButton: View {
     let icon: String
-    let label: String
+    let label: LocalizedStringResource
     var size = Bar.control
     /// How far around the circle a click still counts.
     var reach: CGFloat = 0

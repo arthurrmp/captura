@@ -33,9 +33,9 @@ enum PressedKeys {
     /// In words where the key has words on it: few people know the sign for Esc.
     private static let names: [Int: String] = {
         var names = [
-            kVK_Escape: "Esc", kVK_Return: "Return", kVK_ANSI_KeypadEnter: "Enter", kVK_Tab: "Tab", kVK_Space: "Space", kVK_Delete: "Delete", kVK_ForwardDelete: "\u{2326}",
+            kVK_Escape: "Esc", kVK_Return: String(localized: "Return"), kVK_ANSI_KeypadEnter: String(localized: "Enter"), kVK_Tab: String(localized: "Tab"), kVK_Space: KeyNames.space, kVK_Delete: String(localized: "Delete key", defaultValue: "Delete"), kVK_ForwardDelete: "\u{2326}",
             kVK_LeftArrow: "\u{2190}", kVK_RightArrow: "\u{2192}", kVK_UpArrow: "\u{2191}", kVK_DownArrow: "\u{2193}",
-            kVK_Home: "Home", kVK_End: "End", kVK_PageUp: "Page Up", kVK_PageDown: "Page Down",
+            kVK_Home: String(localized: "Home"), kVK_End: String(localized: "End"), kVK_PageUp: String(localized: "Page Up"), kVK_PageDown: String(localized: "Page Down"),
         ]
         for (index, code) in functions.enumerated() { names[code] = "F\(index + 1)" }
         return names

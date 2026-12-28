@@ -36,7 +36,7 @@ final class TypingView: NSTextView {
         storage.setAttributedString(NSAttributedString(string: text, attributes: look))
         insertionPointColor = caret
         selectedTextAttributes = [.backgroundColor: Design.hex(0x8A8F98, 0.45)]
-        setAccessibilityLabel("Text on the picture")
+        setAccessibilityLabel(String(localized: "Text on the picture"))
     }
 
     @available(*, unavailable)

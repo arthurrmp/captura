@@ -45,7 +45,19 @@ enum AnnotationTool: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     var displayName: String {
-        rawValue.capitalized
+        switch self {
+        case .arrow: String(localized: "Arrow")
+        case .line: String(localized: "Line")
+        case .rectangle: String(localized: "Rectangle")
+        case .ellipse: String(localized: "Ellipse")
+        case .pen: String(localized: "Pen")
+        case .text: String(localized: "Text")
+        case .blur: String(localized: "Blur")
+        case .highlight: String(localized: "Highlight")
+        case .spotlight: String(localized: "Spotlight")
+        case .magnifier: String(localized: "Magnifier")
+        case .number: String(localized: "Number")
+        }
     }
 
     var icon: String {

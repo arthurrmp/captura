@@ -119,8 +119,8 @@ final class RecordingController {
         }
         model.target = switch target {
         case .region(let region): AreaRules.label(region.rect.size)
-        case .screen: "Whole screen"
-        case .window: source ?? "Window"
+        case .screen: String(localized: "Whole screen")
+        case .window: source ?? String(localized: "Window")
         }
     }
 
@@ -218,7 +218,7 @@ final class RecordingController {
             AppState.debugLog("recording failed to start: \(error)")
             // Canceled meanwhile: nothing to say.
             guard RecordingController.active === self else { return }
-            if let known = (error as? RecordingError)?.errorDescription { return fail(known) }
+            if let known = (error as? RecordingError)?.errorDescription { return fail(.plain(known)) }
             close()
             AppState.current?.captureFailed(error, "Recording could not start. Please try again")
             return
@@ -342,7 +342,7 @@ final class RecordingController {
                 if zooms || recorder.settings.zooms || person != nil || !activity.keys.isEmpty, let zoom {
                     ZoomStore.shared.begin(zoom, file: file, zooms: zooms, closer: closer, keys: true)
                 }
-                if wasFilmed, person == nil || zoom == nil { problem = "The video is saved, but without the camera" }
+                if wasFilmed, person == nil || zoom == nil { problem = String(localized: "The video is saved, but without the camera") }
             } catch {
                 AppState.debugLog("finishing the recording failed: \(error)")
                 await ahead?.throwAway()
@@ -352,11 +352,11 @@ final class RecordingController {
                 saved = await RecordingFiles.recover(recorder.rawURL, in: folder, source: source)
                 if let file = saved { zoom = await ZoomStore.shared.addRecovered(file, RecordingFiles.face(of: recorder.rawURL), recorder.face) }
                 problem = if saved != nil { "" } else if FileManager.default.fileExists(atPath: recorder.rawURL.path) {
-                    "The recording could not be saved. Captura will try again when it restarts"
+                    String(localized: "The recording could not be saved. Captura will try again when it restarts")
                 } else if case RecordingError.noFrames = error {
-                    "There was nothing to save: no picture came from the screen"
+                    String(localized: "There was nothing to save: no picture came from the screen")
                 } else {
-                    "The recording could not be saved. What there was is in the Trash"
+                    String(localized: "The recording could not be saved. What there was is in the Trash")
                 }
             }
             hidePanels()
@@ -370,19 +370,19 @@ final class RecordingController {
                 let savedFolder = saved.deletingLastPathComponent()
                 let isElsewhere = savedFolder.standardizedFileURL != folder.standardizedFileURL
                 await onFinish(saved, zoom, reason.map { $0 != .person } ?? false)
-                if let message = reason?.message(saved: length, elsewhere: isElsewhere ? savedFolder.lastPathComponent : nil) {
-                    HUD.show(icon: "stop.circle", message, duration: 6, untilSeen: true)
+                if let message = reason?.message(saved: length, elsewhere: isElsewhere ? savedFolder.folderName : nil) {
+                    HUD.show(icon: "stop.circle", .plain(message), duration: 6, untilSeen: true)
                 } else if isElsewhere {
                     HUD.show(
                         icon: "folder.badge.questionmark",
-                        "\(folder.lastPathComponent) is not available. Saved in \(saved.deletingLastPathComponent().lastPathComponent)",
+                        "\(folder.folderName) is not available. Saved in \(savedFolder.folderName)",
                         duration: 6
                     )
                 } else if !problem.isEmpty {
-                    HUD.show(icon: "person.crop.circle", problem, duration: 5, untilSeen: true)
+                    HUD.show(icon: "person.crop.circle", .plain(problem), duration: 5, untilSeen: true)
                 }
             } else {
-                HUD.show(icon: "exclamationmark.triangle", problem, duration: 5, untilSeen: true)
+                HUD.show(icon: "exclamationmark.triangle", .plain(problem), duration: 5, untilSeen: true)
             }
             close()
         }
@@ -406,9 +406,9 @@ final class RecordingController {
                 await ahead?.throwAway()
                 _ = try? await recorder.stop()
                 closeCamera()
-                let films = [(recorder.rawURL, "deleted"), (await recorder.finishedFace(), "deleted, camera")].compactMap { film, words in film.map { ($0, words) } }
+                let films = [(recorder.rawURL, String(localized: "deleted")), (await recorder.finishedFace(), String(localized: "deleted, camera"))].compactMap { film, words in film.map { ($0, words) } }
                 _ = try? await NSWorkspace.shared.recycle(films.map { film, words in
-                    let named = RecordingFiles.unusedURL(RecordingFiles.workingDirectory, CaptureName.make(source, fallback: "Recording") + " (\(words))", "mov")
+                    let named = RecordingFiles.unusedURL(RecordingFiles.workingDirectory, CaptureName.make(source, fallback: String(localized: "Recording")) + " (\(words))", "mov")
                     return (try? FileManager.default.moveItem(at: film, to: named)) != nil ? named : film
                 })
                 close()
@@ -419,7 +419,7 @@ final class RecordingController {
         }
     }
 
-    private func fail(_ message: String) {
+    private func fail(_ message: LocalizedStringResource) {
         HUD.show(icon: "exclamationmark.triangle", message, duration: 4)
         close()
     }
@@ -539,7 +539,7 @@ final class RecordingController {
                 AppState.debugLog("changing the microphone failed: \(error)")
                 return microphone.lose(at: CACurrentMediaTime())
             }
-            microphone.news = next.isBuiltIn ? MicrophoneModel.switched : "Now using \(next.name)"
+            microphone.news = next.isBuiltIn ? MicrophoneModel.switched : String(localized: "Now using \(next.name)")
             // Only believe it when sound arrives.
             try? await Task.sleep(for: .seconds(6))
             guard microphoneInUse == next.id, Self.isRecording else { return }
@@ -636,7 +636,7 @@ final class RecordingController {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.imagePosition = .imageLeading
         item.button?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        item.button?.toolTip = "Stop and save the recording"
+        item.button?.toolTip = String(localized: "Stop and save the recording")
         item.button?.target = self
         item.button?.action = #selector(statusItemClicked)
         statusItem = item
@@ -648,7 +648,7 @@ final class RecordingController {
         statusItem?.button?.title = " " + RecordingModel.clock(model.elapsed)
         statusItem?.button?.image = NSImage(
             systemSymbolName: paused ? "pause.circle.fill" : "stop.circle.fill",
-            accessibilityDescription: paused ? "Recording paused" : "Recording"
+            accessibilityDescription: paused ? String(localized: "Recording paused") : String(localized: "Recording")
         )?.withSymbolConfiguration(.init(paletteColors: [.white, paused ? .systemGray : .systemRed]))
     }
 
@@ -717,7 +717,7 @@ final class RecordingController {
         guard let info, info[kCGWindowIsOnscreen as String] as? Bool == true,
               let bounds = info[kCGWindowBounds as String],
               let frame = CGRect(dictionaryRepresentation: bounds as! CFDictionary) else { return nil }
-        return (info[kCGWindowOwnerName as String] as? String ?? "Window", frame)
+        return (info[kCGWindowOwnerName as String] as? String ?? String(localized: "Window"), frame)
     }
 
     /// The big number goes where people are looking: on what gets recorded.
@@ -942,6 +942,7 @@ private struct RecordingBar: View {
         Button(action: onChangeTarget) {
             Text(model.target)
                 .font(.system(size: 12, weight: .medium).monospacedDigit())
+                .foregroundStyle(Design.ink)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(maxWidth: 140)
@@ -951,14 +952,14 @@ private struct RecordingBar: View {
         .hint("Choose something else")
         separator
         BarToggle(
-            on: "mic.fill", off: "mic.slash.fill", text: "Microphone", microphone: model.microphone, isOn: $preferences.recordMicrophone
+            on: "mic.fill", off: "mic.slash.fill", text: "Microphone", onWords: "Microphone on", offWords: "Microphone off", microphone: model.microphone, isOn: $preferences.recordMicrophone
         )
             .hint("Record your voice")
-        BarToggle(on: "person.crop.circle.fill", off: "person.crop.circle", text: "Camera", isOn: Binding(
+        BarToggle(on: "person.crop.circle.fill", off: "person.crop.circle", text: "Camera", onWords: "Camera on", offWords: "Camera off", isOn: Binding(
             get: { preferences.recordCamera }, set: { RecordingWishes.camera($0, preferences) }
         ))
             .hint("Show yourself in the video")
-        BarToggle(on: "speaker.wave.2.fill", off: "speaker.slash.fill", text: "Mac sound", isOn: $preferences.recordSystemAudio)
+        BarToggle(on: "speaker.wave.2.fill", off: "speaker.slash.fill", text: "Mac sound", onWords: "Mac sound on", offWords: "Mac sound off", isOn: $preferences.recordSystemAudio)
             .hint("Record what the Mac plays")
         separator
         Menu("Options") {
@@ -985,7 +986,7 @@ private struct RecordingBar: View {
         Button(action: onRecord) { Label("Record", systemImage: "circle.fill") }
             .buttonStyle(.ink(.live, height: Bar.control))
             .labelStyle(BarLabel())
-            .hint("Start recording", "Return")
+            .hint("Start recording", String(localized: "Return"))
     }
 
     @ViewBuilder private var countdown: some View {
@@ -1005,7 +1006,7 @@ private struct RecordingBar: View {
         TimelineView(.periodic(from: .now, by: 0.5)) { _ in
             HStack(spacing: 7) {
                 Circle().fill(paused ? .white : Design.live).frame(width: 9, height: 9)
-                Text((paused ? "Paused " : "") + RecordingModel.clock(model.elapsed))
+                Text(paused ? "Paused \(RecordingModel.clock(model.elapsed))" : .plain(RecordingModel.clock(model.elapsed)))
                     .font(.system(size: 14, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.white)
             }
@@ -1040,7 +1041,7 @@ private struct MicrophoneMenu: View {
 }
 
 private struct DeviceMenu: View {
-    let title: String
+    let title: LocalizedStringResource
     let devices: [Microphones.Device]
     @Binding var chosen: String
 
@@ -1071,7 +1072,7 @@ private struct MicrophoneState: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(model.line ?? "The microphone is on")
+        .accessibilityLabel(model.line.map { .plain($0) } ?? "The microphone is on")
     }
 }
 
@@ -1089,7 +1090,9 @@ private struct BarLabel: LabelStyle {
 private struct BarToggle: View {
     let on: String
     let off: String
-    let text: String
+    let text: LocalizedStringResource
+    /// Whole, because "on" is not the same word for everything in every language.
+    let onWords: LocalizedStringResource, offWords: LocalizedStringResource
     var microphone: MicrophoneModel?
     @Binding var isOn: Bool
     @State private var hovered = false
@@ -1102,7 +1105,7 @@ private struct BarToggle: View {
                 } else {
                     Image(systemName: isOn ? on : off).font(.system(size: 12, weight: .semibold))
                 }
-                Text("\(text) \(isOn ? "on" : "off")").font(.system(size: 12, weight: .medium))
+                Text(isOn ? onWords : offWords).font(.system(size: 12, weight: .medium))
             }
             .foregroundStyle(.white.opacity(isOn ? 1 : 0.85))
             .padding(.horizontal, 10)

@@ -86,6 +86,8 @@ Move yourself to another corner, or cut yourself out. Then remove what nobody ne
 2. Move Captura to your Applications folder and open it. It lives in the menu bar.
 3. When Captura asks for Screen Recording, turn it on in System Settings and let Captura reopen.
 
+It speaks English, German, French, Spanish, Portuguese, Japanese and Chinese, and follows the language of your Mac.
+
 Captura looks for a new version once a day and tells you in its menu. You decide when to install it.
 
 ## Shortcuts

@@ -8,10 +8,10 @@ enum SettingsPage: Int, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .general: "General"
-        case .screenshots: "Screenshots"
-        case .recording: "Recording"
-        case .shortcuts: "Shortcuts"
+        case .general: String(localized: "General")
+        case .screenshots: String(localized: "Screenshots")
+        case .recording: String(localized: "Recording")
+        case .shortcuts: String(localized: "Shortcuts")
         }
     }
 
@@ -74,7 +74,10 @@ struct PreferencesView: View {
                             Image(systemName: item.icon)
                                 .font(.system(size: 14, weight: .medium))
                                 .frame(width: 18)
-                            Text(item.title).font(.system(size: 13, weight: item == page ? .semibold : .medium))
+                            Text(item.title)
+                                .font(.system(size: 13, weight: item == page ? .semibold : .medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
                             Spacer(minLength: 0)
                         }
                         .padding(.horizontal, 11)
@@ -142,8 +145,8 @@ private struct SettingsScroll<Stage: View, Content: View>: View {
 }
 
 private struct SettingsGroup<Content: View>: View {
-    let title: String
-    var detail: String?
+    let title: LocalizedStringResource
+    var detail: LocalizedStringResource?
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -168,8 +171,8 @@ private struct SettingsGroup<Content: View>: View {
 }
 
 private struct RowText: View {
-    let title: String
-    var detail: String?
+    let title: LocalizedStringResource
+    var detail: LocalizedStringResource?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -185,8 +188,8 @@ private struct RowText: View {
 }
 
 private struct SettingsRow<Control: View>: View {
-    let title: String
-    var detail: String?
+    let title: LocalizedStringResource
+    var detail: LocalizedStringResource?
     @ViewBuilder let control: Control
 
     var body: some View {
@@ -201,8 +204,8 @@ private struct SettingsRow<Control: View>: View {
 }
 
 private struct SwitchRow: View {
-    let title: String
-    var detail: String?
+    let title: LocalizedStringResource
+    var detail: LocalizedStringResource?
     @Binding var isOn: Bool
 
     var body: some View {
@@ -229,7 +232,7 @@ private struct GeneralPage: View {
     private static let otherModel = "\u{2026}"
 
     private static let languages = [
-        ("auto", "The language of this Mac"), ("en", "English"), ("pt-BR", "Portugu\u{00EA}s (Brasil)"),
+        ("auto", String(localized: "The language of this Mac")), ("en", "English"), ("pt-BR", "Portugu\u{00EA}s (Brasil)"),
         ("es", "Espa\u{00F1}ol"), ("fr", "Fran\u{00E7}ais"), ("de", "Deutsch"), ("it", "Italiano"),
         ("ja", "\u{65E5}\u{672C}\u{8A9E}"), ("ko", "\u{D55C}\u{AD6D}\u{C5B4}"), ("zh-Hans", "\u{4E2D}\u{6587}"),
     ].map { (value: $0.0, title: $0.1) }
@@ -258,7 +261,7 @@ private struct GeneralPage: View {
                 }
             }
             SettingsGroup(title: "Files") {
-                SettingsRow(title: "Save to", detail: folder) {
+                SettingsRow(title: "Save to", detail: .plain(preferences.saveDirectory.folderPath)) {
                     Button("Change\u{2026}", action: chooseFolder).buttonStyle(.quiet)
                 }
                 SwitchRow(
@@ -285,7 +288,7 @@ private struct GeneralPage: View {
                             }
                     }
                     SettingsRow(title: "AI model", detail: prices.price(of: kept.model, kept.service).map { "About \($0) per change" }) {
-                        InkMenu(label: "AI model", options: key.options + [(Self.otherModel, "Other\u{2026}")], selection: Binding { key.choice } set: { id in
+                        InkMenu(label: "AI model", options: key.options + [(Self.otherModel, String(localized: "Other\u{2026}"))], selection: Binding { key.choice } set: { id in
                             guard id == Self.otherModel else { return key.choice = id }
                             (modelName, asksForModel) = ("", true)
                         })
@@ -309,19 +312,14 @@ private struct GeneralPage: View {
 
     private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "" }
 
-    private var lastCheck: String? {
-        updates.lastCheck.map { "Last checked \($0.formatted(.relative(presentation: .named)))" }
+    private var lastCheck: LocalizedStringResource? {
+        updates.lastCheck.map { "Last checked \($0.formatted(Date.RelativeFormatStyle(presentation: .named, locale: .words)))" }
     }
 
-    private var used: String? {
+    private var used: LocalizedStringResource? {
         guard usedBytes > 0 else { return nil }
         func size(_ bytes: Int) -> String { ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file) }
         return "\(size(usedBytes)) of \(size(appState.historyService.mostBytes))"
-    }
-
-    private var folder: String {
-        let path = (preferences.saveDirectory.path as NSString).abbreviatingWithTildeInPath
-        return path.hasPrefix("~/") ? String(path.dropFirst(2)) : path
     }
 
     private func chooseFolder() {
@@ -331,7 +329,7 @@ private struct GeneralPage: View {
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
         panel.directoryURL = preferences.saveDirectory
-        panel.prompt = "Save here"
+        panel.prompt = String(localized: "Save here")
         if panel.runModal() == .OK, let url = panel.url {
             preferences.saveDirectory = url
         }
@@ -457,21 +455,21 @@ struct ShortcutAction: Identifiable {
 
     /// The one that leads to everything.
     static let main = ShortcutAction(
-        title: "Capture", icon: "camera",
-        detail: "Press it again for the whole screen.", path: \.areaHotkey
+        title: String(localized: "Capture"), icon: "camera",
+        detail: String(localized: "Press it again for the whole screen."), path: \.areaHotkey
     )
     /// The same as the main one. Only for who has keys for it from before.
-    static let window = ShortcutAction(title: "Window", icon: "macwindow", path: \.windowHotkey)
+    static let window = ShortcutAction(title: String(localized: "Window"), icon: "macwindow", path: \.windowHotkey)
     static let more = [
-        ShortcutAction(title: "Whole screen", icon: "display", path: \.fullscreenHotkey),
-        ShortcutAction(title: "Scrolling page", icon: "arrow.up.and.down.text.horizontal", path: \.scrollCaptureHotkey),
-        ShortcutAction(title: "The same area again", icon: "arrow.counterclockwise", path: \.repeatLastHotkey),
-        ShortcutAction(title: "Edit the last screenshot", icon: "pencil", path: \.editLastHotkey),
+        ShortcutAction(title: String(localized: "Whole screen"), icon: "display", path: \.fullscreenHotkey),
+        ShortcutAction(title: String(localized: "Scrolling page"), icon: "arrow.up.and.down.text.horizontal", path: \.scrollCaptureHotkey),
+        ShortcutAction(title: String(localized: "The same area again"), icon: "arrow.counterclockwise", path: \.repeatLastHotkey),
+        ShortcutAction(title: String(localized: "Edit the last screenshot"), icon: "pencil", path: \.editLastHotkey),
     ]
     static let tools = [
-        ShortcutAction(title: "Record the screen", icon: "video", path: \.recordHotkey),
-        ShortcutAction(title: "Copy text from the screen", icon: "text.viewfinder", path: \.ocrCaptureHotkey),
-        ShortcutAction(title: "Pick a color", icon: "eyedropper", path: \.colorPickerHotkey),
+        ShortcutAction(title: String(localized: "Record the screen"), icon: "video", path: \.recordHotkey),
+        ShortcutAction(title: String(localized: "Copy text from the screen"), icon: "text.viewfinder", path: \.ocrCaptureHotkey),
+        ShortcutAction(title: String(localized: "Pick a color"), icon: "eyedropper", path: \.colorPickerHotkey),
     ]
     static let all = [main, window] + more + tools
 }
@@ -500,7 +498,7 @@ private struct ShortcutsPage: View {
                         button: "Use \u{21E7}\u{2318}S", isMain: true, action: preferences.useOneShortcut
                     )
                 }
-                SettingsGroup(title: "Main shortcut", detail: preferences.canUseOneShortcut ? "Click the keys to change them." : preferences.mainShortcutAdvice) { row(.main) }
+                SettingsGroup(title: "Main shortcut", detail: preferences.canUseOneShortcut ? "Click the keys to change them." : .plain(preferences.mainShortcutAdvice)) { row(.main) }
                 SettingsGroup(title: "Extra shortcuts") {
                     if preferences.windowHotkey != nil { row(.window) }
                     ForEach(ShortcutAction.more + ShortcutAction.tools) { row($0) }
@@ -562,7 +560,7 @@ struct ShortcutConflictNote: View {
             if !conflicts.isEmpty {
                 note(
                     "exclamationmark.triangle.fill", "macOS also uses \(names(conflicts.map(\.combo))) for screenshots",
-                    "One press starts both. Turn off the macOS \(conflicts.count == 1 ? "one" : "ones")?", "Turn off"
+                    conflicts.count == 1 ? "One press starts both. Turn off the macOS one?" : "One press starts both. Turn off the macOS ones?", "Turn off", isMain: true
                 ) {
                     fixed = conflicts.map(\.combo)
                     SystemShortcuts.turnOff(conflicts)
@@ -572,7 +570,7 @@ struct ShortcutConflictNote: View {
             if !others.isEmpty {
                 note(
                     "exclamationmark.triangle.fill", "macOS also uses \(names(others))",
-                    "One press starts both. Choose other keys, or turn off the macOS \(others.count == 1 ? "one" : "ones").", "Open System Settings"
+                    others.count == 1 ? "One press starts both. Choose other keys, or turn off the macOS one." : "One press starts both. Choose other keys, or turn off the macOS ones.", "Open System Settings"
                 ) {
                     URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension?Shortcuts").map { _ = NSWorkspace.shared.open($0) }
                 }
@@ -580,7 +578,7 @@ struct ShortcutConflictNote: View {
             if conflicts.isEmpty, !solved.isEmpty {
                 note(
                     "checkmark.circle.fill", "Only Captura answers to \(names(solved)) now",
-                    "You can turn the macOS \(solved.count == 1 ? "shortcut" : "shortcuts") on again in System Settings, under Keyboard."
+                    solved.count == 1 ? "You can turn the macOS shortcut on again in System Settings, under Keyboard." : "You can turn the macOS shortcuts on again in System Settings, under Keyboard."
                 )
             }
         }
@@ -589,12 +587,12 @@ struct ShortcutConflictNote: View {
     }
 
     private func names(_ combos: [HotkeyCombo]) -> String {
-        combos.map(\.displayString).formatted(.list(type: .and).locale(Locale(identifier: "en")))
+        combos.map(\.displayString).formatted(.list(type: .and).locale(.words))
     }
 
-    private func note(_ icon: String, _ title: String, _ detail: String, _ button: String? = nil, _ action: @escaping () -> Void = {}) -> some View {
+    private func note(_ icon: String, _ title: LocalizedStringResource, _ detail: LocalizedStringResource, _ button: LocalizedStringResource? = nil, isMain: Bool = false, _ action: @escaping () -> Void = {}) -> some View {
         // One filled button: the thing most people do next is choosing other keys.
-        SettingsNote(icon: icon, title: title, detail: detail, button: button, isMain: button == "Turn off", action: action)
+        SettingsNote(icon: icon, title: title, detail: detail, button: button, isMain: isMain, action: action)
             .onAppear(perform: onShown)
     }
 }
@@ -602,9 +600,9 @@ struct ShortcutConflictNote: View {
 /// Something to know, above the settings it is about.
 private struct SettingsNote: View {
     let icon: String
-    let title: String
-    let detail: String
-    var button: String?
+    let title: LocalizedStringResource
+    let detail: LocalizedStringResource
+    var button: LocalizedStringResource?
     var isMain = false
     var action: () -> Void = {}
 

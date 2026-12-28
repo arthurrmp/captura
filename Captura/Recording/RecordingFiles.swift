@@ -65,7 +65,7 @@ enum RecordingFiles {
     static func finish(raw: URL, in wanted: URL, source: String? = nil, date: Date = Date()) async throws -> URL {
         let manager = FileManager.default
         let directory = try usableFolder(wanted)
-        let name = CaptureName.make(source, fallback: "Recording", date: date)
+        let name = CaptureName.make(source, fallback: String(localized: "Recording"), date: date)
         let size = (try? manager.attributesOfItem(atPath: raw.path)[.size] as? Int64) ?? 0
         let temporary = raw.deletingPathExtension().appendingPathExtension("mp4")
         try? manager.removeItem(at: temporary)

@@ -49,7 +49,7 @@ final class RecordingEditor: ObservableObject {
     @Published private(set) var zooms: Bool
     @Published private(set) var closer: Double
     /// In words, when there is nothing to zoom in on.
-    @Published private(set) var whyNoZoom: String?
+    @Published private(set) var whyNoZoom: LocalizedStringResource?
     /// Older recordings do not know their clicks.
     var knowsClicks: Bool { entry.knowsClicks }
     /// With the zoom, also while it is off.
@@ -320,8 +320,9 @@ final class RecordingEditor: ObservableObject {
 
     private func found(_ way: ZoomCamera, isTooSmall: Bool) {
         camera = way
-        let why = !camera.steps.isEmpty ? nil : isTooSmall
-            ? canvas.filmCrop == nil ? "This video is too small to zoom in" : "This part is too small to zoom in" : "Nothing to zoom in on here"
+        let reason: LocalizedStringResource = !isTooSmall ? "Nothing to zoom in on here"
+            : canvas.filmCrop == nil ? "This video is too small to zoom in" : "This part is too small to zoom in"
+        let why = camera.steps.isEmpty ? reason : nil
         if whyNoZoom != why { whyNoZoom = why }
         // The slider shows it at once; everything else goes there softly.
         if isPulling { change = nil }
@@ -981,7 +982,7 @@ private struct Tools: View {
 private struct PaceButton<Words: View>: View {
     @ObservedObject var editor: RecordingEditor
     let speed: Double
-    let hint: String
+    let hint: LocalizedStringResource
     let keys: String
     @ViewBuilder let words: Words
 

@@ -5,8 +5,9 @@ import Foundation
 /// the same on every Mac, whatever its calendar or language.
 enum CaptureName {
     /// `source` is the app it shows most of; nil when that is not clear.
-    static func make(_ source: String?, fallback: String = "Screenshot", date: Date = Date()) -> String {
-        "\(source.flatMap(clean) ?? fallback) \(timestamp(date))"
+    static func make(_ source: String?, fallback: String = String(localized: "Screenshot"), date: Date = Date()) -> String {
+        let words = source.flatMap(clean) ?? fallback, parts = timestamp(date).split(separator: " ").map(String.init)
+        return String(localized: "\(words) \(parts[0]) at \(parts[1])", comment: "The name of a new file: Safari 2026-12-24 at 14.05.12")
     }
 
     static func timestamp(_ date: Date) -> String { formatter.string(from: date) }
@@ -14,7 +15,7 @@ enum CaptureName {
     private static let formatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
         return formatter
     }()
 

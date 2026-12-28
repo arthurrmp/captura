@@ -1001,7 +1001,7 @@ final class EditorWindowController: NSWindowController {
             let isDone = step.kind == .delete ? !canvasView.removeAnnotations(ids: Set(marks.map(\.id))).isEmpty : canvasView.restyle(marks, color: step.shade.color, by: step.size.factor)
             guard isDone else { isComplete = false; continue }
             undos += 1
-            said.append("\(marks.count) \(marks.count == 1 ? "mark" : "marks") \(step.kind == .delete ? "removed" : "changed")")
+            said.append(step.kind == .delete ? String(localized: "\(marks.count) marks removed") : String(localized: "\(marks.count) marks changed"))
         }
         // What goes around something comes first: the rest stays out of it.
         func isAround(_ job: MarkWords.Job) -> Bool { job.step.kind == .box || job.step.kind == .circle }
@@ -1019,7 +1019,7 @@ final class EditorWindowController: NSWindowController {
             case .copy:
                 guard !job.words.isEmpty else { isComplete = false; continue }
                 Clipboard.copy(job.words)
-                said.append("Copied \(job.words.count) characters")
+                said.append(String(localized: "Copied \(job.words.count) characters"))
             default: if !maker.add(job) { isComplete = false }
             }
         }
@@ -1035,21 +1035,21 @@ final class EditorWindowController: NSWindowController {
             applyCrop()
             if tool != .crop { state.tool = tool }
             undos += 1
-            said.append("Cropped")
+            said.append(String(localized: "Cropped"))
         }
         let hasNewBackground = state.background != background || state.backgroundPadding != padding
-        if hasNewBackground { said.append(state.background == .none ? "Background removed" : "Background changed") }
+        if hasNewBackground { said.append(state.background == .none ? String(localized: "Background removed") : String(localized: "Background changed")) }
         said += MarkWords.said(maker.added)
         guard !said.isEmpty || !later.isEmpty || !wishes.isEmpty else {
             return state.showToast(icon: "text.magnifyingglass", "Found nothing like this", seconds: 6, action: .init(title: "Try again") { [weak self] in
                 if self?.state.askShown == false { self?.askForChange() }
             })
         }
-        if !isComplete { said.append("Not everything was found") }
+        if !isComplete { said.append(String(localized: "Not everything was found")) }
         state.askWords = ""
         Haptics.tap()
         if !said.isEmpty {
-            state.showToast(icon: "sparkles", said.joined(separator: ". "), seconds: 8, action: undos == 0 && !hasNewBackground ? nil : .init(title: Self.undo) { [weak self] in
+            state.showToast(icon: "sparkles", .plain(said.joined(separator: String(localized: ". "))), seconds: 8, action: undos == 0 && !hasNewBackground ? nil : .init(title: .plain(Self.undo)) { [weak self] in
                 guard let self else { return }
                 for _ in 0..<undos { canvasView.performUndo() }
                 if hasNewBackground { show(background, padding: padding) }
@@ -1192,7 +1192,7 @@ final class EditorWindowController: NSWindowController {
         state.askWords = ""
         canvasView.replace(with: picture, hasShadow: hasShadow)
         Haptics.tap()
-        state.showToast(icon: "sparkles", "Changed", seconds: 8, action: .init(title: Self.undo) { [weak self] in
+        state.showToast(icon: "sparkles", "Changed", seconds: 8, action: .init(title: .plain(Self.undo)) { [weak self] in
             guard let self, canvasView.canUndoJoin else { return }
             canvasView.performUndo()
             state.showToast(icon: "arrow.uturn.backward", "The old picture is back")
@@ -1220,7 +1220,7 @@ final class EditorWindowController: NSWindowController {
         state.addition = Self.stopped
         DispatchQueue.main.async { [state] in state.addition = nil }
     }
-    private static let stopped = "The change with AI was stopped"
+    private static let stopped: LocalizedStringResource = "The change with AI was stopped"
 
     private func replace(_ model: PictureAI.Model, of service: PictureAI.Service) async {
         state.showToast(icon: EditorState.Toast.busy, "\(service.name) does not have \(model.shortTitle) any more\u{2026}", stays: true)
@@ -1233,25 +1233,26 @@ final class EditorWindowController: NSWindowController {
 
     private func changeFailed(_ problem: PictureAI.Problem, _ service: PictureAI.Service) {
         let name = service.name
-        func say(_ message: String, _ title: String? = nil, _ run: @escaping @MainActor () -> Void = {}) {
+        func say(_ message: LocalizedStringResource, _ title: LocalizedStringResource? = nil, _ run: @escaping @MainActor () -> Void = {}) {
             state.showToast(icon: "exclamationmark.triangle", message, seconds: title == nil ? 6 : 12, action: title.map { .init(title: $0, run: run) })
         }
         /// The words are still there.
-        func again(_ message: String) { say(message, "Try again") { [weak self] in if self?.state.askShown == false { self?.askForChange() } } }
-        func newKey(_ message: String) { say(message, "New key") { [state] in state.asksForKey = true } }
+        func again(_ message: LocalizedStringResource) { say(message, "Try again") { [weak self] in if self?.state.askShown == false { self?.askForChange() } } }
+        func newKey(_ message: LocalizedStringResource) { say(message, "New key") { [state] in state.asksForKey = true } }
         switch problem {
         case .offline: again("Could not reach \(name)")
         case .slow: again("\(name) took too long")
         case .busy: again("\(name) is busy")
         case .wrongKey: newKey("\(name) does not accept the key")
         case .noKey: newKey("Could not read your key")
-        case .noCredit: say(service == .google ? "\(name) needs a payment method" : "There is no credit at \(name)", service == .google ? "Set up payment" : "Add credit") { NSWorkspace.shared.open(service.accountPage) }
+        case .noCredit where service == .google: say("\(name) needs a payment method", "Set up payment") { NSWorkspace.shared.open(service.accountPage) }
+        case .noCredit: say("There is no credit at \(name)", "Add credit") { NSWorkspace.shared.open(service.accountPage) }
         case .notVerified: say("\(name) wants to know who you are first", "Open \(name)") { NSWorkspace.shared.open(service.verifyPage) }
         case .refused: again("\(name) refused this change")
         case .noPicture: again("\(name) sent no picture back")
         case .modelGone, .noModel, .noList: say("\(name) has no model for this now")
         case .tooLong: say("This picture is too long")
-        case .other(let words), .unfit(let words): again(words.isEmpty ? "The picture could not be changed" : "\(name) says: \(words.prefix(110))")
+        case .other(let words), .unfit(let words): again(words.isEmpty ? "The picture could not be changed" : "\(name) says: \(String(words.prefix(110)))")
         }
     }
 
@@ -1372,7 +1373,7 @@ final class EditorWindowController: NSWindowController {
         }
     }
 
-    static func whyNotTranslated(_ error: Error, _ texts: [String], to target: Locale.Language?) -> String {
+    static func whyNotTranslated(_ error: Error, _ texts: [String], to target: Locale.Language?) -> LocalizedStringResource {
         switch error {
         case is CancellationError, TranslationError.alreadyCancelled: return "Canceled"
         case TranslationError.notInstalled: return "These languages are not on this Mac yet"
@@ -1381,7 +1382,7 @@ final class EditorWindowController: NSWindowController {
             let recognizer = NLLanguageRecognizer()
             recognizer.processString(texts.joined(separator: "\n"))
             if let code = target?.languageCode?.identifier, recognizer.dominantLanguage?.rawValue.hasPrefix(code) == true {
-                return "This text is already in \(Locale(identifier: "en").localizedString(forLanguageCode: code) ?? "this language")"
+                return Locale.words.localizedString(forLanguageCode: code).map { "This text is already in \($0)" } ?? "This text is already in this language"
             }
             return "This Mac cannot translate between these languages"
         default: return "Could not translate. Please try again"
@@ -1465,7 +1466,7 @@ final class EditorWindowController: NSWindowController {
         guard let lift, let found = known.object(forKey: lift.original)?.things else { return }
         restoreBackground()
         let places = found.places(on: lift.original.size)
-        let targets = found.all.indices.map { EditorCanvasView.PickTarget(rect: places[$0], mask: found.whole($0), label: "Person or thing \($0 + 1)") }
+        let targets = found.all.indices.map { EditorCanvasView.PickTarget(rect: places[$0], mask: found.whole($0), label: String(localized: "Person or thing \($0 + 1)")) }
         canvasView.enterPicking(targets, allowsMultiple: true, initialSelection: lift.chosen) { [weak self] chosen in
             guard let self else { return }
             Task { await self.cutOut(chosen, of: found, from: lift.original) }
@@ -1474,8 +1475,8 @@ final class EditorWindowController: NSWindowController {
         askWhatStays("Click what should stay or go")
     }
 
-    private func askWhatStays(_ message: String) {
-        state.showToast(icon: "hand.tap", message, stays: true, action: .init(title: Self.done) { [weak self] in self?.finishChoosing() })
+    private func askWhatStays(_ message: LocalizedStringResource) {
+        state.showToast(icon: "hand.tap", message, stays: true, action: .init(title: .plain(Self.done)) { [weak self] in self?.finishChoosing() })
     }
 
     private func finishChoosing() {
@@ -1505,7 +1506,7 @@ final class EditorWindowController: NSWindowController {
         guard found.all.count > 1 else { return state.showToast(icon: "person.and.background.dotted", "Background removed. \u{2318}U brings it back", seconds: 4) }
         state.showToast(
             icon: "person.and.background.dotted",
-            "Background removed. " + (chosen.count == found.all.count ? "All \(chosen.count) things stay" : "\(chosen.count) of \(found.all.count) things \(chosen.count == 1 ? "stays" : "stay")"),
+            chosen.count == found.all.count ? "Background removed. All \(chosen.count) things stay" : "Background removed. \(chosen.count) of \(String(found.all.count)) things stay",
             seconds: 10, action: .init(title: "Choose which") { [weak self] in self?.chooseSubjects() }
         )
     }
@@ -1513,7 +1514,7 @@ final class EditorWindowController: NSWindowController {
     private var isLifting = false
     /// Choosing between people and things, not between QR codes.
     private var isChoosing = false
-    private static let done = "Done", undo = "Undo"
+    private static let done = String(localized: "Done"), undo = String(localized: "Undo")
 
     private func liftFailed() {
         state.showToast(icon: "exclamationmark.triangle", "The background could not be removed. Please try again")
@@ -1637,7 +1638,7 @@ final class EditorWindowController: NSWindowController {
         Haptics.tap()
         state.tool = .annotate(.arrow)
         let size = canvasView.image.size
-        state.showToast(icon: "crop", "Cropped to \(Int(size.width)) × \(Int(size.height))")
+        state.showToast(icon: "crop", "Cropped to \(Int(size.width)) \u{00D7} \(Int(size.height))")
     }
 
 
@@ -1752,7 +1753,7 @@ final class EditorWindowController: NSWindowController {
             case .failure(let error):
                 let alert = NSAlert()
                 alert.alertStyle = .warning
-                alert.messageText = "The picture could not be saved"
+                alert.messageText = String(localized: "The picture could not be saved")
                 alert.informativeText = error.localizedDescription
                 alert.runModal()
             }
@@ -1800,7 +1801,7 @@ final class EditorWindowController: NSWindowController {
             let slow = Task { [state] in
                 try await Task.sleep(for: .seconds(1))
                 try Task.checkCancellation()
-                state.showToast(icon: "text.viewfinder", "Reading text", stays: true)
+                state.showToast(icon: "text.viewfinder", "Reading text\u{2026}", stays: true)
             }
             let picture = canvasView.coveredImage()
             let blocks = await withTaskCancellationHandler { try? await ocrService.lines(in: picture) } onCancel: { slow.cancel() }

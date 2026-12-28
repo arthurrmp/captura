@@ -54,19 +54,23 @@ struct StopRecordingIntent: AppIntent {
     }
 }
 
-enum ShortcutProblem: String, Error, CustomLocalizedStringResourceConvertible {
-    case canceled = "You canceled, so there is nothing to give back."
-    case other = "You chose something else, so there is nothing to give back."
-    case busy = "Captura is busy. Finish that first and try again."
-    case failed = "The picture could not be taken. Please try again."
-    case noPermission = "Captura may not see the screen yet. Allow it in the window of Captura and try again."
-    case noArea = "There is no earlier area yet. Take a screenshot of an area once, then this works."
-    case noText = "There is no text in that area."
-    case unreadable = "The text could not be read. Please try again."
-    case recording = "Captura is already recording."
-    case notRecording = "Captura is not recording."
+enum ShortcutProblem: Error, CustomLocalizedStringResourceConvertible {
+    case canceled, other, busy, failed, noPermission, noArea, noText, unreadable, recording, notRecording
 
-    var localizedStringResource: LocalizedStringResource { LocalizedStringResource(stringLiteral: rawValue) }
+    var localizedStringResource: LocalizedStringResource {
+        switch self {
+        case .canceled: "You canceled, so there is nothing to give back."
+        case .other: "You chose something else, so there is nothing to give back."
+        case .busy: "Captura is busy. Finish that first and try again."
+        case .failed: "The picture could not be taken. Please try again."
+        case .noPermission: "Captura may not see the screen yet. Allow it in the window of Captura and try again."
+        case .noArea: "There is no earlier area yet. Take a screenshot of an area once, then this works."
+        case .noText: "There is no text in that area."
+        case .unreadable: "The text could not be read. Please try again."
+        case .recording: "Captura is already recording."
+        case .notRecording: "Captura is not recording."
+        }
+    }
 }
 
 /// Somebody waits for what comes out of a capture.

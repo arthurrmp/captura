@@ -1382,7 +1382,7 @@ final class EditorCanvasView: NSView {
     }
 
     private func drawStrokeWidthLabel(for annotation: Annotation) {
-        let text = "\(Int(annotation.strokeWidth)) pt"
+        let text = String(localized: "\(Int(annotation.strokeWidth)) pt")
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
             .foregroundColor: NSColor.white,
@@ -2219,7 +2219,7 @@ final class EditorCanvasView: NSView {
         ring.lineWidth = controlUnit
         ring.stroke()
         let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13 * controlUnit, weight: .medium), .foregroundColor: NSColor.white]
-        let title = "Whole video" as NSString, size = title.size(withAttributes: attrs)
+        let title = String(localized: "Whole video") as NSString, size = title.size(withAttributes: attrs)
         title.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2), withAttributes: attrs)
     }
 
@@ -2261,7 +2261,7 @@ final class EditorCanvasView: NSView {
         applyRing.lineWidth = 1
         applyRing.stroke()
 
-        let title = "Crop"
+        let title = String(localized: "Crop")
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 13 * unit, weight: .semibold),
             .foregroundColor: Design.hex(0x17181B),
@@ -2590,7 +2590,7 @@ final class EditorCanvasView: NSView {
         ctx.setFillColor(Design.hex(0x17181B, 0.5).cgColor)
         ctx.fillPath()
         OverlayLabel.frame(around: shown)
-        if shown.width >= 100, shown.height >= 40 { OverlayLabel.draw([.text("Add here")], center: CGPoint(x: shown.midX, y: shown.midY)) }
+        if shown.width >= 100, shown.height >= 40 { OverlayLabel.draw([.text(String(localized: "Add here"))], center: CGPoint(x: shown.midX, y: shown.midY)) }
     }
 
     // MARK: - Tool Mode

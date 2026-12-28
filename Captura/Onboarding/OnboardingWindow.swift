@@ -136,7 +136,7 @@ struct OnboardingWindow: View {
         }
     }
 
-    private func feature(_ icon: String, _ text: String) -> some View {
+    private func feature(_ icon: String, _ text: LocalizedStringResource) -> some View {
         HStack(spacing: 13) {
             Image(systemName: icon).font(.system(size: 16, weight: .medium)).frame(width: 24)
             Text(text).font(.system(size: 14))
@@ -219,7 +219,7 @@ struct OnboardingWindow: View {
     private var rule: some View { Rectangle().fill(Design.line).frame(height: 1) }
 
     private func permission(
-        _ icon: String, _ title: String, _ detail: String?, @ViewBuilder _ control: () -> some View
+        _ icon: String, _ title: LocalizedStringResource, _ detail: LocalizedStringResource?, @ViewBuilder _ control: () -> some View
     ) -> some View {
         HStack(spacing: 16) {
             permissionText(icon, title, detail)
@@ -229,7 +229,7 @@ struct OnboardingWindow: View {
         .padding(.vertical, 15)
     }
 
-    private func permissionText(_ icon: String, _ title: String, _ detail: String? = nil) -> some View {
+    private func permissionText(_ icon: String, _ title: LocalizedStringResource, _ detail: LocalizedStringResource? = nil) -> some View {
         HStack(spacing: 14) {
             Image(systemName: icon).font(.system(size: 18, weight: .medium)).frame(width: 26)
             VStack(alignment: .leading, spacing: 2) {

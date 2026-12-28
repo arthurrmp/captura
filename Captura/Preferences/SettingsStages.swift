@@ -25,7 +25,7 @@ struct SettingsStage<Content: View>: View {
 /// A number that matters, with what it means.
 private struct Readout: View {
     let value: String
-    let detail: String
+    let detail: LocalizedStringResource
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -241,8 +241,8 @@ struct ScreenshotsStage: View {
     /// A folder and a photo, as people leave them there.
     private var desktop: some View {
         HStack(spacing: 0) {
-            onDesktop("Holiday") { Image(nsImage: NSWorkspace.shared.icon(for: .folder)).resizable().frame(width: 48, height: 48) }
-            onDesktop("Lake.jpg") {
+            onDesktop(String(localized: "Holiday")) { Image(nsImage: NSWorkspace.shared.icon(for: .folder)).resizable().frame(width: 48, height: 48) }
+            onDesktop(String(localized: "Lake.jpg")) {
                 Image(nsImage: SamplePicture.lake(.noon)).resizable().scaledToFill().frame(width: 52, height: 35).clipShape(.rect(cornerRadius: 2))
             }
         }
@@ -330,11 +330,11 @@ struct RecordingStage: View {
                         .animation(Design.reducesMotion ? nil : .smooth(duration: 1), value: isClose)
                         .animation(Design.reducesMotion ? nil : .smooth(duration: 0.25), value: preferences.recordCloseness)
                     HStack(spacing: 7) {
-                        chip("Microphone", "mic", preferences.recordMicrophone)
-                        chip("Mac sound", "speaker", preferences.recordSystemAudio)
+                        chip(preferences.recordMicrophone ? "Microphone on" : "Microphone off", "mic", preferences.recordMicrophone)
+                        chip(preferences.recordSystemAudio ? "Mac sound on" : "Mac sound off", "speaker", preferences.recordSystemAudio)
                     }
                 }
-                Readout(value: resolution, detail: "\(preferences.recordFPS) frames per second\(preferences.recordCountdown ? ",\nstarts after 3, 2, 1" : ",\nstarts right away")")
+                Readout(value: resolution, detail: preferences.recordCountdown ? "\(preferences.recordFPS) frames per second,\nstarts after 3, 2, 1" : "\(preferences.recordFPS) frames per second,\nstarts right away")
             }
             .animation(.snappy, value: preferences.recordQuality)
             .animation(.snappy, value: preferences.recordCursor)
@@ -367,7 +367,7 @@ struct RecordingStage: View {
         }
         if preferences.recordKeys {
             let sign = CGSize(width: 40, height: 20), box = PressedKeys.box(sign, in: size, face: preferences.recordCamera ? face : nil)
-            Text("\u{2318} S")
+            Text(verbatim: "\u{2318} S")
                 .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: sign.width, height: sign.height)
@@ -402,8 +402,8 @@ struct RecordingStage: View {
         }
     }
 
-    private func chip(_ title: String, _ icon: String, _ isOn: Bool) -> some View {
-        Label("\(title) \(isOn ? "on" : "off")", systemImage: icon + (isOn ? ".fill" : ".slash.fill"))
+    private func chip(_ title: LocalizedStringResource, _ icon: String, _ isOn: Bool) -> some View {
+        Label(title, systemImage: icon + (isOn ? ".fill" : ".slash.fill"))
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(isOn ? Design.graphite : .white.opacity(0.85))
             .padding(.horizontal, 10)
@@ -430,15 +430,17 @@ struct KeyboardStage: View {
         var isTwin = false
     }
 
+    private static let upAndDown = "\u{2191}\u{2193}"
+
     private static let rows: [[Key]] = [
         ["`", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "="].map { Key(label: $0) } + [Key(label: "\u{232B}", width: 1.5)],
         [Key(label: "\u{21E5}", width: 1.5)] + ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "[", "]", "\\"].map { Key(label: $0) },
         [Key(label: "\u{21EA}", width: 1.75)] + ["A", "S", "D", "F", "G", "H", "J", "K", "L", ";", "'"].map { Key(label: $0) } + [Key(label: "\u{21A9}", width: 1.75)],
         [Key(label: "\u{21E7}", width: 2.25)] + ["Z", "X", "C", "V", "B", "N", "M", ",", ".", "/"].map { Key(label: $0) } + [Key(label: "\u{21E7}", width: 2.25, isTwin: true)],
         [
-            Key(label: "fn"), Key(label: "\u{2303}"), Key(label: "\u{2325}"), Key(label: "\u{2318}", width: 1.25), Key(label: "Space", width: 5),
+            Key(label: "fn"), Key(label: "\u{2303}"), Key(label: "\u{2325}"), Key(label: "\u{2318}", width: 1.25), Key(label: KeyNames.space, width: 5),
             Key(label: "\u{2318}", width: 1.25, isTwin: true), Key(label: "\u{2325}", isTwin: true),
-            Key(label: "\u{2190}"), Key(label: "\u{2191}\u{2193}"), Key(label: "\u{2192}"),
+            Key(label: "\u{2190}"), Key(label: upAndDown), Key(label: "\u{2192}"),
         ],
     ]
 
@@ -449,7 +451,7 @@ struct KeyboardStage: View {
                 ForEach(Self.rows, id: \.self) { row in
                     HStack(spacing: 4) {
                         ForEach(row, id: \.self) { key in
-                            if key.label.count == 2, key.label != "fn" {
+                            if key.label == Self.upAndDown {
                                 // Up and down share one key, like on a MacBook.
                                 VStack(spacing: 1) {
                                     ForEach(key.label.map(String.init), id: \.self) {
@@ -474,7 +476,7 @@ struct KeyboardStage: View {
     private func cap(_ key: Key, _ height: CGFloat, _ litKeys: Set<String>, _ usedKeys: Set<String>) -> some View {
         let isLit = !key.isTwin && litKeys.contains(key.label)
         let isUsed = !key.isTwin && usedKeys.contains(key.label)
-        return Text(key.label == "Space" ? "" : key.label)
+        return Text(key.label == KeyNames.space ? "" : key.label)
             .font(.system(size: height < 20 ? 8 : 11, weight: .semibold))
             .foregroundStyle(isLit ? Design.graphite : .white.opacity(isUsed ? 0.95 : 0.45))
             .frame(width: key.width * 31 - 4, height: height)

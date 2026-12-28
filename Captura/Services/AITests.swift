@@ -862,7 +862,7 @@ enum AITests {
 
         let count = canvas.annotations.count
         new = await run(step(.arrow, [0, 1, 2]), step(.circle, [1], ["color": "green"]), step(.highlight, [2]))
-        check("several tools at once", new.count == 5 && new.filter { $0 is ArrowAnnotation }.count == 3 && new.contains { $0 is EllipseAnnotation } && said == "1 circle, 3 arrows and 1 highlight added", said)
+        check("several tools at once", new.count == 5 && new.filter { $0 is ArrowAnnotation }.count == 3 && new.contains { $0 is EllipseAnnotation } && ["1 circle, 3 arrows and 1 highlight added", "1 circle, 3 arrows, and 1 highlight added"].contains(said), said)
         let circle = new.first { $0 is EllipseAnnotation }, ends = new.compactMap { ($0 as? ArrowAnnotation)?.endPoint }
         check("the arrow ends at the circle, not in it", circle.map { circle in !ends.contains(where: circle.bounds.contains) } == true, "\(ends)")
         undo()

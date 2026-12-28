@@ -6,8 +6,8 @@ extension View {
     /// the same everywhere, also in the window toolbar and while another app
     /// is active.
     /// `onPoint` is for who shows the name somewhere else.
-    func hint(_ text: String, _ keys: String? = nil, onPoint: ((Bool) -> Void)? = nil) -> some View {
-        background(HintArea(text: text, keys: keys, onPoint: onPoint))
+    func hint(_ text: LocalizedStringResource, _ keys: String? = nil, onPoint: ((Bool) -> Void)? = nil) -> some View {
+        background(HintArea(text: String(localized: text), keys: keys, onPoint: onPoint))
     }
 }
 

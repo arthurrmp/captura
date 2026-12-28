@@ -25,6 +25,19 @@ enum CaptureBackground: Equatable, Identifiable {
         }
     }
 
+    var name: LocalizedStringResource {
+        switch id {
+        case "Twilight": "Twilight"
+        case "Sunset": "Sunset"
+        case "Ocean": "Ocean"
+        case "Forest": "Forest"
+        case "Dusk": "Dusk"
+        case "Graphite": "Graphite"
+        case "Paper": "Paper"
+        default: "No background"
+        }
+    }
+
     /// How it looks in a small swatch; nil for no background.
     var swatch: AnyShapeStyle? {
         switch self {
@@ -166,6 +179,9 @@ final class EditorState: ObservableObject {
         struct Action: Equatable {
             let title: String
             let run: @MainActor () -> Void
+
+            init(title: LocalizedStringResource, run: @escaping @MainActor () -> Void) { (self.title, self.run) = (String(localized: title), run) }
+
             static func == (one: Action, other: Action) -> Bool { one.title == other.title }
         }
 
@@ -179,9 +195,9 @@ final class EditorState: ObservableObject {
     private var toastTask: Task<Void, Never>?
 
     /// `stays` until the next message, for work that can take a while.
-    func showToast(icon: String, _ message: String, stays: Bool = false, seconds: Double = 2.2, action: Toast.Action? = nil) {
+    func showToast(icon: String, _ message: LocalizedStringResource, stays: Bool = false, seconds: Double = 2.2, action: Toast.Action? = nil) {
         toastTask?.cancel()
-        let message = addition.map { "\(message). \($0)" } ?? message, seconds = addition == nil ? seconds : max(seconds, 5)
+        let message = [message, addition].compactMap { $0.map { String(localized: $0) } }.joined(separator: String(localized: ". ")), seconds = addition == nil ? seconds : max(seconds, 5)
         withAnimation(Design.reducesMotion ? .easeOut(duration: 0.25) : .spring(duration: 0.35)) {
             toast = Toast(icon: icon, message: message, action: action)
         }
@@ -198,7 +214,7 @@ final class EditorState: ObservableObject {
     }
 
     /// Also said by the next message, which would hide it otherwise.
-    var addition: String?
+    var addition: LocalizedStringResource?
 
     /// Work that goes on: it is there again when another message is over.
     var standing: Toast?
@@ -324,7 +340,7 @@ struct ToolPalette: View {
                     ForEach(isForVideo ? AnnotationTool.forVideo : AnnotationTool.allCases) { tool in
                         PaletteButton(
                             icon: tool.icon,
-                            label: tool.displayName,
+                            label: .plain(tool.displayName),
                             shortcut: tool.shortcutLabel,
                             isSelected: state.tool == .annotate(tool)
                         ) {
@@ -432,7 +448,7 @@ struct ColorSwatchPopover: View {
     /// Only for covers, where the first spot is the blur.
     var pickBlur: (() -> Void)?
     var isBlur = false
-    var note: String?
+    var note: LocalizedStringResource?
     @Environment(\.dismiss) private var dismiss
 
     private static let presets: [Color] = [
@@ -553,7 +569,7 @@ struct BackgroundPopover: View {
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .hint(preset.id == "none" ? "No background" : preset.id.capitalized)
+                    .hint(preset.name)
                 }
             }
 
@@ -696,7 +712,7 @@ struct TranslateLanguagePopover: View {
 
 /// The one filled button of a toolbar.
 struct CopyButton: View {
-    let hint: String
+    let hint: LocalizedStringResource
     /// While another button is the next step.
     var isQuiet = false
     let action: () -> Void
@@ -715,7 +731,7 @@ struct CopyButton: View {
 
 private struct PaletteButton: View {
     let icon: String
-    let label: String
+    let label: LocalizedStringResource
     var shortcut: String?
     var isSelected = false
     var isDisabled = false
@@ -757,7 +773,7 @@ private struct PaletteButton: View {
 /// Palette button for the color/background accessories: same hover highlight
 /// as the tool buttons, wrapped around an arbitrary label (a swatch, a glyph).
 private struct PaletteAccessoryButton<Label: View>: View {
-    let help: String
+    let help: LocalizedStringResource
     let action: () -> Void
     @ViewBuilder var label: Label
 

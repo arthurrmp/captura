@@ -82,7 +82,7 @@ private struct AIKeyForm: View {
     let onDone: () -> Void
     @State private var typed = ""
     @State private var chosen: PictureAI.Service?
-    @State private var problem: String?
+    @State private var problem: LocalizedStringResource?
     @State private var check: Task<Void, Never>?
     @FocusState private var isTyping: Bool
 
@@ -157,14 +157,14 @@ private struct AIKeyForm: View {
         }
     }
 
-    private static func words(for error: Error, _ service: PictureAI.Service) -> String {
+    private static func words(for error: Error, _ service: PictureAI.Service) -> LocalizedStringResource {
         switch error as? PictureAI.Problem {
         case .wrongKey: "\(service.name) does not accept this key."
         case .offline: "Could not reach \(service.name)."
         case .busy, .slow: "\(service.name) is busy. Please try again."
         case .noList: "This key may not see which models there are. Please allow \u{201C}Models\u{201D} for it at \(service.name)."
         case .noModel: "This key has no model that can change pictures."
-        case .other(let words) where !words.isEmpty, .unfit(let words) where !words.isEmpty: "\(service.name) says: \(words.prefix(160))"
+        case .other(let words) where !words.isEmpty, .unfit(let words) where !words.isEmpty: "\(service.name) says: \(String(words.prefix(160)))"
         default: error is AIKey.Refusal ? "The keychain of this Mac did not take the key." : "This did not work. Please try again."
         }
     }
@@ -175,7 +175,7 @@ extension AIKey {
     var options: [(value: String?, title: String)] {
         guard let kept else { return [] }
         let typed = kept.isTyped ? kept.choice.map { [$0] } ?? [] : []
-        return [(nil, "Automatic (\(PictureAI.newest(kept.models)?.title ?? "the newest"))")]
+        return [(nil, PictureAI.newest(kept.models).map { String(localized: "Automatic (\($0.title))") } ?? String(localized: "Automatic"))]
             + (kept.models + typed).map { ($0.id, Self.named($0.title, AIPrices.shared.price(of: $0, kept.service))) }
     }
 

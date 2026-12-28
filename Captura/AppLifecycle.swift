@@ -171,22 +171,22 @@ final class MainMenu {
         }
         if !has(#selector(NSApplication.terminate)) {
             add("Captura", at: 0, [
-                NSMenuItem(title: "About Captura", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: ""), .separator(),
-                NSMenuItem(title: "Quit Captura", action: #selector(NSApplication.terminate), keyEquivalent: "q"),
+                NSMenuItem(title: String(localized: "About Captura"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: ""), .separator(),
+                NSMenuItem(title: String(localized: "Quit Captura"), action: #selector(NSApplication.terminate), keyEquivalent: "q"),
             ])
         }
         if !has(#selector(NSText.paste)) {
-            add("Edit", at: 1, [
-                NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"),
-                NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "Z"), .separator(),
-                NSMenuItem(title: "Cut", action: #selector(NSText.cut), keyEquivalent: "x"),
-                NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"),
-                NSMenuItem(title: "Paste", action: #selector(NSText.paste), keyEquivalent: "v"),
-                NSMenuItem(title: "Select All", action: #selector(NSText.selectAll), keyEquivalent: "a"),
+            add(String(localized: "Edit menu", defaultValue: "Edit"), at: 1, [
+                NSMenuItem(title: String(localized: "Undo"), action: Selector(("undo:")), keyEquivalent: "z"),
+                NSMenuItem(title: String(localized: "Redo"), action: Selector(("redo:")), keyEquivalent: "Z"), .separator(),
+                NSMenuItem(title: String(localized: "Cut"), action: #selector(NSText.cut), keyEquivalent: "x"),
+                NSMenuItem(title: String(localized: "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c"),
+                NSMenuItem(title: String(localized: "Paste"), action: #selector(NSText.paste), keyEquivalent: "v"),
+                NSMenuItem(title: String(localized: "Select All"), action: #selector(NSText.selectAll), keyEquivalent: "a"),
             ])
         }
         if !has(#selector(NSWindow.performClose)) {
-            add("File", at: 1, [NSMenuItem(title: "Close Window", action: #selector(NSWindow.performClose), keyEquivalent: "w")])
+            add(String(localized: "File menu", defaultValue: "File"), at: 1, [NSMenuItem(title: String(localized: "Close Window"), action: #selector(NSWindow.performClose), keyEquivalent: "w")])
         }
         if NSApp.mainMenu !== main { NSApp.mainMenu = main }
     }

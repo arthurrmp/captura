@@ -106,8 +106,8 @@ enum ScreenPermissions {
                 } else {
                     let alert = NSAlert()
                     alert.alertStyle = .warning
-                    alert.messageText = "Couldn't Relaunch Captura"
-                    alert.informativeText = "Please quit and reopen Captura manually so the permission takes effect."
+                    alert.messageText = String(localized: "Couldn't Relaunch Captura")
+                    alert.informativeText = String(localized: "Please quit and reopen Captura manually so the permission takes effect.")
                     alert.runModal()
                 }
             }

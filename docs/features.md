@@ -76,5 +76,6 @@ The full list. For a short tour, see the [start page](../README.md).
 - **Memory is given back** when a window closes. Reading text runs in a helper that ends with the reading
 - Lives in the menu bar; global hotkeys take effect immediately when changed, also when other apps use the same keys
 - Starts with the Mac, if you like
+- **Speaks your language**: English, German, French, Spanish, Portuguese (Brazil), Japanese and Simplified Chinese. It follows your Mac. For another language only in Captura: System Settings, General, Language & Region, Applications
 - **Updates itself**: it looks for a new version once a day, shows what is new, and installs it when you say so. You can turn this off in Settings, General. Every update is signed, and one that was changed on the way is refused
 - A short welcome leads through the Screen Recording permission. You can see it again in Settings, General

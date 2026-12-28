@@ -182,7 +182,7 @@ final class FaceBubble {
             person.contentTintColor = NSColor.white.withAlphaComponent(0.4)
             person.imageScaling = .scaleProportionallyUpOrDown
             addSubview(person)
-            setAccessibilityLabel("Your camera")
+            setAccessibilityLabel(String(localized: "Your camera"))
             setAccessibilityRole(.image)
         }
 

@@ -152,7 +152,7 @@ private final class PersonView: NSView {
         handle.opacity = 0
         layer?.addSublayer(handle)
         setAccessibilityRole(.image)
-        setAccessibilityLabel("Camera")
+        setAccessibilityLabel(String(localized: "Camera"))
         setAccessibilityElement(true)
     }
 

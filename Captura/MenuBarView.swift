@@ -41,6 +41,9 @@ struct MenuBarView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in hasCopiedPicture = CopiedPicture.isThere }
     }
 
+    /// "3s", as people write it in their language.
+    private static func seconds(_ count: Int) -> String { Duration.seconds(count).formatted(.units(allowed: [.seconds], width: .narrow).locale(.words)) }
+
     private var menu: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -48,7 +51,7 @@ struct MenuBarView: View {
                 Spacer()
                 Text("Delay").font(.system(size: 12, weight: .medium)).foregroundStyle(Design.quiet)
                 Choice(
-                    label: "Delay before a screenshot", options: [(0, "Off"), (3, "3s"), (10, "10s")],
+                    label: "Delay before a screenshot", options: [(0, String(localized: "No delay", defaultValue: "Off")), (3, Self.seconds(3)), (10, Self.seconds(10))],
                     selection: $appState.captureDelay, height: 20, isQuiet: true
                 )
                 .hint("Wait before taking a screenshot")
@@ -176,9 +179,9 @@ private struct RecentCapturesSection: View {
 
 /// What most people open the menu for.
 private struct BigRow: View {
-    let title: String
+    let title: LocalizedStringResource
     /// Makes it the first one to look at.
-    var detail: String?
+    var detail: LocalizedStringResource?
     let shortcut: String
     let icon: String
     var iconColor = Design.ink
@@ -215,7 +218,7 @@ private struct BigRow: View {
 }
 
 private struct MenuRow: View {
-    let title: String
+    let title: LocalizedStringResource
     let shortcut: String
     let icon: String
     let action: () -> Void

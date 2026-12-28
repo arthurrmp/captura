@@ -51,7 +51,7 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSPopoverDelegate {
         state.$isSubjectLifted.combineLatest(state.$canLift).removeDuplicates { $0 == $1 }.sink { [weak self] isLifted, canLift in
             self?.lift.isOn = isLifted
             self?.lift.isEnabled = canLift || isLifted
-            self?.lift.hint.text = isLifted ? "Restore background" : canLift ? "Remove background" : "No person or thing to cut out"
+            self?.lift.hint.text = isLifted ? String(localized: "Restore background") : canLift ? String(localized: "Remove background") : String(localized: "No person or thing to cut out")
         }.store(in: &cancellables)
         AIKey.shared.$kept.map { $0 != nil }.removeDuplicates().sink { [weak self] in self?.show(ask: $0) }.store(in: &cancellables)
         state.$isChanging.removeDuplicates().sink { [weak self] in self?.ask.isEnabled = !$0 }.store(in: &cancellables)
@@ -154,7 +154,7 @@ final class EditorToolbar: NSObject, NSToolbarDelegate, NSPopoverDelegate {
         item.isBordered = true
         if identifier == Self.copy {
             // What nearly everyone does next gets its name.
-            item.label = "Copy"
+            item.label = String(localized: "Copy")
             item.style = .prominent
             item.backgroundTintColor = NSColor(Design.ink)
             item.view = CopyHost(rootView: CopyButton(hint: "Copy the picture", action: actions.copy))
@@ -199,12 +199,12 @@ final class EditorToolButton: NSView, NSGestureRecognizerDelegate {
     private var isHovered = false { didSet { if isHovered != oldValue { needsDisplay = true } } }
     private var isPressed = false { didSet { if isPressed != oldValue { needsDisplay = true } } }
 
-    init(_ name: String, _ symbol: String, _ keys: String? = nil, isFirst: Bool = false, isLast: Bool = false, _ run: @escaping (NSView) -> Void) {
-        (self.name, self.isFirst, self.isLast, self.run) = (name, isFirst, isLast, run)
+    init(_ name: LocalizedStringResource, _ symbol: String, _ keys: String? = nil, isFirst: Bool = false, isLast: Bool = false, _ run: @escaping (NSView) -> Void) {
+        (self.name, self.isFirst, self.isLast, self.run) = (String(localized: name), isFirst, isLast, run)
         icon = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 13, weight: .medium, scale: .large)) ?? NSImage()
         super.init(frame: .zero)
-        hint.text = name
+        hint.text = self.name
         hint.keys = keys
         hint.autoresizingMask = [.width, .height]
         addSubview(hint)
@@ -215,7 +215,7 @@ final class EditorToolButton: NSView, NSGestureRecognizerDelegate {
         presses.delegate = self
         addGestureRecognizer(presses)
         setAccessibilityRole(.button)
-        setAccessibilityLabel(name)
+        setAccessibilityLabel(self.name)
     }
 
     @available(*, unavailable)

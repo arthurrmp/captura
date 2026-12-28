@@ -100,7 +100,7 @@ extension AppState {
             }
         }
         if let first = problems.first {
-            let text = problems.count > 1 ? "\(problems.count) pictures could not be opened"
+            let text: LocalizedStringResource = problems.count > 1 ? "\(problems.count) pictures could not be opened"
                 : first.problem == .tooLarge ? "\(Self.short(first.name)) is too large to open" : "\(Self.short(first.name)) could not be opened"
             HUD.show(icon: "exclamationmark.triangle", text, duration: 4)
         } else if files.count > OpenedFiles.mostAtOnce {
@@ -111,7 +111,7 @@ extension AppState {
     func editCopiedPicture() async {
         guard let data = CopiedPicture.read(),
               let image = await Task.detached(priority: .userInitiated, operation: { try? PictureFile.read(data) }).value,
-              let item = keep(image, title: CaptureName.make(nil, fallback: "Picture")) else {
+              let item = keep(image, title: CaptureName.make(nil, fallback: String(localized: "Picture"))) else {
             HUD.show(icon: "exclamationmark.triangle", "The copied picture could not be opened", duration: 4)
             return
         }

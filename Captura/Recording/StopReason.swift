@@ -53,13 +53,13 @@ enum StopReason: Equatable {
 
     /// One sentence for the person, after saving. Nil when they know already.
     func message(saved length: TimeInterval, elsewhere folder: String? = nil) -> String? {
-        let saved = "\(RecordingModel.clock(length)) saved\(folder.map { " in \($0)" } ?? "")."
+        let time = RecordingModel.clock(length), saved = folder.map { String(localized: "\(time) saved in \($0).") } ?? String(localized: "\(time) saved.")
         return switch self {
-        case .windowClosed: "Recording stopped: the window was closed. \(saved)"
-        case .displayGone: "Recording stopped: the display was disconnected. \(saved)"
-        case .sleep: "Recording stopped: the Mac went to sleep. \(saved)"
-        case .diskFull: "Recording stopped: the disk is almost full. \(saved)"
-        case .unknown: "Recording stopped by itself. \(saved)"
+        case .windowClosed: String(localized: "Recording stopped: the window was closed. \(saved)")
+        case .displayGone: String(localized: "Recording stopped: the display was disconnected. \(saved)")
+        case .sleep: String(localized: "Recording stopped: the Mac went to sleep. \(saved)")
+        case .diskFull: String(localized: "Recording stopped: the disk is almost full. \(saved)")
+        case .unknown: String(localized: "Recording stopped by itself. \(saved)")
         case .person: nil
         }
     }

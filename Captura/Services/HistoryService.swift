@@ -25,8 +25,8 @@ struct HistoryItem: Identifiable, Equatable {
 
     /// For VoiceOver: "Screenshot, today 14:05", "Recording, 0:12, yesterday 9:30".
     @MainActor func spokenName(now: Date = Date()) -> String {
-        let kind = duration.map { "Recording, \(RecordingModel.clock($0.rounded()))" } ?? (isScreenshot ? "Screenshot" : "Picture")
-        return "\(kind), \(day(now: now)) \(date.formatted(date: .omitted, time: .shortened))"
+        let kind = duration.map { String(localized: "Recording, \(RecordingModel.clock($0.rounded()))") } ?? (isScreenshot ? String(localized: "Screenshot") : String(localized: "Picture"))
+        return String(localized: "\(kind), \(day(now: now)) \(date.formatted(date: .omitted, time: .shortened))")
     }
 
     static func == (lhs: HistoryItem, rhs: HistoryItem) -> Bool {
@@ -619,7 +619,7 @@ final class HistoryService: ObservableObject {
             }
             for file in savedFiles(of: item) where !(await replace(file, with: image, made: options == exportOptions ? data : nil, marks: marks, of: item)) && file.isUntouched {
                 // Somebody may have covered a password.
-                HUD.show(icon: "exclamationmark.triangle", "The file in \(file.url.deletingLastPathComponent().lastPathComponent) still shows the old picture", duration: 5, untilSeen: true)
+                HUD.show(icon: "exclamationmark.triangle", "The file in \(file.url.deletingLastPathComponent().folderName) still shows the old picture", duration: 5, untilSeen: true)
             }
         }
     }
@@ -814,7 +814,7 @@ final class HistoryService: ObservableObject {
             }
             if let there {
                 if await replace(there, with: image, marks: marks, of: item) { return there.url }
-                HUD.show(icon: "exclamationmark.triangle", "Could not save to \(folder.lastPathComponent)", duration: 3)
+                HUD.show(icon: "exclamationmark.triangle", "Could not save to \(folder.folderName)", duration: 3)
                 return nil
             }
             guard let url = await write(image, name) else { return nil }
@@ -893,14 +893,14 @@ final class HistoryService: ObservableObject {
     }
 
     /// What did not reach the Trash is not lost.
-    private func bringBack(_ item: HistoryItem, _ end: String = " to the Trash") {
+    private func bringBack(_ item: HistoryItem, isDiskFull: Bool = false) {
         if !items.contains(where: { $0.id == item.id }) {
             items.append(item)
             items.sort { $0.date > $1.date }
             if item.isRecording { saveRecordings() }
         }
         if let zoom = item.zoom { ZoomStore.shared.tryAgain(zoom, item.url) }
-        HUD.show(icon: "exclamationmark.triangle", "\(item.isRecording ? "The video" : "The picture") could not be moved\(end)", duration: 3)
+        HUD.show(icon: "exclamationmark.triangle", item.isRecording ? "The video could not be moved to the Trash" : isDiskFull ? "The picture could not be moved to the Trash. Is the disk full?" : "The picture could not be moved to the Trash", duration: 3)
     }
 
     /// Everything in Recents. Files in the person's folder stay, and so do
@@ -924,13 +924,13 @@ final class HistoryService: ObservableObject {
             var left: URL?
             for file in files where !(await moveToTrash(file.url)) { left = file.url }
             // Right after each other: a new picture can take over the name.
-            guard await flatten(item) else { return bringBack(item, " to the Trash. Is the disk full?") }
+            guard await flatten(item) else { return bringBack(item, isDiskFull: true) }
             OriginalFile.dropTraces(of: item.url)
             guard await moveToTrash(item.url) else { return bringBack(item) }
             erase(item)
             held[item.id] = nil
             if let left, FileManager.default.fileExists(atPath: left.path) {
-                HUD.show(icon: "exclamationmark.triangle", "The file in \(left.deletingLastPathComponent().lastPathComponent) could not be moved to the Trash", duration: 5, untilSeen: true)
+                HUD.show(icon: "exclamationmark.triangle", "The file in \(left.deletingLastPathComponent().folderName) could not be moved to the Trash", duration: 5, untilSeen: true)
             } else if withSavedFiles { HUD.show(icon: "trash", "Moved to the Trash") }
         }
     }

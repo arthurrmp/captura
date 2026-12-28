@@ -5,7 +5,7 @@ import AppKit
 /// crop: the untouched original never leaves the app.
 @MainActor
 extension AppState {
-    var folderName: String { preferences.saveDirectory.lastPathComponent }
+    var folderName: String { preferences.saveDirectory.folderName }
 
     /// `made` is the picture as it was captured, when that file is there
     /// already. It is only used while nobody has edited the picture.

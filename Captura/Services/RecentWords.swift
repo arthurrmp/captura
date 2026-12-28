@@ -169,9 +169,11 @@ struct RecentPage: @unchecked Sendable {
     init(_ item: HistoryItem, _ words: String?, now: Date = Date()) {
         (self.item, self.words, isRead) = (item, words ?? "", words != nil)
         plain = Array(Self.plain(self.words).utf8)
-        about = Array(Self.plain("\(item.source) \(item.day(now: now)) \(item.date.formatted(Self.day)) \(item.isRecording ? "video recording" : "screenshot")").utf8)
+        about = Array(Self.plain("\(item.source) \(item.day(now: now)) \(item.date.formatted(Self.day)) \(item.isRecording ? Self.video : Self.screenshot)").utf8)
     }
 
+    /// In English too: people know the English word, or changed the language.
+    private static let video = "video recording \(String(localized: "Video")) \(String(localized: "Recording"))", screenshot = "screenshot \(String(localized: "Screenshot"))"
     private static let day = Date.FormatStyle(locale: .words).weekday(.wide).day().month(.wide).year()
 
     static func plain(_ text: String) -> String { text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil) }
@@ -278,30 +280,26 @@ struct FoundPicture: Identifiable, @unchecked Sendable {
 }
 
 extension HistoryItem {
-    /// The app it shows: "Safari 2026-12-24 at 14.05.12.png" is "Safari".
+    /// The app it shows: "Safari 2026-12-24 at 14.05.12.png" is "Safari". The
+    /// word in the middle can be of any language.
     var source: String {
         let name = url.deletingPathExtension().lastPathComponent
-        return name.range(of: #" \d{4}-\d{2}-\d{2} at \d{2}\.\d{2}\.\d{2}"#, options: .regularExpression).map { String(name[..<$0.lowerBound]) } ?? name
+        return name.range(of: #" \d{4}-\d{2}-\d{2} [^\d]{0,8}\d{2}\.\d{2}\.\d{2}"#, options: .regularExpression).map { String(name[..<$0.lowerBound]) } ?? name
     }
 
     /// "today", "yesterday" or "24 December".
     func day(now: Date = Date()) -> String {
         let calendar = Calendar.current
-        if calendar.isDate(date, inSameDayAs: now) { return "today" }
-        if let before = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: before) { return "yesterday" }
+        if calendar.isDate(date, inSameDayAs: now) { return String(localized: "today") }
+        if let before = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: before) { return String(localized: "yesterday") }
         let style = Date.FormatStyle(locale: .words).day().month(.wide)
         return date.formatted(isThisYear(now) ? style : style.year())
     }
 
     /// "today, 14:05". After a year nobody asks for the hour.
     func when(now: Date = Date()) -> String {
-        isThisYear(now) ? "\(day(now: now)), \(date.formatted(date: .omitted, time: .shortened))" : day(now: now)
+        isThisYear(now) ? String(localized: "\(day(now: now)), \(date.formatted(date: .omitted, time: .shortened))") : day(now: now)
     }
 
     private func isThisYear(_ now: Date) -> Bool { Calendar.current.isDate(date, equalTo: now, toGranularity: .year) || now.timeIntervalSince(date) < 7 * 86_400 }
-}
-
-extension Locale {
-    /// The words of Captura, and dates in the order of this country.
-    static let words = Locale(languageCode: .init(Bundle.main.preferredLocalizations.first ?? "en"), languageRegion: current.region)
 }

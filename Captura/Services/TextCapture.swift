@@ -12,7 +12,7 @@ extension AppState {
             try await Task.sleep(for: .seconds(1))
             // The answer can come while this waits for its turn.
             try Task.checkCancellation()
-            HUD.show(icon: "text.viewfinder", "Reading text", duration: 180)
+            HUD.show(icon: "text.viewfinder", "Reading text\u{2026}", duration: 180)
         }
         let found = try? await ocrService.find(in: image)
         slow.cancel()
@@ -38,8 +38,8 @@ extension AppState {
         pasteboard.setString(text, forType: .string)
         if case .codes(let codes) = found {
             // Never opened by itself: nobody can see where a code leads.
-            let kind = codes.allSatisfy(Self.isLink) ? "Link" : "Code"
-            HUD.show(icon: "qrcode", codes.count == 1 ? "\(kind) copied" : "\(codes.count) \(kind.lowercased())s copied")
+            let isLinks = codes.allSatisfy(Self.isLink)
+            HUD.show(icon: "qrcode", isLinks ? (codes.count == 1 ? "Link copied" : "\(codes.count) links copied") : codes.count == 1 ? "Code copied" : "\(codes.count) codes copied")
         } else {
             HUD.show(icon: "doc.on.clipboard.fill", "Copied \(text.count) characters")
         }

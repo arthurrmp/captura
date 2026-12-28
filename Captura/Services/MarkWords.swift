@@ -12,6 +12,24 @@ enum MarkWords {
         case restyle, delete
         /// Only this one needs a new picture.
         case picture
+
+        /// "3 arrows". Nil for what is said in another way.
+        func counted(_ count: Int) -> String? {
+            switch self {
+            case .arrow: String(localized: "\(count) arrows")
+            case .line, .cross: String(localized: "\(count) lines")
+            case .underline: String(localized: "\(count) underlines")
+            case .box: String(localized: "\(count) boxes")
+            case .circle: String(localized: "\(count) circles")
+            case .pen: String(localized: "\(count) drawings")
+            case .text: String(localized: "\(count) texts")
+            case .highlight: String(localized: "\(count) highlights")
+            case .spotlight: String(localized: "\(count) spotlights")
+            case .magnifier: String(localized: "\(count) magnifiers")
+            case .number: String(localized: "\(count) numbers")
+            default: nil
+            }
+        }
     }
 
     enum Shade: String, CaseIterable, Sendable {
@@ -125,30 +143,18 @@ enum MarkWords {
     /// "3 arrows and 1 circle added". Covers are said by themselves: nobody
     /// should believe that all of it is hidden.
     static func said(_ added: [(kind: Kind, count: Int)]) -> [String] {
-        var names: [(one: String, many: String, count: Int)] = [], covers = 0
+        var all: [(kind: Kind, count: Int)] = [], covers = 0
         for (kind, count) in added where count > 0 {
-            let name: (String, String)
-            switch kind {
-            case .arrow: name = ("arrow", "arrows")
-            case .line, .cross: name = ("line", "lines")
-            case .underline: name = ("underline", "underlines")
-            case .box: name = ("box", "boxes")
-            case .circle: name = ("circle", "circles")
-            // Nobody counts the strokes.
-            case .pen where names.contains { $0.one == "drawing" }: continue
-            case .pen: name = ("drawing", "drawings")
-            case .text: name = ("text", "texts")
-            case .highlight: name = ("highlight", "highlights")
-            case .spotlight: name = ("spotlight", "spotlights")
-            case .magnifier: name = ("magnifier", "magnifiers")
-            case .number: name = ("number", "numbers")
-            default: covers += count; continue
-            }
-            if let same = names.firstIndex(where: { $0.one == name.0 }) { names[same].count += count } else { names.append((name.0, name.1, count)) }
+            guard kind.counted(count) != nil else { covers += count; continue }
+            let kind = kind == .cross ? .line : kind
+            if let same = all.firstIndex(where: { $0.kind == kind }) {
+                // Nobody counts the strokes.
+                if kind != .pen { all[same].count += count }
+            } else { all.append((kind, count)) }
         }
-        let all = names.map { "\($0.count) \($0.count == 1 ? $0.one : $0.many)" }
+        let names = all.compactMap { $0.kind.counted($0.count) }
         // A long list says less than a number.
-        let marks = all.count > 3 ? "\(names.reduce(0) { $0 + $1.count }) marks" : all.count < 2 ? all.first : all.dropLast().joined(separator: ", ") + " and " + all.last!
-        return (marks.map { ["\($0) added"] } ?? []) + (covers > 0 ? ["\(covers) covered", "Please check the rest."] : [])
+        let marks = names.count > 3 ? String(localized: "\(all.reduce(0) { $0 + $1.count }) marks") : names.formatted(.list(type: .and).locale(.words))
+        return (names.isEmpty ? [] : [String(localized: "\(marks) added")]) + (covers > 0 ? [String(localized: "\(covers) covered"), String(localized: "Please check the rest.")] : [])
     }
 }
