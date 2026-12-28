@@ -6,7 +6,7 @@ import AppKit
 /// Places go from 0 to 1 over the picture, from the top left. Times are
 /// seconds in the file. It stays on this Mac, for as long as the recording is in
 /// Recents. Of the keyboard it holds only until when somebody was typing after a
-/// click, never which keys.
+/// click, and shortcuts when somebody asked for them (`PressedKeys`), never a text.
 struct RecordingActivity: Codable, Equatable, Sendable {
     struct Item: Codable, Equatable, Sendable {
         var start: Double, end: Double
@@ -21,15 +21,18 @@ struct RecordingActivity: Codable, Equatable, Sendable {
     private(set) var items: [Item] = []
     /// In order. Empty in older recordings. Between two spots it went straight.
     private(set) var path: [Spot] = []
+    /// Shortcuts, in order.
+    private(set) var keys: [PressedKeys.Press] = []
     /// The size of what was recorded, in points.
     var points: CGSize
 
     /// Typing that goes on belongs to the click before it, but not for ever.
     private static let typingPause = 2.2, longestTyping = 10.0
 
-    init(items: [Item] = [], path: [Spot] = [], points: CGSize) {
+    init(items: [Item] = [], path: [Spot] = [], keys: [PressedKeys.Press] = [], points: CGSize) {
         self.items = items
         self.path = path
+        self.keys = keys
         self.points = points
     }
 
@@ -64,6 +67,8 @@ struct RecordingActivity: Codable, Equatable, Sendable {
         items[items.count - 1].typed = time
     }
 
+    mutating func press(_ name: String, time: Double) { keys.append(PressedKeys.Press(time: time, keys: name)) }
+
     /// What is left when only `range` of the recording stays.
     func cut(to range: ClosedRange<Double>) -> RecordingActivity {
         RecordingActivity(items: items.filter { range.contains($0.start) }.map {
@@ -73,7 +78,7 @@ struct RecordingActivity: Codable, Equatable, Sendable {
             )
         }, path: (path.last { $0.time < range.lowerBound }.map { [Spot(time: 0, place: $0.place)] } ?? []) + path.filter { range.contains($0.time) }.map {
             Spot(time: $0.time - range.lowerBound, place: $0.place)
-        }, points: points)
+        }, keys: keys.filter { range.contains($0.time) }.map { PressedKeys.Press(time: $0.time - range.lowerBound, keys: $0.keys) }, points: points)
     }
 
     /// As it is in a video where parts are cut out or faster.
@@ -99,13 +104,14 @@ struct RecordingActivity: Codable, Equatable, Sendable {
 }
 
 extension RecordingActivity {
-    private enum Key: String, CodingKey { case items, path, points }
+    private enum Key: String, CodingKey { case items, path, keys, points }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: Key.self)
         items = try values.decode([Item].self, forKey: .items)
         points = try values.decode(CGSize.self, forKey: .points)
         path = try values.decodeIfPresent(Data.self, forKey: .path).map(Self.spots) ?? []
+        keys = try values.decodeIfPresent([PressedKeys.Press].self, forKey: .keys) ?? []
     }
 
     func encode(to encoder: Encoder) throws {
@@ -113,6 +119,7 @@ extension RecordingActivity {
         try values.encode(items, forKey: .items)
         try values.encode(points, forKey: .points)
         if !path.isEmpty { try values.encode(Self.packed(path), forKey: .path) }
+        if !keys.isEmpty { try values.encode(keys, forKey: .keys) }
     }
 
     /// Eight bytes for each spot, because an hour has many of them: thousandths of

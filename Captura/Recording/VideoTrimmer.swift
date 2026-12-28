@@ -25,6 +25,8 @@ enum VideoTrimmer {
         var plan: VideoPlan
         var bitRate: Int
         var painter: ZoomPainter
+        /// What the camera filmed, when the plan shows the person.
+        var face: URL?
         /// Asked now and then: returns when the work may go on.
         var pause: @Sendable () async -> Void = {}
     }
@@ -80,7 +82,8 @@ enum VideoTrimmer {
         // How many pictures there really are. An encoder that waits for more keeps
         // bits for them, and the first ones look poor.
         let time = zoom?.plan.time ?? .film, pieces = time.pieces(in: start.seconds...end.seconds)
-        let share = min(1, ((zoom?.plan.movingLength ?? 0) + pieces.reduce(0) { $0 + ($1.speed == 1 ? 0 : $1.length) }) / max(pieces.reduce(0) { $0 + $1.length }, 0.1))
+        var share = min(1, ((zoom?.plan.movingLength ?? 0) + pieces.reduce(0) { $0 + ($1.speed == 1 ? 0 : $1.length) }) / max(pieces.reduce(0) { $0 + $1.length }, 0.1))
+        if zoom?.plan.face != nil { share = max(share, 0.5) }
         let rate = Double(frameRate) * (1 - share) + 60 * share
         let videoIn = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
@@ -112,7 +115,7 @@ enum VideoTrimmer {
         for piece in pieces {
             // The ends as they were asked for, not as sums of seconds.
             let low = piece.film.lowerBound == start.seconds ? start : CMTime(film: piece.film.lowerBound), high = piece.film.upperBound == end.seconds ? end : CMTime(film: piece.film.upperBound)
-            stretches.append(try await Stretch(asset, picture, piece, start: low, end: high))
+            stretches.append(try await Stretch(asset, picture, piece, start: low, end: high, face: zoom?.plan.face == nil ? nil : zoom?.face, rate: frameRate))
         }
         let opens = time.isPlain ? start : CMTime(film: time.clock(start.seconds)), closes = time.isPlain ? end : CMTime(film: stretches.last.map { $0.piece.end } ?? 0)
 
@@ -128,9 +131,9 @@ enum VideoTrimmer {
             writer.cancelWriting()
             throw CancellationError()
         }
-        if let failed = (stretches.map(\.reader) + [sounds]).first(where: { $0.status == .failed }) {
+        if let failed = (stretches.map(\.reader) + [sounds]).first(where: { $0.status == .failed })?.error ?? stretches.compactMap(\.faces?.error).first {
             writer.cancelWriting()
-            throw RecordingError.writer(failed.error)
+            throw RecordingError.writer(failed)
         }
         guard writer.status == .writing else { throw RecordingError.writer(writer.error) }
         writer.endSession(atSourceTime: closes)
@@ -194,8 +197,15 @@ enum VideoTrimmer {
         let start: CMTime, end: CMTime
         let reader: AVAssetReader
         let output: AVAssetReaderTrackOutput
+        /// The person at the same time.
+        let faces: FaceReader?
+        /// With them there is always something new. That many sixtieths of a second are
+        /// between two pictures, unless the view moves.
+        let pause: Int
 
-        init(_ asset: AVAsset, _ picture: AVAssetTrack, _ piece: VideoTime.Piece, start: CMTime, end: CMTime) async throws {
+        init(_ asset: AVAsset, _ picture: AVAssetTrack, _ piece: VideoTime.Piece, start: CMTime, end: CMTime, face: URL?, rate: Float) async throws {
+            if let face { faces = try await FaceReader(face, from: start, to: end) } else { faces = nil }
+            pause = rate > 35 ? 1 : 2
             (self.piece, self.start, self.end) = (piece, start, end)
             // From the picture that is on screen at `start`, which began earlier.
             let first = max(try await cursor(picture, at: start)?.shownAt ?? .zero, .zero)
@@ -254,18 +264,34 @@ enum VideoTrimmer {
         /// also moves over a still one, and marks come and go: then sixty times
         /// a second.
         private func show(_ item: (frame: CVPixelBuffer, time: CMTime), until next: CMTime, _ stretch: Stretch) async {
-            guard let plan = zoom?.plan else { return await append(item.frame, item.time.seconds, at: item.time) }
+            guard let plan = zoom?.plan else { return await append(item.frame, item.time.seconds, at: item.time, stretch) }
             guard stretch.piece.speed == 1 else { return await showFast(item, until: next, stretch) }
+            if stretch.faces != nil { return await showFace(item, until: next, stretch, plan) }
             let step = Self.step, shift = CMTime(film: stretch.piece.shift)
             // Whole numbers: 4.15 seconds times sixty is a little more than 249.
             var time = CMTimeConvertScale(item.time, timescale: 60, method: .roundTowardPositiveInfinity)
             if item.time == stretch.start || !plan.isMoving(at: item.time.seconds) {
-                await append(item.frame, item.time.seconds, at: item.time + shift)
+                await append(item.frame, item.time.seconds, at: item.time + shift, stretch)
                 if time <= item.time { time = time + step }
             }
             while time < next, !Task.isCancelled {
-                if plan.isMoving(at: time.seconds) || plan.isMoving(at: (time - step).seconds) { await append(item.frame, time.seconds, at: time + shift) }
+                if plan.isMoving(at: time.seconds) || plan.isMoving(at: (time - step).seconds) { await append(item.frame, time.seconds, at: time + shift, stretch) }
                 time = time + step
+            }
+        }
+
+        /// The person moves all the time. The film and the camera each have pictures at
+        /// their own moments: both go into one steady rhythm, or there would be twice as many.
+        private func showFace(_ item: (frame: CVPixelBuffer, time: CMTime), until next: CMTime, _ stretch: Stretch, _ plan: VideoPlan) async {
+            let shift = CMTime(film: stretch.piece.shift)
+            var number = Int(CMTimeConvertScale(item.time, timescale: 60, method: .roundTowardPositiveInfinity).value)
+            if item.time == stretch.start {
+                await append(item.frame, item.time.seconds, at: item.time + shift, stretch)
+                if CMTime(value: CMTimeValue(number), timescale: 60) <= item.time { number += 1 }
+            }
+            while case let time = CMTime(value: CMTimeValue(number), timescale: 60), time < next, !Task.isCancelled {
+                if number % stretch.pause == 0 || plan.isMoving(at: time.seconds) { await append(item.frame, time.seconds, at: time + shift, stretch) }
+                number += 1
             }
         }
 
@@ -276,14 +302,14 @@ enum VideoTrimmer {
             let piece = stretch.piece, first = CMTime(film: piece.start)
             func number(_ time: CMTime) -> Int { Int(((time - stretch.start).seconds / piece.rate * 60 - 1e-4).rounded(.up)) }
             for number in number(item.time)..<max(number(item.time), number(next)) where !Task.isCancelled {
-                await append(item.frame, stretch.start.seconds + Double(number) / 60 * piece.rate, at: first + CMTime(value: CMTimeValue(number), timescale: 60))
+                await append(item.frame, stretch.start.seconds + Double(number) / 60 * piece.rate, at: first + CMTime(value: CMTimeValue(number), timescale: 60), stretch)
             }
         }
 
         /// `moment` is in the film, `time` in the video.
-        private func append(_ frame: CVPixelBuffer, _ moment: Double, at time: CMTime) async {
+        private func append(_ frame: CVPixelBuffer, _ moment: Double, at time: CMTime, _ stretch: Stretch) async {
             guard let zoom else { return await write(frame, at: time) }
-            guard let picture = await room(), let drawing = zoom.painter.start(frame, zoom.plan, at: moment, into: picture) else { return writer.cancelWriting() }
+            guard let picture = await room(), let drawing = zoom.painter.start(frame, zoom.plan, at: moment, face: stretch.faces?.picture(at: moment), into: picture) else { return writer.cancelWriting() }
             line.append((drawing, picture, time))
             if line.count == Self.most { await writeFirst() }
         }

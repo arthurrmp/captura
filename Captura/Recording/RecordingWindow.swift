@@ -199,7 +199,13 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
             guard jobs != nil else { return false }
             // Covers would be beside what they hide on a film of another size.
             guard size == entry.film, store.film(zoom, of: url) == film else { continue }
-            begin(RecordingEditor(entry, entry.wanted, film: .init(asset: asset, picture: track, sounds: sounds), player: player, preferences: preferences), zoom)
+            var shown = RecordingEditor.Film(asset: asset, picture: track, sounds: sounds)
+            if let file = store.face(zoom), let face = try? await ZoomStore.track(file), let both = try? VideoTime.film.asset(picture: track, sounds: sounds, face: face.track).asset {
+                (shown.asset, shown.face, shown.sources) = (both, face.track, [asset, face.asset])
+                player.replaceCurrentItem(with: AVPlayerItem(asset: both))
+            }
+            guard jobs != nil else { return false }
+            begin(RecordingEditor(entry, entry.wanted, film: shown, player: player, preferences: preferences), zoom)
             return true
         }
         return false
@@ -533,6 +539,8 @@ private final class RecordingWindowModel: ObservableObject {
     @Published var name = ""
     @Published var isTooLongForGIF = false
     @Published var gifProgress: Double?
+    /// Not all of the toolbar has room for its words.
+    @Published var isNarrow = false
 }
 
 private struct RecordingRoot: View {
@@ -557,6 +565,7 @@ private struct RecordingRoot: View {
             if let editor = model.editor { RecordingEditorView(editor: editor) } else { Player(view: playerView) }
         }
         .frame(minWidth: Self.smallest.width, minHeight: Self.smallest.height)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 980 } action: { model.isNarrow = $0 }
         .toolbar { toolbar }
     }
 
@@ -565,7 +574,7 @@ private struct RecordingRoot: View {
         if let editor = model.editor { UndoItems(state: editor.state, editor: editor) }
         ToolbarSpacer(.flexible, placement: .primaryAction)
         if let editor = model.editor {
-            ChangeItems(editor: editor)
+            ChangeItems(editor: editor, isNarrow: model.isNarrow)
             ToolbarSpacer(.fixed, placement: .primaryAction)
         }
         ToolbarItemGroup(placement: .primaryAction) {
@@ -621,6 +630,7 @@ private struct RecordingRoot: View {
     /// Words, because nobody expects these behind an icon.
     private struct ChangeItems: ToolbarContent {
         @ObservedObject var editor: RecordingEditor
+        let isNarrow: Bool
         @State private var isShown = false
 
         var body: some ToolbarContent {
@@ -641,10 +651,36 @@ private struct RecordingRoot: View {
                         .hint("How close")
                         .popover(isPresented: $isShown, arrowEdge: .bottom) { ZoomPopover(editor: editor) }
                 }
+                if editor.hasFace {
+                    ShownToggle(title: "Camera", icon: "person.crop.circle", isOn: editor.showsFace, isResting: editor.cutting != nil, isNarrow: isNarrow, set: editor.setFace)
+                        .hint(editor.showsFace ? "Without you in it" : "Show yourself")
+                }
+                if editor.hasKeys {
+                    ShownToggle(title: "Shortcuts", icon: "command", isOn: editor.showsKeys, isResting: editor.cutting != nil, isNarrow: isNarrow, set: editor.setKeys)
+                        .hint(editor.showsKeys ? "Without the shortcuts you pressed" : "Show the shortcuts you pressed")
+                }
                 Button(action: editor.beginCut) { Label("Trim", systemImage: "scissors").labelStyle(.titleAndIcon) }
                     .disabled(editor.cutting != nil)
                     .hint("Shorter, or parts of it faster", "\u{2318}T")
             }
+        }
+    }
+
+    /// Something that is in the video or not. Lit, not filled: the filled one is Copy.
+    private struct ShownToggle: View {
+        let title: String, icon: String
+        let isOn: Bool, isResting: Bool, isNarrow: Bool
+        let set: (Bool) -> Void
+
+        var body: some View {
+            Toggle(isOn: Binding(get: { isOn }, set: set)) {
+                Group {
+                    if isNarrow { Label(title, systemImage: icon).labelStyle(.iconOnly) } else { Label(title, systemImage: icon).labelStyle(.titleAndIcon) }
+                }
+                .foregroundStyle(isOn && !isResting ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+            }
+            .tint(.white.opacity(0.24))
+            .disabled(isResting)
         }
     }
 

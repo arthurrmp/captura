@@ -313,10 +313,12 @@ struct RecordingStage: View {
             HStack(spacing: 34) {
                 VStack(spacing: 14) {
                     SampleWindow(width: 208, shadow: false)
-                        .overlay(alignment: .bottomTrailing) { pointer.offset(x: -14, y: -26) }
+                        // Clear of the corner, where the person is.
+                        .overlay(alignment: .bottomTrailing) { pointer.offset(x: -56, y: -40) }
                         .padding(8)
                         // The frame is the edge of the video: only what is in it moves.
-                        .scaleEffect(isClose ? preferences.recordCloseness : 1, anchor: UnitPoint(x: 1, y: 0.8))
+                        .scaleEffect(isClose ? preferences.recordCloseness : 1, anchor: UnitPoint(x: 0.78, y: 0.72))
+                        .overlay { GeometryReader { over(in: $0.size) } }
                         .clipShape(RoundedRectangle(cornerRadius: Viewfinder.radius))
                         .overlay { AreaFrame(color: Design.live, hasEdge: false).padding(-3) }
                         .animation(Design.reducesMotion ? nil : .smooth(duration: 1), value: isClose)
@@ -333,8 +335,40 @@ struct RecordingStage: View {
             .animation(.snappy, value: preferences.recordClicks)
             .animation(.snappy, value: preferences.recordMicrophone)
             .animation(.snappy, value: preferences.recordSystemAudio)
+            .animation(.snappy, value: preferences.recordCamera)
+            .animation(.snappy, value: preferences.recordKeys)
         }
         .accessibilityHidden(true)
+    }
+
+    /// The person and a shortcut, where the video has them. The zoom does not move them.
+    @ViewBuilder private func over(in size: CGSize) -> some View {
+        let face = Face.box(preferences.recordFacePlace, max(preferences.recordFaceSize, 0.26), in: size)
+        if preferences.recordCamera {
+            Circle()
+                .fill(Design.graphite)
+                .overlay {
+                    Image(systemName: "person.fill")
+                        .font(.system(size: face.width * 0.62))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .offset(y: face.width * 0.12)
+                }
+                .clipShape(Circle())
+                .shadow(color: .black.opacity(0.3), radius: 4, y: 1)
+                .frame(width: face.width, height: face.width)
+                .position(x: face.midX, y: face.midY)
+                .transition(.scale(scale: 0.6).combined(with: .opacity))
+        }
+        if preferences.recordKeys {
+            let sign = CGSize(width: 40, height: 20), box = PressedKeys.box(sign, in: size, face: preferences.recordCamera ? face : nil)
+            Text("\u{2318} S")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: sign.width, height: sign.height)
+                .background(Capsule().fill(Design.graphite.opacity(0.86)))
+                .position(x: box.midX, y: box.midY)
+                .transition(.opacity)
+        }
     }
 
     private var resolution: String {

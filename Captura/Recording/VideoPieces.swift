@@ -260,14 +260,24 @@ extension VideoPlan {
         return changes + Self.changes(oldPlan, newPlan, range)
     }
 
-    /// Where the camera looks at something else, each by its own clock.
+    /// Where the camera looks at something else, the person is somewhere else, or another
+    /// shortcut is there, each by its own clock.
     private static func changes(_ old: VideoPlan, _ new: VideoPlan, _ range: ClosedRange<Double>) -> [ClosedRange<Double>] {
-        guard old.camera != new.camera || old.time != new.time && !(old.camera.steps.isEmpty && new.camera.steps.isEmpty) else { return [] }
+        // They are there all the time, or never.
+        guard (old.face == nil) == (new.face == nil) else { return [range.lowerBound...max(range.lowerBound, range.upperBound + 1)] }
+        let isSameFace = old.face == new.face && (old.time == new.time || (new.face?.steps.count ?? 1) == 1)
+        let isSameSign = old.signs.map(\.sign) == new.signs.map(\.sign) && (old.time == new.time || new.signs.isEmpty) && old.signs.map(\.box) == new.signs.map(\.box)
+        guard old.camera != new.camera || old.time != new.time && !(old.camera.steps.isEmpty && new.camera.steps.isEmpty) || !isSameFace || !isSameSign else { return [] }
         var changes: [ClosedRange<Double>] = [], from: Double?
         let frames = Int(range.lowerBound * 60)...max(Int(range.lowerBound * 60), Int((range.upperBound * 60).rounded(.up)))
         for frame in frames {
             let time = Double(frame) / 60, a = old.view(at: time), b = new.view(at: time)
-            let isSame = abs(a.minX - b.minX) < 1e-4 && abs(a.minY - b.minY) < 1e-4 && abs(a.width - b.width) < 1e-4
+            var isSame = abs(a.minX - b.minX) < 1e-4 && abs(a.minY - b.minY) < 1e-4 && abs(a.width - b.width) < 1e-4
+            if isSame, !isSameFace { isSame = old.faceBox(at: time) == new.faceBox(at: time) }
+            if isSame, !isSameSign {
+                let a = old.sign(at: time), b = new.sign(at: time)
+                isSame = a?.sign.sign.words == b?.sign.sign.words && a?.sign.box == b?.sign.box && abs((a?.share ?? 0) - (b?.share ?? 0)) < 0.01
+            }
             if !isSame { from = from ?? time - 1.0 / 60 } else if let start = from { changes.append(start...time); from = nil }
         }
         if let from { changes.append(from...max(from, range.upperBound + 1)) }

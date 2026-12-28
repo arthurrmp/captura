@@ -38,6 +38,11 @@ final class RecordingController {
     private var statusItem: NSStatusItem?
     private var recorder: ScreenRecorder?
     private var clicks: ClickListener?
+    private var keys: KeyListener?
+    /// The person, when they want to be in the video.
+    private var camera: CameraFeed?
+    private var bubble: FaceBubble?
+    private var cameraChoice: AnyCancellable?
     /// Adds the zoom meanwhile.
     private var ahead: ZoomAhead?
     private var timer: Timer?
@@ -77,6 +82,7 @@ final class RecordingController {
         controller.showBar()
         controller.watchMac()
         controller.watchMicrophone()
+        controller.watchCamera()
         if startsAtOnce { controller.startPressed() }
     }
 
@@ -132,6 +138,12 @@ final class RecordingController {
                 HUD.show(icon: "mic.slash", "Microphone is off for Captura in System Settings", duration: 4)
                 return
             }
+            // The person is asked at the switch; here only what they did since.
+            if preferences.recordKeys, !ScreenPermissions.accessibilityTrusted, !TestRun.isActive {
+                preferences.recordKeys = false
+                HUD.show(icon: "command", "To show shortcuts, allow Captura under Accessibility in System Settings", duration: 5)
+                return
+            }
             // Canceled while macOS asked.
             guard model.phase == .setup, Self.active === self else { return }
             if preferences.recordCountdown {
@@ -180,6 +192,7 @@ final class RecordingController {
             showsCursor: preferences.recordCursor,
             showsClicks: preferences.recordClicks,
             hidesDesktopFiles: preferences.hidesDesktopFiles,
+            face: bubble.map { Face(place: preferences.recordFacePlace, size: $0.size) },
             zooms: preferences.recordZoom
         ))
         recorder.onInterrupted = { [weak self] error in MainActor.assumeIsolated { self?.interrupted(error) } }
@@ -193,6 +206,9 @@ final class RecordingController {
             MainActor.assumeIsolated { self?.model.microphone.hearsNothing = nothing }
         }
         self.recorder = recorder
+        // From now on: the video begins with a picture of the person.
+        camera?.record { [weak recorder] in recorder?.receive(face: $0, at: $1) }
+        cameraChoice = nil
         activity = ProcessInfo.processInfo.beginActivity(
             options: [.idleDisplaySleepDisabled, .userInitiated], reason: "Recording the screen"
         )
@@ -216,11 +232,12 @@ final class RecordingController {
         Haptics.tap()
         // A test must not hear what the person at this Mac does.
         if !TestRun.isActive || ClickListener.isForReal { clicks = ClickListener(target, recorder: recorder) }
+        if preferences.recordKeys, !TestRun.isActive { keys = KeyListener(recorder) }
         model.hasMicrophone = preferences.recordMicrophone
         model.start()
         model.phase = .recording
-        if recorder.settings.zooms {
-            let ahead = ZoomAhead(recorder, closer: preferences.recordCloseness)
+        if recorder.settings.zooms || recorder.settings.face != nil {
+            let ahead = ZoomAhead(recorder, closer: recorder.settings.zooms ? preferences.recordCloseness : nil)
             self.ahead = ahead
             Task { await ahead.start() }
         }
@@ -301,29 +318,40 @@ final class RecordingController {
         model.phase = .finishing
         timer?.invalidate()
         hideBorder()
+        closeBubble()
         removeStatusItem()
-        let folder = preferences.saveDirectory, zooms = preferences.recordZoom, closer = preferences.recordCloseness
+        let folder = preferences.saveDirectory, zooms = preferences.recordZoom, closer = preferences.recordCloseness, wasFilmed = recorder.settings.face != nil
         Task {
             var saved: URL?, zoom: String?, problem = ""
             do {
                 let filmed = try await recorder.stop()
+                closeCamera()
+                let person = await recorder.finishedFace(), face = recorder.face
                 let made = await ahead?.finish()
                 let file = try await RecordingFiles.finish(raw: recorder.rawURL, in: folder, source: source)
                 saved = file
                 // The last click is often the one that ends it, such as closing
                 // the recorded window.
                 let activity = recorder.finishedActivity.cut(to: 0...max(0, filmed - 1.2))
-                zoom = await ZoomStore.shared.add(file, activity: activity, size: recorder.fileSize, quality: recorder.settings.quality)
+                zoom = await ZoomStore.shared.add(
+                    file, activity: activity, size: recorder.fileSize, quality: recorder.settings.quality, person: person.flatMap { film in face.map { (film, $0) } }
+                )
                 if let made, let zoom { ZoomStore.shared.take(made, for: zoom) }
                 // The video is safe; the zoom comes on top. A film that was made
                 // for it still needs its chosen size when it was switched off.
-                if zooms || recorder.settings.zooms, let zoom { ZoomStore.shared.set(zooms, closer: closer, zoom, file: file) }
+                if zooms || recorder.settings.zooms || person != nil || !activity.keys.isEmpty, let zoom {
+                    ZoomStore.shared.begin(zoom, file: file, zooms: zooms, closer: closer, keys: true)
+                }
+                if wasFilmed, person == nil || zoom == nil { problem = "The video is saved, but without the camera" }
             } catch {
                 AppState.debugLog("finishing the recording failed: \(error)")
                 await ahead?.throwAway()
+                closeCamera()
+                _ = await recorder.finishedFace()
                 // Whatever reached the disk can still be opened.
                 saved = await RecordingFiles.recover(recorder.rawURL, in: folder, source: source)
-                problem = if FileManager.default.fileExists(atPath: recorder.rawURL.path) {
+                if let file = saved { zoom = await ZoomStore.shared.addRecovered(file, RecordingFiles.face(of: recorder.rawURL), recorder.face) }
+                problem = if saved != nil { "" } else if FileManager.default.fileExists(atPath: recorder.rawURL.path) {
                     "The recording could not be saved. Captura will try again when it restarts"
                 } else if case RecordingError.noFrames = error {
                     "There was nothing to save: no picture came from the screen"
@@ -350,6 +378,8 @@ final class RecordingController {
                         "\(folder.lastPathComponent) is not available. Saved in \(saved.deletingLastPathComponent().lastPathComponent)",
                         duration: 6
                     )
+                } else if !problem.isEmpty {
+                    HUD.show(icon: "person.crop.circle", problem, duration: 5, untilSeen: true)
                 }
             } else {
                 HUD.show(icon: "exclamationmark.triangle", problem, duration: 5, untilSeen: true)
@@ -369,16 +399,18 @@ final class RecordingController {
             model.phase = .finishing
             timer?.invalidate()
             hideBorder()
+            closeBubble()
             removeStatusItem()
             Task {
                 // To the Trash, not gone: the button sits near Stop.
                 await ahead?.throwAway()
                 _ = try? await recorder.stop()
-                let named = RecordingFiles.unusedURL(
-                    RecordingFiles.workingDirectory, CaptureName.make(source, fallback: "Recording") + " (deleted)", "mov"
-                )
-                let moved = (try? FileManager.default.moveItem(at: recorder.rawURL, to: named)) != nil
-                _ = try? await NSWorkspace.shared.recycle([moved ? named : recorder.rawURL])
+                closeCamera()
+                let films = [(recorder.rawURL, "deleted"), (await recorder.finishedFace(), "deleted, camera")].compactMap { film, words in film.map { ($0, words) } }
+                _ = try? await NSWorkspace.shared.recycle(films.map { film, words in
+                    let named = RecordingFiles.unusedURL(RecordingFiles.workingDirectory, CaptureName.make(source, fallback: "Recording") + " (\(words))", "mov")
+                    return (try? FileManager.default.moveItem(at: film, to: named)) != nil ? named : film
+                })
                 close()
                 HUD.show(icon: "trash", "Recording moved to the Trash")
             }
@@ -412,6 +444,11 @@ final class RecordingController {
         timer = nil
         clicks?.stop()
         clicks = nil
+        keys?.stop()
+        keys = nil
+        cameraChoice = nil
+        closeBubble()
+        closeCamera()
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
         bar?.orderOut(nil)
@@ -510,6 +547,78 @@ final class RecordingController {
         }
     }
 
+    // MARK: - Camera
+
+    /// The person on the screen as soon as the switch is on, so that they can see
+    /// themselves and move the round window before it starts.
+    private func watchCamera() {
+        model.cameras = Cameras.all()
+        for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
+            observe(.default, name) { [weak self] note in
+                guard let self, let device = note.object as? AVCaptureDevice, device.hasMediaType(.video) else { return }
+                model.cameras = Cameras.all()
+                if name == AVCaptureDevice.wasDisconnectedNotification { cameraLeft(device.uniqueID) }
+            }
+        }
+        cameraChoice = preferences.$recordCamera.combineLatest(preferences.$cameraID).sink { [weak self] isOn, id in self?.showPerson(isOn, id) }
+    }
+
+    private func showPerson(_ isOn: Bool, _ id: String) {
+        // Permission is asked for at the switch, which comes here again.
+        guard isOn, let area = area(), TestRun.isActive || Cameras.isAllowed && Cameras.device(id) != nil else {
+            closeBubble()
+            closeCamera()
+            if isOn, !TestRun.isActive, !Cameras.isAllowed { askForCamera(id) }
+            return
+        }
+        if !TestRun.isActive {
+            let feed = camera ?? CameraFeed()
+            camera = feed
+            feed.start(id) { [weak self] in self?.bubble?.isReady() }
+        }
+        guard bubble == nil else { return }
+        let bubble = FaceBubble(camera, area: area, place: preferences.recordFacePlace, size: preferences.recordFaceSize)
+        bubble.onMove = { [weak self] place in
+            self?.preferences.recordFacePlace = place
+            self?.recorder?.moveFace(to: place)
+        }
+        self.bubble = bubble
+        // The bar with the buttons stays on top.
+        bar?.orderFrontRegardless()
+        #if DEBUG
+        if let picture = Self.testPerson { bubble.testShow(picture) }
+        #endif
+    }
+
+    private func askForCamera(_ id: String) {
+        Task {
+            guard await Cameras.ask() else {
+                preferences.recordCamera = false
+                return HUD.show(icon: "person.crop.circle", "The camera is off for Captura in System Settings", duration: 4)
+            }
+            if model.phase == .setup, Self.active === self, cameraChoice != nil { showPerson(preferences.recordCamera, id) }
+        }
+    }
+
+    private func cameraLeft(_ id: String) {
+        guard let camera, camera.deviceID == id else { return }
+        guard Self.isRecording else { return showPerson(preferences.recordCamera, preferences.cameraID) }
+        // What was filmed until now stays in the video.
+        closeBubble()
+        closeCamera()
+        HUD.show(icon: "person.crop.circle", "The camera is gone. The recording goes on without it", duration: 5, untilSeen: true)
+    }
+
+    private func closeBubble() {
+        bubble?.close()
+        bubble = nil
+    }
+
+    private func closeCamera() {
+        camera?.stop()
+        camera = nil
+    }
+
     static func microphoneAllowed() async -> Bool {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: true
@@ -567,9 +676,10 @@ final class RecordingController {
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let border = self.border else { return }
-                guard let frame = self.targetFrame() else { border.alphaValue = 0; return }
+                guard let frame = self.targetFrame() else { border.alphaValue = 0; self.bubble?.follow(nil); return }
                 border.alphaValue = 1
                 if border.frame != frame { border.setFrame(frame, display: true) }
+                self.bubble?.follow(self.area())
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -585,13 +695,19 @@ final class RecordingController {
 
     /// The border's frame, or nil when the window is not on screen.
     private func targetFrame() -> NSRect? {
+        if case .screen = target { return screen.frame.insetBy(dx: 2, dy: 2) }
+        return area()?.insetBy(dx: -7, dy: -7)
+    }
+
+    /// What is recorded, on the screen. Nil when the window is not there.
+    private func area() -> NSRect? {
         switch target {
-        case .region(let region): return region.cocoaRect.insetBy(dx: -7, dy: -7)
-        case .screen: return screen.frame.insetBy(dx: 2, dy: 2)
+        case .region(let region): return region.cocoaRect
+        case .screen: return screen.frame
         case .window(let id):
             guard let frame = Self.window(id)?.frame else { return nil }
             let top = NSScreen.screens.first?.frame.maxY ?? 0
-            return NSRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height).insetBy(dx: -7, dy: -7)
+            return NSRect(x: frame.minX, y: top - frame.maxY, width: frame.width, height: frame.height)
         }
     }
 
@@ -700,6 +816,11 @@ final class RecordingController {
         change?()
     }
     static func testPause() { active?.togglePause() }
+    /// Instead of a camera.
+    static var testPerson: CGImage?
+    static var testBubble: FaceBubble? { active?.bubble }
+    static func testFace(_ picture: CVPixelBuffer) { active?.recorder?.receive(face: picture, at: CMClockGetTime(CMClockGetHostTimeClock())) }
+    static func testPress(_ keys: String) { active?.recorder?.notePress(keys, ago: 0) }
     /// `point` is in points over all displays, from the top left.
     static func testClick(at point: CGPoint) { active?.recorder?.noteClick(at: point, ago: 0) }
     /// Looks like a running recording without recording, for the gallery.
@@ -740,6 +861,7 @@ final class RecordingModel: ObservableObject {
     /// The voice is in this recording.
     var hasMicrophone = false
     let microphone = MicrophoneModel()
+    @Published var cameras: [Microphones.Device] = []
     /// What is being recorded, in words.
     var target = ""
     private var before: TimeInterval = 0
@@ -832,6 +954,10 @@ private struct RecordingBar: View {
             on: "mic.fill", off: "mic.slash.fill", text: "Microphone", microphone: model.microphone, isOn: $preferences.recordMicrophone
         )
             .hint("Record your voice")
+        BarToggle(on: "person.crop.circle.fill", off: "person.crop.circle", text: "Camera", isOn: Binding(
+            get: { preferences.recordCamera }, set: { RecordingWishes.camera($0, preferences) }
+        ))
+            .hint("Show yourself in the video")
         BarToggle(on: "speaker.wave.2.fill", off: "speaker.slash.fill", text: "Mac sound", isOn: $preferences.recordSystemAudio)
             .hint("Record what the Mac plays")
         separator
@@ -844,11 +970,13 @@ private struct RecordingBar: View {
             .pickerStyle(.inline)
             Divider()
             MicrophoneMenu(model: model.microphone, chosen: $preferences.microphoneID)
+            DeviceMenu(title: "Camera", devices: model.cameras, chosen: $preferences.cameraID)
             Divider()
             Toggle("Show the pointer", isOn: $preferences.recordCursor)
             Toggle("Highlight clicks", isOn: $preferences.recordClicks)
                 .disabled(!preferences.recordCursor)
             Toggle("Zoom in on clicks", isOn: $preferences.recordZoom)
+            Toggle("Show shortcuts", isOn: Binding(get: { preferences.recordKeys }, set: { RecordingWishes.keys($0, preferences) }))
         }
         .menuStyle(.borderlessButton)
         .font(.system(size: 12, weight: .medium))
@@ -908,13 +1036,21 @@ private struct MicrophoneMenu: View {
     @ObservedObject var model: MicrophoneModel
     @Binding var chosen: String
 
+    var body: some View { DeviceMenu(title: "Microphone", devices: model.devices, chosen: $chosen) }
+}
+
+private struct DeviceMenu: View {
+    let title: String
+    let devices: [Microphones.Device]
+    @Binding var chosen: String
+
     var body: some View {
-        Menu("Microphone") {
-            Picker("Microphone", selection: Binding(
-                get: { Microphones.usable(chosen, among: model.devices) ?? "" }, set: { chosen = $0 }
+        Menu(title) {
+            Picker(title, selection: Binding(
+                get: { Microphones.usable(chosen, among: devices) ?? "" }, set: { chosen = $0 }
             )) {
                 Text("The one macOS uses").tag("")
-                ForEach(model.devices) { Text($0.name).tag($0.id) }
+                ForEach(devices) { Text($0.name).tag($0.id) }
             }
             .pickerStyle(.inline)
             .labelsHidden()

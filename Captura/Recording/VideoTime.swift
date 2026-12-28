@@ -131,15 +131,21 @@ extension CMTime {
 // MARK: - A film with another time
 
 extension VideoTime {
+    /// The person has a file of their own, where every track can have the same number as
+    /// one of the film.
+    static let faceTrack: CMPersistentTrackID = 9_000
+
     /// The film as an asset that already has this time, for the player and for the
-    /// sound. The first moment of the film is its first one too.
-    func asset(picture: AVAssetTrack?, sounds: [AVAssetTrack]) throws -> (asset: AVComposition, mix: AVAudioMix?) {
+    /// sound. The first moment of the film is its first one too. `face`: the person is in
+    /// it too, beside the film.
+    func asset(picture: AVAssetTrack?, sounds: [AVAssetTrack], face: AVAssetTrack? = nil) throws -> (asset: AVComposition, mix: AVAudioMix?) {
         func exact(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 48_000) }
         let result = AVMutableComposition()
         var quiet: [AVMutableAudioMixInputParameters] = []
-        for track in [picture].compactMap({ $0 }) + sounds {
-            guard let copy = result.addMutableTrack(withMediaType: track.mediaType, preferredTrackID: track.trackID) else { throw RecordingError.noFrames }
-            for piece in pieces {
+        let all = ([picture] + sounds).compactMap { $0?.timeRange.end.seconds }.max() ?? 0
+        for track in [picture, face].compactMap({ $0 }) + sounds {
+            guard let copy = result.addMutableTrack(withMediaType: track.mediaType, preferredTrackID: track === face ? Self.faceTrack : track.trackID) else { throw RecordingError.noFrames }
+            for piece in isPlain ? [Piece(film: 0...all, start: 0, length: all, speed: 1)] : pieces {
                 let start = exact(piece.film.lowerBound)
                 // One sound can begin later than the picture, or end sooner.
                 let part = CMTimeRange(start: start, end: exact(piece.film.upperBound)).intersection(track.timeRange)
@@ -148,7 +154,7 @@ extension VideoTime {
                 try copy.insertTimeRange(part, of: track, at: at)
                 if piece.speed != 1 { copy.scaleTimeRange(CMTimeRange(start: at, duration: part.duration), toDuration: exact(part.duration.seconds / piece.rate)) }
             }
-            if track.mediaType == .audio { quiet.append(volume(copy)) }
+            if track.mediaType == .audio, !isPlain { quiet.append(volume(copy)) }
         }
         guard !quiet.isEmpty else { return (result, nil) }
         let mix = AVMutableAudioMix()

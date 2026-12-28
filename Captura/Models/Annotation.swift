@@ -7,6 +7,8 @@ enum ResizeHandle: CaseIterable {
     case lineStart, lineEnd, curveMid
     // Drag up/down to change stroke width
     case strokeControl
+    /// What a magnifier shows. Drag it to show something else.
+    case detail
 
     /// One point of a handle on the canvas. A film is shown smaller than it is, and
     /// what people take hold of must not shrink with it. The canvas sets it before
@@ -29,12 +31,16 @@ enum ResizeHandle: CaseIterable {
         case .rightCenter: return .frameResize(position: .right, directions: .all)
         case .lineStart, .lineEnd, .curveMid: return .crosshair
         case .strokeControl: return .resizeUpDown
+        case .detail: return .openHand
         }
     }
 }
 
 enum AnnotationTool: String, CaseIterable, Identifiable {
-    case arrow, line, rectangle, ellipse, pen, text, blur, highlight, number
+    case arrow, line, rectangle, ellipse, pen, text, blur, highlight, spotlight, magnifier, number
+
+    /// A video has the zoom for details.
+    static let forVideo = allCases.filter { $0 != .magnifier }
 
     var id: String { rawValue }
 
@@ -52,6 +58,8 @@ enum AnnotationTool: String, CaseIterable, Identifiable {
         case .text: return "textformat"
         case .blur: return "aqi.medium"
         case .highlight: return "highlighter"
+        case .spotlight: return "circle.rectangle.filled.pattern.diagonalline"
+        case .magnifier: return "plus.magnifyingglass"
         case .number: return "1.circle"
         }
     }
@@ -81,6 +89,8 @@ protocol Annotation: AnyObject {
     /// Where `drawHandles` paints.
     var handleSpots: [CGRect] { get }
     func move(by delta: CGSize)
+    /// The same with the hand. Only a magnifier makes a difference.
+    func carry(by delta: CGSize)
     func applyResize(handle: ResizeHandle, delta: CGSize)
     /// Snapshot of the geometry; invoking the returned closure restores it.
     func captureGeometry() -> () -> Void
@@ -117,14 +127,19 @@ extension Annotation {
         case is TextAnnotation: .text
         case is BlurAnnotation: .blur
         case is HighlightAnnotation: .highlight
+        case is SpotlightAnnotation: .spotlight
+        case is MagnifierAnnotation: .magnifier
         case is NumberAnnotation: .number
         default: nil
         }
     }
 
-    /// Covers and highlights belong to what is in the picture: they end at
+    /// Covers, highlights and lights belong to what is in the picture: they end at
     /// its edge and never make it larger.
-    var staysInPicture: Bool { self is BlurAnnotation || self is HighlightAnnotation }
+    var staysInPicture: Bool { self is BlurAnnotation || self is HighlightAnnotation || self is SpotlightAnnotation || self is MagnifierAnnotation }
+
+    /// Painted as a part of the picture, and not on it.
+    var isInPaper: Bool { self is BlurAnnotation || self is TranslationPatchAnnotation || self is SpotlightAnnotation }
 
     /// The accent dot that adjusts stroke width, shown while selected.
     var strokeControlPoint: CGPoint {
@@ -203,6 +218,8 @@ extension Annotation {
         bounds.origin.y += delta.height
     }
 
+    func carry(by delta: CGSize) { move(by: delta) }
+
     func applyResize(handle: ResizeHandle, delta: CGSize) {
         var b = bounds
         switch handle {
@@ -228,7 +245,7 @@ extension Annotation {
         case .strokeControl:
             adjustStrokeWidth(by: delta)
             return
-        case .lineStart, .lineEnd, .curveMid:
+        case .lineStart, .lineEnd, .curveMid, .detail:
             break
         }
         // Keep size positive when a handle is dragged past the opposite edge.
@@ -791,7 +808,7 @@ final class TextAnnotation: Annotation {
             target.origin.x += delta.width; target.size.width -= delta.width
         case .rightCenter:
             target.size.width += delta.width
-        case .lineStart, .lineEnd, .curveMid, .strokeControl:
+        case .lineStart, .lineEnd, .curveMid, .strokeControl, .detail:
             return
         }
         target = target.standardized

@@ -28,7 +28,7 @@ final class ZoomPainter: @unchecked Sendable {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
               let library = try? device.makeLibrary(source: Self.source, options: nil) else { return nil }
         var pipelines: [String: MTLComputePipelineState] = [:]
-        for name in ["zoom", "tiles", "cells", "blurY", "blurC", "solidY", "solidC", "highlightY", "highlightC", "pictureY", "pictureC"] {
+        for name in ["zoom", "tiles", "cells", "blurY", "blurC", "solidY", "solidC", "highlightY", "highlightC", "pictureY", "pictureC", "darkY", "darkC", "faceY", "faceC"] {
             guard let function = library.makeFunction(name: name), let pipeline = try? device.makeComputePipelineState(function: function) else { return nil }
             pipelines[name] = pipeline
         }
@@ -48,53 +48,74 @@ final class ZoomPainter: @unchecked Sendable {
         draw(frame, VideoPlan(size: .zero, part: view), at: 0, into: result)
     }
 
-    /// `frame` as `plan` shows it at `time`.
+    /// `frame` as `plan` shows it at `time`. `face`: what the camera filmed then.
     @discardableResult
-    func draw(_ frame: CVPixelBuffer, _ plan: VideoPlan, at time: Double, into result: CVPixelBuffer) -> Bool {
-        start(frame, plan, at: time, into: result)?.finish() ?? false
+    func draw(_ frame: CVPixelBuffer, _ plan: VideoPlan, at time: Double, face: CVPixelBuffer? = nil, into result: CVPixelBuffer) -> Bool {
+        start(frame, plan, at: time, face: face, into: result)?.finish() ?? false
     }
 
-    /// A picture that the graphics chip is working on. It keeps both buffers
+    /// A picture that the graphics chip is working on. It keeps the buffers
     /// until then, so that nobody else gets them meanwhile.
     final class Drawing: @unchecked Sendable {
         private let commands: MTLCommandBuffer
-        private let frame: CVPixelBuffer, result: CVPixelBuffer
+        /// The film, the result, and the person.
+        private let buffers: [CVPixelBuffer]
 
-        fileprivate init(_ commands: MTLCommandBuffer, _ frame: CVPixelBuffer, _ result: CVPixelBuffer) {
+        fileprivate init(_ commands: MTLCommandBuffer, _ buffers: [CVPixelBuffer]) {
             self.commands = commands
-            self.frame = frame
-            self.result = result
+            self.buffers = buffers
         }
 
         /// Waits for it.
         func finish() -> Bool {
             commands.waitUntilCompleted()
-            CVBufferPropagateAttachments(frame, result)
+            CVBufferPropagateAttachments(buffers[0], buffers[1])
             return commands.status == .completed
         }
     }
 
     /// Does not wait, so that a film can have some pictures on their way at once.
-    func start(_ frame: CVPixelBuffer, _ plan: VideoPlan, at time: Double, into result: CVPixelBuffer) -> Drawing? {
+    func start(_ frame: CVPixelBuffer, _ plan: VideoPlan, at time: Double, face: CVPixelBuffer? = nil, into result: CVPixelBuffer) -> Drawing? {
         // What Metal makes for one picture goes with it.
-        autoreleasepool { commit(frame, plan, at: time, into: result) }
+        autoreleasepool { commit(frame, plan, at: time, face, into: result) }
     }
 
-    private func commit(_ frame: CVPixelBuffer, _ plan: VideoPlan, at time: Double, into result: CVPixelBuffer) -> Drawing? {
+    private func commit(_ frame: CVPixelBuffer, _ plan: VideoPlan, at time: Double, _ face: CVPixelBuffer?, into result: CVPixelBuffer) -> Drawing? {
         guard let film = planes(frame, .shaderRead), let end = planes(result, .shaderWrite),
               let commands = queue.makeCommandBuffer() else { return nil }
         var shown = film
-        let layers = plan.layers.map { ($0, $0.time.share(at: time)) }.filter { $0.1 > 0 }
+        let layers = plan.layers.map { ($0, $0.share(at: time)) }.filter { $0.1 > 0 }
         if !layers.isEmpty {
             // Every place is counted in pixels of one film. On another one a cover
             // would be beside what it hides.
             guard plan.film.map({ Int($0.width) == film.y.width && Int($0.height) == film.y.height }) ?? true else { return nil }
-            guard let room = room(film.y.width, film.y.height), copy(film, to: room.a, nil, commands) else { return nil }
-            for (layer, share) in layers { guard paint(layer, Float(share), film, room, commands) else { return nil } }
+            guard let room = room(.film, film.y.width, film.y.height), copy(film, to: room.a, nil, commands) else { return nil }
+            for (layer, share) in layers { guard paint(layer, Float(share), film, room, commands, at: time) else { return nil } }
             shown = room.a
         }
-        let view = plan.view(at: time)
-        guard let encoder = commands.makeComputeCommandEncoder() else { return nil }
+        // The person and the shortcuts are not part of what the camera goes closer to.
+        let person = face.flatMap { face in plan.faceBox(at: time).map { (face, $0) } }, sign = plan.sign(at: time)
+        var over: Room?
+        if person != nil || sign != nil {
+            guard let room = room(.result, end.y.width, end.y.height) else { return nil }
+            over = room
+        }
+        guard scale(shown, plan.view(at: time), to: over?.a ?? end, commands) else { return nil }
+        if let over {
+            if let (face, box) = person { guard paint(face, box, over, commands) else { return nil } }
+            if let (sign, share) = sign {
+                let layer = VideoPlan.Layer(ink: .picture(sign.ink), place: sign.place, time: .init(range: nil))
+                guard paint(layer, Float(share), over.a, over, commands) else { return nil }
+            }
+            guard copy(over.a, to: end, nil, commands) else { return nil }
+        }
+        commands.commit()
+        return Drawing(commands, [frame, result] + [face].compactMap { $0 })
+    }
+
+    /// `view` of a picture as all of another one.
+    private func scale(_ shown: Planes, _ view: CGRect, to end: Planes, _ commands: MTLCommandBuffer) -> Bool {
+        guard let encoder = commands.makeComputeCommandEncoder() else { return false }
         for (read, write, isColor) in [(shown.y, end.y, false), (shown.c, end.c, true)] {
             let size = SIMD2(Double(read.width), Double(read.height)), out = SIMD2(Double(write.width), Double(write.height))
             let scale = SIMD2(Double(view.width), Double(view.height)) * size / out
@@ -106,8 +127,33 @@ final class ZoomPainter: @unchecked Sendable {
             run("zoom", encoder, [read, write], &camera, (write.width, write.height))
         }
         encoder.endEncoding()
-        commands.commit()
-        return Drawing(commands, frame, result)
+        return true
+    }
+
+    // MARK: - The person
+
+    private struct Disc {
+        /// Where the painted part begins, and where the picture of the person does.
+        var origin: SIMD2<Int32>, face: SIMD2<Int32>
+        var side: Int32
+    }
+
+    /// Round, as in a mirror, and with a soft shadow, so that it stands out from a
+    /// white page.
+    private func paint(_ face: CVPixelBuffer, _ box: CGRect, _ room: Room, _ commands: MTLCommandBuffer) -> Bool {
+        guard let from = planes(face, .shaderRead) else { return false }
+        let wide = room.a.y.width, high = room.a.y.height, side = max(2, Int(box.width / 2) * 2), x = Int((box.minX / 2).rounded()) * 2, y = Int((box.minY / 2).rounded()) * 2
+        // First in its own size, with every pixel of the camera.
+        let short = Double(min(from.y.width, from.y.height)), width = short / Double(from.y.width), height = short / Double(from.y.height)
+        guard let small = self.room(.face, side, side), scale(from, CGRect(x: (1 - width) / 2, y: (1 - height) / 2, width: width, height: height), to: small.a, commands) else { return false }
+        let air = (side / 6) / 2 * 2 + 2, left = max(0, x - air), top = max(0, y - air)
+        let place = (x: left, y: top, width: (min(wide, x + side + air) - left) / 2 * 2, height: (min(high, y + side + air) - top) / 2 * 2)
+        guard place.width > 0, place.height > 0, copy(room.a, to: room.b, place, commands), let encoder = commands.makeComputeCommandEncoder() else { return false }
+        defer { encoder.endEncoding() }
+        var disc = Disc(origin: SIMD2(Int32(left), Int32(top)), face: SIMD2(Int32(x), Int32(y)), side: Int32(side))
+        run("faceY", encoder, [room.b.y, small.a.y, room.a.y], &disc, (place.width, place.height))
+        run("faceC", encoder, [room.b.c, small.a.c, room.a.c], &disc, (place.width / 2, place.height / 2))
+        return true
     }
 
     // MARK: - Covers and marks
@@ -122,7 +168,9 @@ final class ZoomPainter: @unchecked Sendable {
         var color = SIMD4<Float>(0, 0, 0, 0)
     }
 
-    private func paint(_ layer: VideoPlan.Layer, _ share: Float, _ film: Planes, _ room: Room, _ commands: MTLCommandBuffer) -> Bool {
+    private struct Light { var box: SIMD4<Float>, radius: Float, share: Float }
+
+    private func paint(_ layer: VideoPlan.Layer, _ share: Float, _ film: Planes, _ room: Room, _ commands: MTLCommandBuffer, at time: Double = 0) -> Bool {
         let place = layer.place
         guard place.x >= 0, place.y >= 0, place.width > 0, place.height > 0, place.x + place.width <= film.y.width, place.y + place.height <= film.y.height else { return false }
         var area = Area(origin: SIMD2(Int32(place.x), Int32(place.y)), size: SIMD2(Int32(place.width), Int32(place.height)), share: share)
@@ -137,6 +185,16 @@ final class ZoomPainter: @unchecked Sendable {
             area.color = SIMD4(color, 1)
             run(name + "Y", encoder, [room.b.y, room.b.c, room.a.y], &area, whole)
             run(name + "C", encoder, [room.b.y, room.b.c, room.a.c], &area, half)
+        case .dark(let lights):
+            // More than anybody draws, and as much as fits.
+            let now = lights.map { light in
+                Light(box: SIMD4(Float(light.box.minX), Float(light.box.minY), Float(light.box.maxX), Float(light.box.maxY)), radius: Float(light.radius), share: Float(light.time.share(at: time)))
+            }.filter { $0.share > 0 }.prefix(100)
+            area.tile = Int32(now.count)
+            area.share *= Float(SpotlightAnnotation.darkness)
+            now.withContiguousStorageIfAvailable { encoder.setBytes($0.baseAddress!, length: MemoryLayout<Light>.stride * $0.count, index: 1) }
+            run("darkY", encoder, [room.b.y, room.a.y], &area, whole)
+            run("darkC", encoder, [room.b.c, room.a.c], &area, half)
         case .picture(let picture):
             run("pictureY", encoder, [room.b.y, room.a.y, picture], &area, whole)
             run("pictureC", encoder, [room.b.c, room.a.c, picture], &area, half)
@@ -187,28 +245,30 @@ final class ZoomPainter: @unchecked Sendable {
     /// graphics chip takes the pictures one after the other, and each begins with
     /// the whole film.
     private struct Room { let a: Planes, b: Planes }
+    /// What it is for: one picture can need all of them.
+    private enum Use { case film, result, face }
     /// The last two sizes: two different films can be open.
-    private var rooms: [Room] = []
+    private var rooms: [Use: [Room]] = [:]
     private let lock = NSLock()
 
-    private func room(_ width: Int, _ height: Int) -> Room? {
+    private func room(_ use: Use, _ width: Int, _ height: Int) -> Room? {
         lock.lock()
         defer { lock.unlock() }
-        if let ready = rooms.first(where: { $0.a.y.width == width && $0.a.y.height == height }) { return ready }
+        if let ready = rooms[use]?.first(where: { $0.a.y.width == width && $0.a.y.height == height }) { return ready }
         func planes() -> Planes? {
             guard let y = texture(.r8Unorm, width, height), let c = texture(.rg8Unorm, (width + 1) / 2, (height + 1) / 2) else { return nil }
             return (y, c)
         }
         guard let a = planes(), let b = planes() else { return nil }
         let room = Room(a: a, b: b)
-        rooms = Array(rooms.suffix(1)) + [room]
+        rooms[use] = (rooms[use] ?? []).suffix(1) + [room]
         return room
     }
 
     /// Nobody plays or saves a video any more.
     func rest() {
         lock.lock()
-        rooms = []
+        rooms = [:]
         lock.unlock()
     }
 
@@ -386,6 +446,34 @@ final class ZoomPainter: @unchecked Sendable {
         to.write(float4(toC(marked(toRGB(y, underC.read(place).rg), area)) + 128.0 / 255.0, 0, 0), place);
     }
 
+    struct Light { float4 box; float radius; float share; };
+
+    // The darkness is as deep as the brightest light is there. Every light takes away as
+    // much of it as there is of itself.
+    static float dark(float2 at, constant Area &area, constant Light *lights) {
+        float all = 0, lit = 0;
+        for (int i = 0; i < area.tile; i++) {
+            float4 box = lights[i].box;
+            float2 half_ = (box.zw - box.xy) / 2;
+            float radius = min(lights[i].radius, min(half_.x, half_.y));
+            float2 way = abs(at - (box.xy + box.zw) / 2) - half_ + radius;
+            float away = length(max(way, 0.0)) + min(max(way.x, way.y), 0.0) - radius;
+            all = max(all, lights[i].share);
+            lit = max(lit, lights[i].share * saturate(0.5 - away));
+        }
+        return all > 0 ? area.share * (all - lit) / all : 0;
+    }
+
+    kernel void darkY(Read under [[texture(0)]], Write to [[texture(1)]],
+                      constant Area &area [[buffer(0)]], constant Light *lights [[buffer(1)]], uint2 at [[thread_position_in_grid]]) {
+        to.write(float4(mix(under.read(at).r, 16.0 / 255.0, dark(float2(at) + 0.5, area, lights))), at);
+    }
+
+    kernel void darkC(Read under [[texture(0)]], Write to [[texture(1)]],
+                      constant Area &area [[buffer(0)]], constant Light *lights [[buffer(1)]], uint2 at [[thread_position_in_grid]]) {
+        to.write(float4(mix(under.read(at).rg, float2(128.0 / 255.0), dark(float2(at) * 2 + float2(0.5, 1), area, lights)), 0, 0), at);
+    }
+
     kernel void pictureY(Read under [[texture(0)]], Write to [[texture(1)]], Read picture [[texture(2)]],
                          constant Area &area [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
         uint2 place = uint2(area.origin) + at;
@@ -405,6 +493,47 @@ final class ZoomPainter: @unchecked Sendable {
         }
         ink *= area.share;
         to.write(float4(under.read(place).rg * (1 - ink.a) + toC(ink.rgb) + ink.a * 128.0 / 255.0, 0, 0), place);
+    }
+
+    struct Disc { int2 origin; int2 face; int side; };
+
+    // How dark the shadow is at this distance outside of the edge.
+    static float shade(float away, float side) {
+        float far = max(away, 0.0) / (side * 0.065);
+        return 0.34 * exp(-far * far);
+    }
+
+    kernel void faceY(Read under [[texture(0)]], Read face [[texture(1)]], Write to [[texture(2)]],
+                      constant Disc &disc [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+        uint2 place = uint2(disc.origin) + at;
+        int2 spot = int2(place) - disc.face;
+        float side = disc.side;
+        float2 way = float2(spot) + 0.5 - side / 2;
+        float dark = shade(length(way - float2(0, side * 0.015)) - side / 2, side);
+        float y = mix(under.read(place).r, 16.0 / 255.0, dark);
+        float share = saturate(side / 2 - length(way) + 0.5);
+        if (share > 0) {
+            int2 pixel = clamp(int2(disc.side - 1 - spot.x, spot.y), int2(0), int2(disc.side - 1));
+            y = mix(y, face.read(uint2(pixel)).r, share);
+        }
+        to.write(float4(y), place);
+    }
+
+    kernel void faceC(Read under [[texture(0)]], Read face [[texture(1)]], Write to [[texture(2)]],
+                      constant Disc &disc [[buffer(0)]], uint2 at [[thread_position_in_grid]]) {
+        uint2 place = uint2(disc.origin) / 2 + at;
+        int2 spot = int2(place) - disc.face / 2;
+        float side = disc.side;
+        float2 way = float2(spot) * 2 + float2(0.5, 1) - side / 2;
+        float dark = shade(length(way - float2(0, side * 0.015)) - side / 2, side);
+        float2 c = mix(under.read(place).rg, float2(128.0 / 255.0), dark);
+        float share = saturate((side / 2 - length(way)) / 2 + 0.5);
+        if (share > 0) {
+            int last = disc.side / 2 - 1;
+            int2 pixel = clamp(int2(last - spot.x, spot.y), int2(0), int2(last));
+            c = mix(c, face.read(uint2(pixel)).rg, share);
+        }
+        to.write(float4(c, 0, 0), place);
     }
     """
 }

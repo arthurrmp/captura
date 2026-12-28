@@ -136,7 +136,8 @@ final class EditorTools {
         defer { isShowingSelection = false }
         showSelectedCover()
         guard let selected = canvas.selectedAnnotations.first else { return showStyle() }
-        if !(selected is BlurAnnotation) { show(Color(nsColor: selected.color), \.color) }
+        show(canvas.selectedAnnotations.allSatisfy { $0 is SpotlightAnnotation }, \.isColorless)
+        if !(selected is BlurAnnotation || selected is SpotlightAnnotation) { show(Color(nsColor: selected.color), \.color) }
         if selected.supportsStrokeControl { show(Double(selected.strokeWidth), \.strokeWidth) }
         if let arrow = selected as? ArrowAnnotation { show(Double(arrow.headLength), \.arrowHeadLength) }
     }
@@ -187,6 +188,7 @@ final class EditorTools {
         isShowingSelection = true
         defer { isShowingSelection = wasShowing }
         let look = look(of: styledTool)
+        show(styledTool == .spotlight, \.isColorless)
         if styledTool != .blur { show(Color(nsColor: look.color), \.color) }
         show(Double(look.width), \.strokeWidth)
         show(18 * Double(canvas.markScale), \.arrowHeadLength)
@@ -242,7 +244,7 @@ final class EditorTools {
     func choose(_ key: String) -> Bool {
         if key == "c" {
             state.tool = .crop
-        } else if let tool = AnnotationTool.tool(forKey: key) {
+        } else if let tool = AnnotationTool.tool(forKey: key), !canvas.isOverFilm || AnnotationTool.forVideo.contains(tool) {
             state.tool = .annotate(tool)
         } else { return false }
         return true

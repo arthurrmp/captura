@@ -66,6 +66,8 @@ struct RecordingSettings {
     var showsCursor = true
     var showsClicks = true
     var hidesDesktopFiles = false
+    /// The person is filmed too, into a file of their own, and stands here.
+    var face: Face?
     /// The film is made as sharp as possible, because parts of it will be
     /// shown larger. `quality` is then for the file that is made from it.
     var zooms = false
@@ -128,6 +130,13 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     /// that gets another shape leaves an edge empty.
     private var place: (screen: CGRect, picture: CGRect)?
     private var pointerTimer: DispatchSourceTimer?
+    /// Films the person, once there is a picture of them.
+    private var faceWriter: FaceWriter?
+    /// The last one from before the start: the video begins with it.
+    private var faceBefore: CVPixelBuffer?
+    private var person: Face?
+    /// Where the person is, and where they were moved to. Nil: nobody is filmed.
+    var face: Face? { queue.sync { person } }
     private var isPressed = false
     /// Pictures that the encoder had no time for.
     private var lost = 0
@@ -149,6 +158,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     init(rawURL: URL, settings: RecordingSettings) {
         self.rawURL = rawURL
         self.settings = settings
+        person = settings.face
     }
 
     // MARK: - Control
@@ -318,6 +328,45 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         }
     }
 
+    /// A shortcut that somebody wants to have in the video.
+    func notePress(_ keys: String, ago: Double) {
+        queue.async { [self] in if let time = position(ago: ago) { activity.press(keys, time: time) } }
+    }
+
+    /// Somebody put the round window somewhere else. In a pause: from there on.
+    func moveFace(to place: CGPoint) {
+        queue.async { [self] in
+            guard let origin else { person = person.map { Face(place: place, size: $0.size) }; return }
+            person?.add(place, time: ((pausedAt ?? now) - origin - pausedTotal).seconds)
+        }
+    }
+
+    /// A picture of the camera, with its time on the clock of the Mac.
+    func receive(face picture: CVPixelBuffer, at host: CMTime) {
+        queue.async { [self] in
+            guard person != nil, !ended else { return }
+            let time = stream?.synchronizationClock.map { CMSyncConvertTime(host, from: CMClockGetHostTimeClock(), to: $0) } ?? host
+            guard let origin else { return faceBefore = picture }
+            if let resumedAt, time < resumedAt { return }
+            guard pausedAt == nil, writer?.status == .writing else { return }
+            if faceWriter == nil {
+                do { faceWriter = try FaceWriter(RecordingFiles.face(of: rawURL)) } catch {
+                    AppState.debugLog("the camera cannot be filmed: \(error)")
+                    return person = nil
+                }
+                if let faceBefore { faceWriter?.append(faceBefore, at: .zero) }
+                faceBefore = nil
+            }
+            faceWriter?.append(picture, at: time - origin - pausedTotal)
+        }
+    }
+
+    /// The film of the camera, when it is complete. After `stop`.
+    func finishedFace() async -> URL? {
+        guard let writer = queue.sync(execute: { faceWriter }) else { return nil }
+        return await writer.finish() ? RecordingFiles.face(of: rawURL) : nil
+    }
+
     /// The time in the file; nil before the first picture and in a pause.
     private func position(ago: Double) -> Double? {
         guard !ended, pausedAt == nil, let origin else { return nil }
@@ -393,6 +442,7 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             microphone?.markAsFinished()
             writer.endSession(atSourceTime: length)
             lastFrame = nil
+            faceBefore = nil
             return length
         }
         await writer?.finishWriting()
@@ -401,9 +451,10 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     }
 
     func cancel() async {
-        queue.sync { ended = true; lastFrame = nil; heartbeat?.cancel(); pointerTimer?.cancel() }
+        queue.sync { ended = true; lastFrame = nil; faceBefore = nil; heartbeat?.cancel(); pointerTimer?.cancel() }
         try? await stream?.stopCapture()
         writer?.cancelWriting()
+        queue.sync { faceWriter?.cancel() }
         try? FileManager.default.removeItem(at: rawURL)
     }
 
@@ -600,5 +651,52 @@ final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         queue.async { [self] in interrupt(error) }
+    }
+}
+
+/// Writes the person into a file, as a square: more is never shown.
+private final class FaceWriter: @unchecked Sendable {
+    private let writer: AVAssetWriter
+    private let input: AVAssetWriterInput
+    private let adaptor: AVAssetWriterInputPixelBufferAdaptor
+    private var last = CMTime.invalid
+    static let side = 720
+
+    init(_ url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        writer.movieFragmentInterval = CMTime(seconds: 5, preferredTimescale: 600)
+        input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: Self.side, AVVideoHeightKey: Self.side,
+            AVVideoScalingModeKey: AVVideoScalingModeResizeAspectFill, AVVideoColorPropertiesKey: ScreenRecorder.colors,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: 3_500_000, AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel, AVVideoH264EntropyModeKey: AVVideoH264EntropyModeCABAC,
+                AVVideoExpectedSourceFrameRateKey: 30, AVVideoMaxKeyFrameIntervalDurationKey: 2, AVVideoAllowFrameReorderingKey: false,
+            ] as [String: Any],
+        ])
+        input.expectsMediaDataInRealTime = true
+        writer.add(input)
+        adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+        guard writer.startWriting() else { throw RecordingError.writer(writer.error) }
+        writer.startSession(atSourceTime: .zero)
+    }
+
+    func append(_ picture: CVPixelBuffer, at time: CMTime) {
+        guard writer.status == .writing, time >= .zero, !last.isValid || time > last, input.isReadyForMoreMediaData else { return }
+        if adaptor.append(picture, withPresentationTime: time) { last = time }
+    }
+
+    func finish() async -> Bool {
+        guard writer.status == .writing, last.isValid else { return false }
+        input.markAsFinished()
+        // The last picture stays for as long as any other.
+        writer.endSession(atSourceTime: last + CMTime(value: 1, timescale: 30))
+        await writer.finishWriting()
+        return writer.status == .completed
+    }
+
+    func cancel() {
+        writer.cancelWriting()
+        try? FileManager.default.removeItem(at: writer.outputURL)
     }
 }

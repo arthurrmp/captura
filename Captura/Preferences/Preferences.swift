@@ -152,6 +152,24 @@ final class Preferences: ObservableObject {
     @Published var openEditorAfterRecording: Bool {
         didSet { save() }
     }
+    /// Films the person too. Where they are in the video, and how large.
+    @Published var recordCamera: Bool {
+        didSet { save() }
+    }
+    /// `AVCaptureDevice.uniqueID`. Empty: the one macOS uses.
+    @Published var cameraID: String {
+        didSet { save() }
+    }
+    @Published var recordFacePlace: CGPoint {
+        didSet { save() }
+    }
+    @Published var recordFaceSize: Double {
+        didSet { save() }
+    }
+    /// Shows shortcuts in the video.
+    @Published var recordKeys: Bool {
+        didSet { save() }
+    }
     @Published var recordCountdown: Bool {
         didSet { save() }
     }
@@ -302,6 +320,12 @@ final class Preferences: ObservableObject {
         self.recordZoom = defaults.bool(forKey: "recordZoom")
         self.recordCloseness = (defaults.object(forKey: "recordCloseness") as? Double).map { min(max($0, ZoomCamera.choices.lowerBound), ZoomCamera.choices.upperBound) } ?? ZoomCamera.usual
         self.openEditorAfterRecording = defaults.bool(forKey: "openEditorAfterRecording")
+        self.recordCamera = defaults.bool(forKey: "recordCamera")
+        self.cameraID = defaults.string(forKey: "cameraID") ?? ""
+        func share(_ key: String) -> Double { min(max(defaults.object(forKey: key) as? Double ?? 1, 0), 1) }
+        self.recordFacePlace = CGPoint(x: share("recordFaceX"), y: share("recordFaceY"))
+        self.recordFaceSize = min(max(defaults.object(forKey: "recordFaceSize") as? Double ?? Face.usual, Face.sizes.lowerBound), Face.sizes.upperBound)
+        self.recordKeys = defaults.bool(forKey: "recordKeys")
         self.recordCountdown = defaults.object(forKey: "recordCountdown") as? Bool ?? true
         self.copyAfterRecording = defaults.bool(forKey: "copyAfterRecording")
 
@@ -400,6 +424,12 @@ final class Preferences: ObservableObject {
         defaults.set(recordZoom, forKey: "recordZoom")
         defaults.set(recordCloseness, forKey: "recordCloseness")
         defaults.set(openEditorAfterRecording, forKey: "openEditorAfterRecording")
+        defaults.set(recordCamera, forKey: "recordCamera")
+        defaults.set(cameraID, forKey: "cameraID")
+        defaults.set(recordFacePlace.x, forKey: "recordFaceX")
+        defaults.set(recordFacePlace.y, forKey: "recordFaceY")
+        defaults.set(recordFaceSize, forKey: "recordFaceSize")
+        defaults.set(recordKeys, forKey: "recordKeys")
         defaults.set(recordCountdown, forKey: "recordCountdown")
         defaults.set(copyAfterRecording, forKey: "copyAfterRecording")
         defaults.set(true, forKey: "hasNewToolHotkeys")

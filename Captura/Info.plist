@@ -52,6 +52,8 @@
 	<true/>
 	<key>SUVerifyUpdateBeforeExtraction</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Captura shows you in a corner of screen recordings when you turn the camera on.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Captura adds your voice to screen recordings when you turn the microphone on.</string>
 </dict>

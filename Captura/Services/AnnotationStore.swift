@@ -34,7 +34,7 @@ struct AnnotationDocument: Codable {
 /// interpreted per `kind`; unknown kinds are skipped on load.
 struct CodableAnnotation: Codable, Equatable, Sendable {
     enum Kind: String, Codable, Sendable {
-        case arrow, line, rectangle, ellipse, pen, text, blur, highlight, number
+        case arrow, line, rectangle, ellipse, pen, text, blur, highlight, spotlight, magnifier, number
     }
 
     var kind: Kind
@@ -52,8 +52,11 @@ struct CodableAnnotation: Codable, Equatable, Sendable {
     var text: String?
     var filled: Bool?
     var number: Int?
-    /// Width of the circle of a number. Nil in files of older versions.
+    /// Width of the circle of a number. Nil in files of older versions. For a spotlight
+    /// how round it is.
     var size: Double?
+    /// What a magnifier shows.
+    var detail: [Double]?
     /// Of a line drawn by hand: x, y, x, y, ...
     var points: [Double]?
 }
@@ -139,6 +142,10 @@ enum AnnotationStore {
                 kind: .highlight, color: rgba(h.color), strokeWidth: Double(h.strokeWidth),
                 bounds: rect(h.bounds)
             )
+        case let s as SpotlightAnnotation:
+            return CodableAnnotation(kind: .spotlight, bounds: rect(s.bounds), size: Double(s.radius))
+        case let m as MagnifierAnnotation:
+            return CodableAnnotation(kind: .magnifier, color: rgba(m.color), strokeWidth: Double(m.strokeWidth), bounds: rect(m.bounds), detail: rect(m.detail))
         case let n as NumberAnnotation:
             return CodableAnnotation(
                 kind: .number, color: rgba(n.color),
@@ -186,6 +193,12 @@ enum AnnotationStore {
         case .highlight:
             guard let b = cgRect(item.bounds) else { return nil }
             return HighlightAnnotation(bounds: b, color: color(item.color), strokeWidth: stroke(item.strokeWidth) == 0 ? 20 : stroke(item.strokeWidth))
+        case .spotlight:
+            guard let b = cgRect(item.bounds) else { return nil }
+            return SpotlightAnnotation(bounds: b, radius: item.size.map { CGFloat($0) } ?? 8)
+        case .magnifier:
+            guard let b = cgRect(item.bounds), let d = cgRect(item.detail) else { return nil }
+            return MagnifierAnnotation(detail: d, bounds: b, color: color(item.color), strokeWidth: stroke(item.strokeWidth))
         case .number:
             let badge = cgPoint(item.badgeCenter) ?? CGPoint(x: 100, y: 100)
             let target = cgPoint(item.target) ?? CGPoint(x: badge.x, y: badge.y - 32)

@@ -2231,6 +2231,7 @@ enum RegressionTests {
         await drawingOnMarks(open)
         remembering(preferences, open)
         await numbersAndText(open)
+        await lights(open)
         keysInTheEditor(open)
         spoken(open)
         check("less motion means only a fade", EditorState.Toast.slide(reducesMotion: true) == 0 && EditorState.Toast.slide(reducesMotion: false) != 0)
@@ -2240,7 +2241,7 @@ enum RegressionTests {
     private static func drawingOnMarks(_ open: (NSImage?, URL?) -> EditorWindowController) async {
         let editor = open(nil, nil), canvas = editor.testCanvas
         let highlight = HighlightAnnotation(bounds: CGRect(x: 100, y: 100, width: 300, height: 200), color: .systemYellow)
-        for (tool, count) in [(AnnotationTool.arrow, 1), (.line, 1), (.rectangle, 1), (.ellipse, 1), (.pen, 1), (.blur, 1), (.highlight, 1), (.number, 1)] {
+        for (tool, count) in [(AnnotationTool.arrow, 1), (.line, 1), (.rectangle, 1), (.ellipse, 1), (.pen, 1), (.blur, 1), (.highlight, 1), (.spotlight, 1), (.magnifier, 1), (.number, 1)] {
             canvas.loadAnnotations([highlight])
             editor.testState.tool = .annotate(tool)
             draw(editor, [CGPoint(x: 150, y: 150), CGPoint(x: 200, y: 180), CGPoint(x: 260, y: 230)])
@@ -2340,6 +2341,134 @@ enum RegressionTests {
         check("and does not change the next one", preferences.backgroundPadding == 100)
         preferences.backgroundPadding = 48
         preferences.toolStyles = [:]
+    }
+
+    /// The spotlight and the magnifier. Both are made of the picture itself.
+    private static func lights(_ open: (NSImage?, URL?) -> EditorWindowController) async {
+        /// Gray, from 0 to 255, or -1 where nothing is. The place is in points.
+        func gray(_ image: NSImage, _ x: CGFloat, _ y: CGFloat) -> Int {
+            let picture = cgImage(image), scale = CGFloat(picture.width) / image.size.width
+            guard let part = picture.cropping(to: CGRect(x: (x * scale).rounded(.down), y: CGFloat(picture.height) - 1 - (y * scale).rounded(.down), width: 1, height: 1)) else { return -2 }
+            let data = pixels(part)
+            return data[3] < 8 ? -1 : (Int(data[0]) + Int(data[1]) + Int(data[2])) / 3
+        }
+        func isShownRight(_ canvas: EditorCanvasView) -> Bool {
+            canvas.testShown().map { meanError($0.shown, $0.right) < 0.6 } ?? false
+        }
+        let file = TestRun.folder.appendingPathComponent("lights-\(UUID().uuidString).captura")
+        let editor = open(nil, file), canvas = editor.testCanvas, state = editor.testState
+        check("S is the spotlight", editor.testKey(key("s", kVK_ANSI_S)) && state.tool == .annotate(.spotlight) && state.isColorless)
+        draw(editor, [CGPoint(x: 100, y: 100), CGPoint(x: 200, y: 180), CGPoint(x: 300, y: 250)])
+        let one = canvas.renderFinalImage()
+        check("the rest of the picture gets darker", gray(one, 200, 200) == 255 && abs(gray(one, 600, 400) - 102) <= 2 && gray(one, 102, 102) < 255, "\(gray(one, 200, 200)), \(gray(one, 600, 400)), \(gray(one, 102, 102))")
+        draw(editor, [CGPoint(x: 250, y: 200), CGPoint(x: 400, y: 300), CGPoint(x: 500, y: 400)])
+        let two = canvas.renderFinalImage()
+        check("two lights are one darkness", canvas.annotations.count == 2 && [(200, 150), (275, 225), (450, 350)].allSatisfy { gray(two, $0, $1) == 255 } && gray(two, 600, 100) == gray(one, 600, 100))
+        check("the squares show the same", isShownRight(canvas))
+        draw(editor, [CGPoint(x: 700, y: 60)])
+        draw(editor, [CGPoint(x: 150, y: 120)])
+        check("a click in the light selects it", canvas.annotations[0].isSelected && !canvas.annotations[1].isSelected)
+        draw(editor, [CGPoint(x: 150, y: 120), CGPoint(x: 100, y: 110), CGPoint(x: 20, y: 20)])
+        check("it stays in the picture", canvas.annotations[0].bounds == CGRect(x: 0, y: 0, width: 200, height: 150), "\(canvas.annotations[0].bounds)")
+        canvas.performUndo()
+        let light = canvas.annotations[0].bounds
+        state.color = Color(nsColor: .systemGreen)
+        canvas.deselectAll()
+        // An arrow in the light is found before the light.
+        let arrow = ArrowAnnotation(start: CGPoint(x: 120, y: 150), end: CGPoint(x: 280, y: 150), color: .systemRed, strokeWidth: 4)
+        canvas.addAnnotation(arrow)
+        canvas.addAnnotation(SpotlightAnnotation(bounds: CGRect(x: 90, y: 90, width: 230, height: 170), radius: 8))
+        draw(editor, [CGPoint(x: 200, y: 150)])
+        check("a mark in the light comes first", arrow.isSelected)
+        canvas.performUndo()
+        canvas.performUndo()
+
+        // The magnifier.
+        let words = page([("Total 1,284.00", 400, 12), ("Hidden 4242", 300, 12)]), large = open(words, nil), glasses = large.testCanvas
+        check("M is the magnifier", large.testKey(key("m", kVK_ANSI_M)) && large.testState.tool == .annotate(.magnifier) && !large.testState.isColorless)
+        draw(large, [CGPoint(x: 36, y: 396), CGPoint(x: 90, y: 410), CGPoint(x: 156, y: 420)])
+        let glass = glasses.annotations.last as? MagnifierAnnotation
+        let factor = (glass?.bounds.width ?? 0) / (glass?.detail.width ?? 1)
+        check("it opens over what somebody drew around", glass?.isSelected == true && glass?.isOpen == true && glass?.isApart == false && factor >= 2 && factor <= 4 && abs((glass?.bounds.height ?? 0) / (glass?.detail.height ?? 1) - factor) < 0.01, "\(factor) \(glass?.bounds ?? .zero)")
+        check("and stays in the picture", glass.map { CGRect(x: 0, y: 0, width: 800, height: 500).contains($0.bounds) } == true)
+        guard let glass else { return }
+        let detail = glass.detail, before = glass.bounds
+        draw(large, [CGPoint(x: before.midX, y: before.midY), CGPoint(x: before.midX + 100, y: before.midY - 90), CGPoint(x: before.midX + 300, y: before.midY - 180)])
+        check("in the hand only the glass moves", glass.detail == detail && glass.isApart && glass.bounds.minX > before.minX + 200, "\(glass.bounds)")
+        check("two lines lead to it", glass.lines.count == 2)
+        // `picture` keeps the selection.
+        let shown = glasses.picture(), read = await allText(in: shown)
+        check("it shows the words again", read.components(separatedBy: "1,284.00").count == 3, read)
+        check("the squares show the magnifier", isShownRight(glasses))
+        check("where nothing is it is white", gray(shown, glass.bounds.maxX - 14, glass.bounds.midY) == 255)
+        draw(large, [CGPoint(x: detail.midX, y: detail.midY), CGPoint(x: detail.midX, y: detail.midY - 40), CGPoint(x: detail.midX, y: detail.midY - 100)])
+        let other = await allText(in: glasses.picture())
+        check("what it shows can be moved", glass.detail.midY < detail.midY - 90 && other.components(separatedBy: "4242").count == 3 && other.components(separatedBy: "1,284.00").count == 2, other)
+        let covered = await { () async -> String in
+            glasses.addAnnotation(BlurAnnotation(bounds: glass.detail.insetBy(dx: 0, dy: 2)))
+            return await allText(in: glasses.renderFinalImage())
+        }()
+        check("a cover hides it there, too", !covered.contains("4242") && isShownRight(glasses), covered)
+        // Not even a little of it along the edge.
+        let plain = open(page([]), nil), hidden = plain.testCanvas, dark = open(SamplePicture.draw(NSSize(width: 800, height: 500)) { _ in
+            NSColor.white.setFill()
+            NSRect(x: 0, y: 0, width: 800, height: 500).fill()
+            NSColor.black.setFill()
+            NSRect(x: 100, y: 100, width: 100, height: 60).fill()
+        }, nil), secret = dark.testCanvas
+        for canvas in [hidden, secret] {
+            canvas.addAnnotations([
+                BlurAnnotation(bounds: CGRect(x: 95.3, y: 95.3, width: 110, height: 70), color: .systemBlue),
+                MagnifierAnnotation(detail: CGRect(x: 80, y: 80, width: 140, height: 100), bounds: CGRect(x: 400, y: 200, width: 280, height: 200), color: .white, strokeWidth: 3),
+            ])
+        }
+        check("nothing hidden shows at the edge of a cover", meanError(cgImage(hidden.renderFinalImage()), cgImage(secret.renderFinalImage())) == 0)
+        plain.window?.close()
+        dark.window?.close()
+        glasses.performUndo()
+        glasses.deselectAll()
+        draw(large, [CGPoint(x: glass.bounds.midX, y: glass.bounds.midY)])
+        let size = glass.bounds.size, corner = glass.handleSpots.last.map { CGPoint(x: $0.midX, y: $0.midY) } ?? .zero
+        draw(large, [corner, CGPoint(x: corner.x + 20, y: corner.y + 4), CGPoint(x: corner.x + 60, y: corner.y + 10)])
+        check("a corner makes it larger, in the same shape", glass.bounds.width > size.width + 30 && abs(glass.bounds.width / glass.bounds.height - size.width / size.height) < 0.01, "\(size) \(glass.bounds)")
+        draw(large, [CGPoint(x: glass.bounds.maxX - 6, y: glass.bounds.maxY - 6), CGPoint(x: 200, y: 200), CGPoint(x: 1, y: 1)])
+        check("never smaller than what it shows", glass.bounds.width >= glass.detail.width && glass.bounds.minX >= 0)
+        glasses.duplicateSelected()
+        let copy = glasses.annotations.last as? MagnifierAnnotation
+        check("a second one shows the same", glasses.annotations.count == 2 && copy?.detail == glass.detail && copy?.bounds.origin != glass.bounds.origin)
+        // The place of both after a crop.
+        let far = glass.bounds.origin, seen = glass.detail.origin
+        glasses.mode = .crop
+        glasses.setCropSelection(CGRect(x: 20, y: 30, width: 760, height: 460))
+        glasses.applyCrop()
+        check("both go along when the picture is cropped", glass.bounds.origin == CGPoint(x: far.x - 20, y: far.y - 30) && glass.detail.origin == CGPoint(x: seen.x - 20, y: seen.y - 30), "\(glass.bounds) \(glass.detail)")
+        glasses.performUndo()
+        check("and back", glass.bounds.origin == far && glass.detail.origin == seen)
+        large.window?.close()
+
+        // Kept with the picture, and the same after opening it again.
+        canvas.addAnnotation(MagnifierAnnotation(detail: CGRect(x: 40, y: 40, width: 60, height: 30), bounds: CGRect(x: 500, y: 60, width: 180, height: 90), color: .white, strokeWidth: 3))
+        let last = canvas.renderFinalImage()
+        editor.window?.close()
+        let again = open(nil, file), kept = again.testCanvas
+        check("both are kept", kept.annotations.count == 3 && kept.annotations[0].bounds == light && (kept.annotations[0] as? SpotlightAnnotation)?.radius == 8 && (kept.annotations[2] as? MagnifierAnnotation)?.detail == CGRect(x: 40, y: 40, width: 60, height: 30) && meanError(cgImage(kept.renderFinalImage()), cgImage(last)) == 0)
+        again.window?.close()
+
+        // A window with see-through corners: the dark is only where the window is.
+        let window = NSImage(cgImage: Self.canvas(800, 600, alpha: true) { context in
+            context.setFillColor(CGColor(gray: 1, alpha: 1))
+            context.addPath(CGPath(roundedRect: CGRect(x: 0, y: 0, width: 800, height: 600), cornerWidth: 60, cornerHeight: 60, transform: nil))
+            context.fillPath()
+        }, size: NSSize(width: 400, height: 300)), round = open(window, nil)
+        round.testCanvas.addAnnotation(SpotlightAnnotation(bounds: CGRect(x: 100, y: 100, width: 100, height: 100), radius: 8))
+        let corners = round.testCanvas.renderFinalImage()
+        check("see-through corners stay see-through", gray(corners, 1, 1) == -1 && gray(corners, 150, 150) == 255 && abs(gray(corners, 300, 250) - 102) <= 2, "\(gray(corners, 1, 1)) \(gray(corners, 300, 250))")
+        round.testState.background = CaptureBackground.presets[1]
+        let card = round.testCanvas.renderFinalImage()
+        round.testCanvas.annotations.forEach(round.testCanvas.removeAnnotation)
+        let bare = round.testCanvas.renderFinalImage()
+        check("and the background is not made darker", gray(card, 4, 4) == gray(bare, 4, 4) && card.size == bare.size)
+        round.window?.close()
     }
 
     private static func numbersAndText(_ open: (NSImage?, URL?) -> EditorWindowController) async {
@@ -2907,6 +3036,7 @@ enum RegressionTests {
             case "cuts": failures += await PiecesTests.run(.cuts)
             case "ahead": failures += await PiecesTests.run(.ahead)
             case "time": failures += await VideoTimeTests.run()
+            case "person": failures += await FaceTests.run()
             case "look": failures += try await RecordingTests.look(made(folder))
             case "privacy": failures += try await RecordingTests.privacy(made(folder))
             default:

@@ -72,6 +72,8 @@ final class EditorState: ObservableObject {
     @Published var selectionIsCover: Bool?
     /// The dot in the palette is about covers, not about the color of marks.
     var showsCover: Bool { selectionIsCover ?? (tool == .annotate(.blur)) }
+    /// A spotlight has no color.
+    @Published var isColorless = false
     @Published var strokeWidth: Double = 3
     @Published var arrowHeadLength: Double = 18
     @Published var background: CaptureBackground = .none
@@ -319,7 +321,7 @@ struct ToolPalette: View {
         GlassEffectContainer(spacing: 12) {
             HStack(spacing: 12) {
                 HStack(spacing: 2) {
-                    ForEach(AnnotationTool.allCases) { tool in
+                    ForEach(isForVideo ? AnnotationTool.forVideo : AnnotationTool.allCases) { tool in
                         PaletteButton(
                             icon: tool.icon,
                             label: tool.displayName,
@@ -359,6 +361,8 @@ struct ToolPalette: View {
                                 .overlay(Circle().strokeBorder(.white.opacity(0.35), lineWidth: 1))
                         }
                     }
+                    .disabled(state.isColorless)
+                    .opacity(state.isColorless ? 0.3 : 1)
                     .popover(isPresented: $colorPopoverShown, arrowEdge: .top) {
                         if state.showsCover {
                             CoverSwatchPopover(selection: $state.coverColor, isForVideo: isForVideo)
@@ -848,6 +852,7 @@ struct CanvasHost: NSViewRepresentable {
         scrollView.drawsBackground = false
 
         scrollView.documentView = canvasView
+        scrollView.over = canvasView.over
         if !canvasView.isOverFilm { scrollView.registerForDraggedTypes([.fileURL, .png, .tiff]) }
 
         // Re-fit whenever the live framing (background/padding) changes so the
@@ -886,6 +891,27 @@ final class FittingScrollView: NSScrollView {
     }
 
     // MARK: - The zoom of a video
+
+    /// Lies on the film, and stays there when the zoom goes closer to that.
+    fileprivate(set) var over: FilmOverlay? {
+        didSet {
+            oldValue?.removeFromSuperview()
+            if let over { addSubview(over, positioned: .above, relativeTo: nil) }
+        }
+    }
+
+    /// Where all of the film is. In the hand it goes along with the canvas.
+    private func placeOver(_ film: NSRect? = nil) {
+        guard let over, let canvas = documentView as? EditorCanvasView else { return }
+        over.frame = bounds
+        let margin = EditorCanvasView.contentMargin
+        if let film { over.film = film } else if isByHand { over.film = over.convert(canvas.previewFitRect.offsetBy(dx: margin, dy: margin), from: canvas) }
+    }
+
+    override func reflectScrolledClipView(_ clip: NSClipView) {
+        super.reflectScrolledClipView(clip)
+        if isByHand { placeOver() }
+    }
 
     /// Covers what the zoom pushes out of the frame.
     private var curtain: Curtain?
@@ -926,6 +952,8 @@ final class FittingScrollView: NSScrollView {
             y: margin + target.minY + (1 - part.maxY) * target.height - below * part.width
         ))
         fitted = (room, magnification)
+        let film = NSRect(x: left * fit.zoom, y: below * fit.zoom, width: target.width * fit.zoom, height: target.height * fit.zoom)
+        placeOver(film)
         if curtain == nil, !isWhole {
             let new = Curtain(frame: bounds)
             addSubview(new, positioned: .above, relativeTo: contentView)
@@ -933,7 +961,7 @@ final class FittingScrollView: NSScrollView {
         }
         curtain?.isHidden = isWhole
         curtain?.frame = bounds
-        if !isWhole { curtain?.open(NSRect(x: left * fit.zoom, y: below * fit.zoom, width: target.width * fit.zoom, height: target.height * fit.zoom)) }
+        if !isWhole { curtain?.open(film) }
     }
 
     /// From the toolbar down to the film, as it fits.
@@ -1144,6 +1172,8 @@ extension AnnotationTool {
         case .text: return "T"
         case .blur: return "B"
         case .highlight: return "H"
+        case .spotlight: return "S"
+        case .magnifier: return "M"
         case .number: return "N"
         }
     }
@@ -1158,6 +1188,8 @@ extension AnnotationTool {
         case "t": return .text
         case "b": return .blur
         case "h": return .highlight
+        case "s": return .spotlight
+        case "m": return .magnifier
         case "n": return .number
         default: return nil
         }

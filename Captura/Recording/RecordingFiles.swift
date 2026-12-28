@@ -14,6 +14,17 @@ enum RecordingFiles {
         return workingDirectory.appendingPathComponent("\(CaptureName.timestamp(Date())).mov")
     }
 
+    /// What the camera films beside `raw`. In a folder of its own: it is no recording.
+    static func face(of raw: URL) -> URL { workingDirectory.appendingPathComponent("Camera", isDirectory: true).appendingPathComponent(raw.lastPathComponent) }
+
+    /// Films of the camera whose recording is gone.
+    static func dropLonelyFaces() {
+        let folder = workingDirectory.appendingPathComponent("Camera", isDirectory: true), manager = FileManager.default
+        for file in (try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
+            if !manager.fileExists(atPath: workingDirectory.appendingPathComponent(file.lastPathComponent).path) { try? manager.removeItem(at: file) }
+        }
+    }
+
     /// Marks a raw file as in use for as long as this process lives, so a
     /// second Captura does not take a running recording for a crashed one.
     /// The system drops the lock by itself when the process dies.

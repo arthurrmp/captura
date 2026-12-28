@@ -412,7 +412,7 @@ private struct RecordingPage: View {
                 }
                 SwitchRow(title: "Count down before it starts", isOn: $preferences.recordCountdown)
             }
-            SettingsGroup(title: "Pointer") {
+            SettingsGroup(title: "Pointer and keys") {
                 SwitchRow(title: "Show the pointer", isOn: $preferences.recordCursor)
                 SwitchRow(title: "Highlight clicks", isOn: $preferences.recordClicks)
                     .disabled(!preferences.recordCursor)
@@ -424,9 +424,14 @@ private struct RecordingPage: View {
                     SettingsRow(title: "How close") { CloserSlider(value: $preferences.recordCloseness).frame(width: 220) }
                         .transition(.opacity)
                 }
+                SwitchRow(
+                    title: "Show shortcuts", detail: "Never what you type.",
+                    isOn: Binding(get: { preferences.recordKeys }, set: { RecordingWishes.keys($0, preferences) })
+                )
             }
             .animation(Design.reducesMotion ? nil : .snappy(duration: 0.25), value: preferences.recordZoom)
-            SettingsGroup(title: "Sound") {
+            SettingsGroup(title: "Camera and sound") {
+                SwitchRow(title: "Camera", isOn: Binding(get: { preferences.recordCamera }, set: { RecordingWishes.camera($0, preferences) }))
                 SwitchRow(title: "Microphone", isOn: $preferences.recordMicrophone)
                 SwitchRow(title: "Mac sound", isOn: $preferences.recordSystemAudio)
             }

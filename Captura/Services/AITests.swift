@@ -627,7 +627,7 @@ enum AITests {
         let ask = (sent["input"] as? [[String: Any]])?.last?["text"] as? String ?? ""
         check("the service gets the words and what can be read", Line.asked == 1 && ask.contains("put an arrow on each name") && ask.contains("0 (450, 210): Name") && sent["model"] as? String == "gemini-3-flash" && sent["store"] as? Bool == false, String(ask.prefix(700)))
 
-        for (kind, message) in [(MarkWords.Kind.box, "2 boxes added"), (.circle, "2 circles added"), (.underline, "2 underlines added"), (.highlight, "2 highlights added"), (.blur, "2 covered. Please check the rest."), (.number, "2 numbers added")] {
+        for (kind, message) in [(MarkWords.Kind.box, "2 boxes added"), (.circle, "2 circles added"), (.underline, "2 underlines added"), (.highlight, "2 highlights added"), (.blur, "2 covered. Please check the rest."), (.spotlight, "2 spotlights added"), (.magnifier, "2 magnifiers added"), (.number, "2 numbers added")] {
             plan(kind, [0, 2])
             editor.ask("something")
             await wait { canvas.annotations.count == 2 }
@@ -641,6 +641,12 @@ enum AITests {
                 } == true
                 case .highlight: mark is HighlightAnnotation && mark.bounds.contains(place)
                 case .blur: mark is BlurAnnotation && mark.bounds.contains(place)
+                case .spotlight: mark is SpotlightAnnotation && mark.bounds.contains(place)
+                case .magnifier: (mark as? MagnifierAnnotation).map { glass in
+                    // Beside it, larger, and not over the other name.
+                    glass.detail.contains(place) && glass.bounds.width > place.width * 1.2 && CGRect(origin: .zero, size: canvas.image.size).contains(glass.bounds)
+                        && !wanted.contains { glass.bounds.intersects($0) }
+                } == true
                 default: (mark as? NumberAnnotation).map { !$0.badgeRect.intersects(place) && $0.bounds.insetBy(dx: -4, dy: -4).intersects(place) } == true
                 }
             }
@@ -777,7 +783,7 @@ enum AITests {
     private static func tools(_ preferences: Preferences) async {
         preferences.toolStyles = [:]
         // The bars and the words must not drift apart.
-        let known: [AnnotationTool: MarkWords.Kind] = [.arrow: .arrow, .line: .line, .rectangle: .box, .ellipse: .circle, .pen: .pen, .text: .text, .blur: .blur, .highlight: .highlight, .number: .number]
+        let known: [AnnotationTool: MarkWords.Kind] = [.arrow: .arrow, .line: .line, .rectangle: .box, .ellipse: .circle, .pen: .pen, .text: .text, .blur: .blur, .highlight: .highlight, .spotlight: .spotlight, .magnifier: .magnifier, .number: .number]
         check("every tool of the bar has a word", AnnotationTool.allCases.allSatisfy { known[$0] != nil })
         check("and is explained to the service", MarkWords.Kind.allCases.allSatisfy { PictureAI.question(for: "", [], .zero).contains("\n\($0.rawValue): ") })
 

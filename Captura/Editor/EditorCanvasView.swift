@@ -369,6 +369,9 @@ final class EditorCanvasView: NSView {
         } + edgeInk
     }
 
+    /// Over the film and not on it: the person who records, and shortcuts.
+    var over: FilmOverlay?
+
     /// What the finished video shows at this moment, from 0 to 1 over the film as
     /// it is cropped, from the top left. It takes the place of all of it, and
     /// everything on the canvas goes along.
@@ -619,9 +622,10 @@ final class EditorCanvasView: NSView {
 
     /// Bottom first. A cover hides translated text too, but an arrow or a word
     /// that someone puts on a cover stays on top of it.
+    /// The lights are first: with the pointer everything in them comes before them.
     private var inDrawingOrder: [Annotation] {
-        annotations.filter { $0 is TranslationPatchAnnotation } + Self.covers(in: annotations)
-            + annotations.filter { !($0 is TranslationPatchAnnotation || $0 is BlurAnnotation) }
+        annotations.filter { $0 is SpotlightAnnotation } + annotations.filter { $0 is TranslationPatchAnnotation } + Self.covers(in: annotations)
+            + annotations.filter { !$0.isInPaper }
     }
 
     /// The strongest last, whatever was drawn last: a blur is made from the
@@ -966,7 +970,7 @@ final class EditorCanvasView: NSView {
     private var edition = 0
 
     private func paperInk(_ content: CGRect) -> Ink {
-        let marks = inDrawingOrder + [unfinished].compactMap { $0 }, inPaper = marks.filter { $0 is TranslationPatchAnnotation || $0 is BlurAnnotation }
+        let marks = inDrawingOrder + [unfinished].compactMap { $0 }, inPaper = marks.filter(\.isInPaper)
         let picture = pictureLook, radius: CGFloat = isCard ? 14 : 0, squares = hasSquares ? content.origin : nil
         return Ink(area: content) { rect in
             // Only near its edges it matters how large the whole is.
@@ -983,11 +987,11 @@ final class EditorCanvasView: NSView {
     }
 
     private func inkOverPicture(_ content: CGRect) -> [Ink] {
-        let all = inDrawingOrder + [unfinished].compactMap { $0 }, marks = all.filter { !($0 is BlurAnnotation || $0 is TranslationPatchAnnotation) }
+        let all = inDrawingOrder + [unfinished].compactMap { $0 }, marks = all.filter { !$0.isInPaper }
         var inks: [Ink] = []
         // A highlight mixes with what is under it, so there the picture is
         // painted here as well.
-        let highlights = marks.filter(\.staysInPicture).map { $0.bounds.intersection(pictureRect) }.filter { !$0.isEmpty }
+        let highlights = marks.filter { $0 is HighlightAnnotation }.map { $0.bounds.intersection(pictureRect) }.filter { !$0.isEmpty }
         if let first = highlights.first {
             let paper = paperInk(content), background = Self.number(background.id, backgroundPadding, content)
             inks.append(Ink(area: highlights.dropFirst().reduce(first) { $0.union($1) }) { rect in
@@ -1004,8 +1008,9 @@ final class EditorCanvasView: NSView {
             })
         }
         for mark in marks {
+            let seen = (mark as? MagnifierAnnotation).map(detailLook)
             inks.append(Ink(area: content) { rect in
-                mark.look(in: rect).map { .painted(Self.number($0, content.intersection(rect.insetBy(dx: -14, dy: -14)), self.isCard)) } ?? .nothing
+                mark.look(in: rect).map { .painted(Self.number($0, content.intersection(rect.insetBy(dx: -14, dy: -14)), self.isCard, seen)) } ?? .nothing
             } draw: { [self] ctx in
                 clipToCard(content, in: ctx)
                 ctx.clip(to: content)
@@ -1134,7 +1139,7 @@ final class EditorCanvasView: NSView {
         clipToCard(content, in: ctx)
         paintPicture(content, in: ctx, marks: marks, squares: squares)
         ctx.clip(to: content)
-        for mark in marks where !(mark is BlurAnnotation || mark is TranslationPatchAnnotation) { paint(mark, in: ctx) }
+        for mark in marks where !mark.isInPaper { paint(mark, in: ctx) }
         if let temp = temp as? BlurAnnotation { temp.draw(in: ctx, imageSize: image.size) }
         ctx.restoreGState()
     }
@@ -1171,7 +1176,7 @@ final class EditorCanvasView: NSView {
         let covers = Self.covers(in: marks).filter { $0.look(in: here) != nil }
         // A cover replaces what is under it. In its own layer, or it would
         // take away the background as well.
-        let isLayered = imageHasTransparency && !covers.isEmpty
+        let lights = marks.compactMap { $0 as? SpotlightAnnotation }, isLayered = imageHasTransparency && !(covers.isEmpty && lights.isEmpty)
         if isLayered { ctx.beginTransparencyLayer(in: content, auxiliaryInfo: nil) }
         if background != .none, let window = windowPicture {
             ctx.draw(window, in: pictureRect)
@@ -1188,12 +1193,58 @@ final class EditorCanvasView: NSView {
         for cover in covers {
             inPicture(ctx) { draw(cover, in: ctx, replacing: isLayered) }
         }
+        SpotlightAnnotation.darken(content, except: lights, onlyInk: isLayered, in: ctx)
         if isLayered { ctx.endTransparencyLayer() }
     }
 
     private func paint(_ mark: Annotation, in ctx: CGContext) {
         guard mark.staysInPicture else { return mark.draw(in: ctx, imageSize: image.size) }
-        inPicture(ctx) { mark.draw(in: ctx, imageSize: image.size) }
+        inPicture(ctx) {
+            guard let glass = mark as? MagnifierAnnotation else { return mark.draw(in: ctx, imageSize: image.size) }
+            let seen = details[glass.id]
+            glass.draw(in: ctx, seen?.picture, at: seen?.place ?? .zero)
+        }
+    }
+
+    // MARK: What a magnifier shows
+
+    /// Highlights belong to what is read, other marks would only be in the way.
+    private func marks(in glass: MagnifierAnnotation) -> [Annotation] {
+        (inDrawingOrder + [unfinished].compactMap { $0 }).filter {
+            ($0 is TranslationPatchAnnotation || $0 is BlurAnnotation || $0 is HighlightAnnotation) && $0.bounds.intersects(glass.detail)
+        }
+    }
+
+    /// Another number when something else is seen in it.
+    private func detailLook(_ glass: MagnifierAnnotation) -> Int {
+        Self.number(pictureLook, glass.detail, background.id, marks(in: glass).map { $0.look(in: $0.bounds) })
+    }
+    private var details: [UUID: (look: Int, picture: CGImage, place: CGRect)] = [:]
+
+    /// The detail pixel by pixel, already without what is covered: made larger from the
+    /// bare picture, the edge of a cover would show a little of what is under it.
+    private func detail(of glass: MagnifierAnnotation) -> (picture: CGImage, place: CGRect)? {
+        let scale = pixelScale, area = glass.detail.intersection(pictureRect)
+        guard !area.isNull, area.width > 0, area.height > 0 else { return nil }
+        let place = CGRect(x: (area.minX * scale).rounded(.down) / scale, y: (area.minY * scale).rounded(.down) / scale, width: 0, height: 0)
+            .union(CGRect(x: (area.maxX * scale).rounded(.up) / scale, y: (area.maxY * scale).rounded(.up) / scale, width: 0, height: 0))
+        guard let ctx = CGContext(
+            data: nil, width: max(1, Int((place.width * scale).rounded())), height: max(1, Int((place.height * scale).rounded())), bitsPerComponent: 8, bytesPerRow: 0,
+            space: ImageEncoder.sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.translateBy(x: -place.minX, y: -place.minY)
+        let marks = marks(in: glass), content = expandedContentRect(includeTemp: true), before = NSGraphicsContext.current
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        defer { NSGraphicsContext.current = before }
+        if imageHasTransparency {
+            ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+            ctx.fill(place)
+            paintBackground(content, in: ctx)
+        }
+        paintPicture(content, in: ctx, marks: marks)
+        for mark in marks where mark is HighlightAnnotation { paint(mark, in: ctx) }
+        return ctx.makeImage().map { ($0, place) }
     }
 
     private func inPicture(_ ctx: CGContext, _ body: () -> Void) {
@@ -1508,6 +1559,13 @@ final class EditorCanvasView: NSView {
             }.map { (cover.bounds, cover.blockSize, $0) }
         }
         if blurs.count > covers.count { blurs = blurs.filter { id, _ in covers.contains { $0.id == id } } }
+        // After the blurs, which are in them.
+        let glasses = annotations.compactMap { $0 as? MagnifierAnnotation }
+        for glass in glasses {
+            let look = detailLook(glass)
+            if details[glass.id]?.look != look { details[glass.id] = detail(of: glass).map { (look, $0.picture, $0.place) } }
+        }
+        if details.count > glasses.count { details = details.filter { id, _ in glasses.contains { $0.id == id } } }
     }
 
     private func blur(of cover: BlurAnnotation) -> CGImage? {
@@ -1833,12 +1891,13 @@ final class EditorCanvasView: NSView {
                 }
             }
 
-            let delta = CGSize(width: target.x - start.x, height: target.y - start.y)
+            let delta = CGSize(width: target.x - start.x, height: target.y - start.y), glass = annotation as? MagnifierAnnotation
+            glass?.room = room
             annotation.applyResize(handle: handle, delta: delta)
             if handle == .strokeControl { annotation.strokeWidth = min(annotation.strokeWidth, strokeWidths.upperBound) }
             // The handle is held a few points beside the edge.
             let inside = annotation.bounds.intersection(room)
-            if annotation.staysInPicture, !inside.isNull { annotation.bounds = inside }
+            if annotation.staysInPicture, glass == nil, !inside.isNull { annotation.bounds = inside }
             dragStart = target
         } else {
             var raw = CGSize(width: point.x - start.x, height: point.y - start.y)
@@ -1851,7 +1910,7 @@ final class EditorCanvasView: NSView {
                 }
             }
             let delta = clampedMoveDelta(raw, for: annotation)
-            annotation.move(by: delta)
+            annotation.carry(by: delta)
             // Advance the reference by what was actually applied, so the
             // annotation unsticks exactly when the cursor comes back.
             dragStart = CGPoint(x: start.x + delta.width, y: start.y + delta.height)
@@ -2651,6 +2710,11 @@ final class EditorCanvasView: NSView {
             tempAnnotation = inside.isEmpty ? nil : BlurAnnotation(bounds: inside, color: currentCoverColor)
         case .highlight:
             tempAnnotation = inside.isEmpty ? nil : HighlightAnnotation(bounds: inside, color: currentColor)
+        case .spotlight:
+            tempAnnotation = inside.isEmpty ? nil : SpotlightAnnotation(bounds: inside, radius: 8 * markScale)
+        case .magnifier:
+            // Only a frame until somebody lets go: the glass would hide what they draw around.
+            tempAnnotation = inside.isEmpty ? nil : MagnifierAnnotation(detail: inside, color: currentColor, strokeWidth: 3 * markScale)
         case .number:
             pendingNumber?.moveBadge(to: point)
         case .text, .pen:
@@ -2718,7 +2782,14 @@ final class EditorCanvasView: NSView {
         default:
             keep = temp.bounds.width > 3 || temp.bounds.height > 3
         }
-        if keep {
+        if keep, let glass = temp as? MagnifierAnnotation {
+            // Selected, because the next wish is mostly to pull it aside.
+            guard glass.detail.width > 3, glass.detail.height > 3 else { return }
+            glass.open(in: pictureRect, scale: markScale)
+            addAnnotation(glass)
+            deselectAll()
+            select(glass)
+        } else if keep {
             addAnnotation(temp)
         }
     }
@@ -2987,7 +3058,7 @@ final class EditorCanvasView: NSView {
         guard delta != .zero else { return }
         let restores = selected.map { $0.captureGeometry() }
         for annotation in selected {
-            annotation.move(by: delta)
+            annotation.carry(by: delta)
         }
         let reapplies = selected.map { $0.captureGeometry() }, reapply = { for reapply in reapplies { reapply() } }
         // A key that is held is one step, or it would push everything else out.
@@ -3053,7 +3124,10 @@ final class EditorCanvasView: NSView {
                 text.updateSize()
                 text.bounds.origin.y = top - text.bounds.height
             case let badge as NumberAnnotation: badge.grow(by: factor)
-            case is BlurAnnotation, is HighlightAnnotation: break
+            case let glass as MagnifierAnnotation:
+                glass.room = imageRect
+                glass.grow(by: factor)
+            case is BlurAnnotation, is HighlightAnnotation, is SpotlightAnnotation: break
             default:
                 mark.strokeWidth = min(strokeWidths.upperBound, max(strokeWidths.lowerBound, mark.strokeWidth * factor))
                 if let arrow = mark as? ArrowAnnotation { arrow.headLength *= factor > 1 ? 1.4 : 0.75 }
@@ -3073,7 +3147,7 @@ final class EditorCanvasView: NSView {
             needsDisplay = true
             return
         }
-        restyle("color", selectedAnnotations.filter { !($0 is BlurAnnotation) }, to: color,
+        restyle("color", selectedAnnotations.filter { !($0 is BlurAnnotation || $0 is SpotlightAnnotation) }, to: color,
                 get: { $0.color }, set: { $0.color = $1 })
     }
 
@@ -3084,7 +3158,7 @@ final class EditorCanvasView: NSView {
     }
 
     func applyStrokeWidthToSelection(_ width: CGFloat) {
-        restyle("stroke", selectedAnnotations.filter { $0.strokeWidth > 0 && !($0 is HighlightAnnotation) }, to: width,
+        restyle("stroke", selectedAnnotations.filter { $0.strokeWidth > 0 && !($0 is HighlightAnnotation || $0 is MagnifierAnnotation) }, to: width,
                 get: { $0.strokeWidth }, set: { $0.strokeWidth = $1 })
     }
 
@@ -3107,7 +3181,7 @@ final class EditorCanvasView: NSView {
                 badge.number = number
                 number += 1
             }
-            clone.move(by: clampedMoveDelta(CGSize(width: 16, height: -16), for: clone))
+            clone.carry(by: clampedMoveDelta(CGSize(width: 16, height: -16), for: clone))
             clone.isSelected = true
             clones.append(clone)
         }

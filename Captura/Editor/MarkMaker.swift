@@ -17,7 +17,7 @@ struct MarkMaker {
     }
 
     private static func taken(_ marks: [Annotation]) -> [CGRect] {
-        marks.filter { !($0 is BlurAnnotation || $0 is HighlightAnnotation || $0 is TranslationPatchAnnotation) }.map(\.inkBounds)
+        marks.filter { !($0.isInPaper || $0 is HighlightAnnotation) }.map(\.inkBounds)
     }
 
     private var whole: CGRect { CGRect(origin: .zero, size: size) }
@@ -182,6 +182,20 @@ struct MarkMaker {
         case .blur:
             let cover = step.shade.color.map { ($0.usingColorSpace(.sRGB) ?? $0).withAlphaComponent(1) } ?? EditorTools.cover(tools.chosenCover)
             return lines.map { BlurAnnotation(bounds: room($0, 3, 2), color: cover) }
+        case .spotlight:
+            return things.map { SpotlightAnnotation(bounds: room($0.area, 8, 6), radius: 8 * scale) }
+        case .magnifier:
+            let look = look(step, .magnifier, at: []), details = things.map { room($0.area, 6, 5) }
+            return details.map { detail in
+                let glass = MagnifierAnnotation(detail: detail, color: step.shade.color ?? look.color, strokeWidth: 3 * scale)
+                glass.open(in: whole, scale: scale)
+                if step.size != .usual { glass.grow(by: step.size == .large ? 1.4 : 0.8) }
+                // Beside it, when there is room: then people see both.
+                let beside = places.notes(glass.bounds.size, gap: 14, beside: [detail])
+                if beside.cost < 0.15, let place = beside.places.first { glass.place(at: place) }
+                places.taken.append(glass.inkBounds)
+                return glass
+            }
         case .number:
             let first = number, badges = places.badges(on: things.map(\.area)), larger: CGFloat = step.size == .large ? 1.4 : step.size == .small ? 0.8 : 1
             let look = look(step, .number, at: badges.map { CGRect(origin: $0.center, size: .zero).insetBy(dx: -$0.size / 2, dy: -$0.size / 2) })

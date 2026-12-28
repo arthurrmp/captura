@@ -50,7 +50,7 @@ Missed the card? The menu keeps your screenshots for a month. To keep one longer
 
 ## Draw on it
 
-Arrows that bend, a pen, a marker, text, shapes and numbers. Everything can be moved and changed later, even days later from the menu.
+Arrows that bend, a pen, a marker, text, shapes and numbers. A spotlight makes the rest darker, and a magnifier shows a small thing large. Everything can be moved and changed later, even days later from the menu.
 
 There is more when you need it: cut out a person, put the picture on a background, translate a page in place, copy text out of a picture, or join two pictures into one.
 
@@ -68,13 +68,13 @@ It cannot find everything, so it asks you to check the rest.
 
 ## Show it in a video
 
-Record an area, a window or the whole screen. Add your voice and the sound of the Mac if you like. Press Zoom afterwards, and the video moves closer where you clicked and softly follows your pointer. You choose how close. Press Zoom again to remove it.
+Record an area, a window or the whole screen. Add your voice, your camera, the sound of the Mac or the shortcuts you press, if you like. Press Zoom afterwards, and the video moves closer where you clicked and softly follows your pointer. You choose how close. Press Zoom again to remove it.
 
 <p align="center">
   <img src="docs/images/zoom.webp" width="760" alt="A recording that moves closer to a click, and back again">
 </p>
 
-Then cut out what nobody needs to see, make the slow parts faster, crop it, draw on it, cover something in it, or make a GIF, all on one screen.
+Move yourself to another corner, or cut yourself out. Then remove what nobody needs to see, make the slow parts faster, crop it, draw on it, cover something in it, or make a GIF, all on one screen.
 
 <p align="center">
   <img src="docs/images/video.webp" width="880" alt="Drawing on a video: an arrow that is there for four seconds, a highlighted line and a covered code">

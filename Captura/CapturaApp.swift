@@ -702,7 +702,7 @@ final class AppState: ObservableObject {
     private func showCard(of url: URL, _ zoom: String?, isNew: Bool = true, isCopying: Bool = false, copies: () -> Bool = { false }) async {
         // As the file will be, also while it is still being made.
         let store = ZoomStore.shared, entry = zoom.flatMap(store.entry), film = zoom.map { store.film($0, of: url) } ?? url
-        let asset = AVURLAsset(url: film), generator = AVAssetImageGenerator(asset: asset)
+        let asset = entry?.wanted.edits.face == nil ? AVURLAsset(url: film) : await store.reel(zoom, of: url), generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 960, height: 960)
         if let entry, !entry.wanted.isPlain, let plan = try? VideoPlan(entry, entry.wanted) { generator.videoComposition = try? await ZoomPreview.composition(for: asset, plan) }
@@ -769,9 +769,11 @@ final class AppState: ObservableObject {
         Task {
             for raw in RecordingFiles.leftovers() {
                 guard let saved = await RecordingFiles.recoverLeftover(raw, in: folder) else { continue }
-                await historyService.addRecording(saved)
+                let zoom = await ZoomStore.shared.addRecovered(saved, RecordingFiles.face(of: raw), Face(place: preferences.recordFacePlace, size: preferences.recordFaceSize))
+                await historyService.addRecording(saved, zoom: zoom)
                 HUD.show(icon: "arrow.counterclockwise", "Recovered an unfinished recording", duration: 4)
             }
+            if RecordingController.active == nil { RecordingFiles.dropLonelyFaces() }
         }
     }
 

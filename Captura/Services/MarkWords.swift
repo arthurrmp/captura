@@ -7,7 +7,7 @@ enum MarkWords {
     /// Everything in the two bars of the editor, and what a click on a mark can
     /// do. A tool that is missing here is replaced by the wrong one.
     enum Kind: String, CaseIterable, Sendable {
-        case arrow, line, underline, cross, box, circle, pen, text, highlight, blur, number
+        case arrow, line, underline, cross, box, circle, pen, text, highlight, blur, spotlight, magnifier, number
         case crop, background, cutout, hide, translate, copy
         case restyle, delete
         /// Only this one needs a new picture.
@@ -139,6 +139,8 @@ enum MarkWords {
             case .pen: name = ("drawing", "drawings")
             case .text: name = ("text", "texts")
             case .highlight: name = ("highlight", "highlights")
+            case .spotlight: name = ("spotlight", "spotlights")
+            case .magnifier: name = ("magnifier", "magnifiers")
             case .number: name = ("number", "numbers")
             default: covers += count; continue
             }

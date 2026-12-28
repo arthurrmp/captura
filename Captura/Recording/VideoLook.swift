@@ -32,13 +32,20 @@ struct VideoEdits: Codable, Equatable, Sendable {
     var cut: ClosedRange<Double>?
     /// Parts in the middle that are cut out, or faster. In order, inside of `cut`.
     var paces: [Pace] = []
+    /// Where the person is, when they were filmed. Nil: left out.
+    var face: Face?
+    /// With the shortcuts that were pressed.
+    var keys = false
 
-    var isEmpty: Bool { crop == nil && marks.isEmpty && cut == nil && paces.isEmpty }
+    var isEmpty: Bool { crop == nil && marks.isEmpty && cut == nil && paces.isEmpty && face == nil && !keys }
     /// It hides something: the file without it must not leave the app.
     var hides: Bool { crop != nil || cut != nil || paces.contains(where: \.isGone) || marks.contains { $0.mark.kind == .blur } }
 }
 
 extension VideoEdits {
+    /// It takes something away that is in the other one.
+    func hides(from old: VideoEdits) -> Bool { hides || old.face != nil && face == nil || old.keys && !keys }
+
     /// `length` of the film.
     func time(_ length: Double) -> VideoTime { VideoTime(paces, length: length) }
 
@@ -49,6 +56,9 @@ extension VideoEdits {
         cut = try values.decodeIfPresent(ClosedRange<Double>.self, forKey: .cut)
         // An older Captura could only cut the ends.
         paces = try values.decodeIfPresent([Pace].self, forKey: .paces) ?? []
+        // Nor did it film a person, or know a shortcut.
+        face = try values.decodeIfPresent(Face.self, forKey: .face)
+        keys = try values.decodeIfPresent(Bool.self, forKey: .keys) ?? false
     }
 }
 
@@ -91,14 +101,26 @@ struct VideoPlan: Sendable {
         case solid(SIMD3<Float>)
         case highlight(SIMD3<Float>)
         case picture(MTLTexture)
+        /// Darker everywhere but in these.
+        case dark([Light])
     }
+
+    /// A place in the light, in pixels of the film from the top left.
+    struct Light: Sendable { var box: CGRect, radius: Double, time: Time }
 
     struct Layer: Sendable {
         var ink: Ink
         /// Pixels of the film, from the top left. Even numbers, because colors
         /// are stored for two by two pixels.
         var place: (x: Int, y: Int, width: Int, height: Int)
+        /// Each light has its own.
         var time: Time
+
+        private var times: [Time] { if case .dark(let lights) = ink { lights.map(\.time) } else { [time] } }
+        func share(at time: Double) -> Double { times.reduce(0) { max($0, $1.share(at: time)) } }
+        func isChanging(at time: Double) -> Bool { times.contains { $0.isChanging(at: time) } }
+        /// How often it comes and goes.
+        var visits: Int { times.count { $0.range != nil } }
     }
 
     /// Pixels of the film that every place is meant for. Nil without marks.
@@ -117,8 +139,26 @@ struct VideoPlan: Sendable {
     /// hurry where the video does.
     let time: VideoTime
 
+    /// The person, over what the camera shows. Not in the film.
+    let face: Face?
+    /// Shortcuts, over everything.
+    let signs: [Sign]
+
+    struct Sign: @unchecked Sendable {
+        var sign: PressedKeys.Sign
+        var ink: MTLTexture
+        /// Pixels of the result, from the top left.
+        var place: (x: Int, y: Int, width: Int, height: Int)
+        var box: CGRect { CGRect(x: place.x, y: place.y, width: place.width, height: place.height) }
+    }
+
     /// The film as it is, in this size.
-    init(size: CGSize, film: CGSize? = nil, part: CGRect = ZoomCamera.whole, camera: ZoomCamera = ZoomCamera(), layers: [Layer] = [], cut: ClosedRange<Double>? = nil, time: VideoTime = .film) {
+    init(
+        size: CGSize, film: CGSize? = nil, part: CGRect = ZoomCamera.whole, camera: ZoomCamera = ZoomCamera(), layers: [Layer] = [], cut: ClosedRange<Double>? = nil, time: VideoTime = .film,
+        face: Face? = nil, signs: [Sign] = []
+    ) {
+        self.face = face
+        self.signs = signs
         self.time = time
         self.cut = cut
         self.film = film
@@ -135,16 +175,29 @@ struct VideoPlan: Sendable {
     }
 
     /// Something moves, also while the film stands still.
-    func isMoving(at time: Double) -> Bool { camera.isMoving(at: self.time.clock(time)) || layers.contains { $0.time.isChanging(at: time) } }
+    func isMoving(at time: Double) -> Bool {
+        let clock = self.time.clock(time)
+        if camera.isMoving(at: clock) || layers.contains(where: { $0.isChanging(at: time) }) || signs.contains(where: { $0.sign.isChanging(at: clock) }) { return true }
+        return faceBox(at: time) != faceBox(at: time - Time.step)
+    }
+
+    /// Where the person is, in pixels of the result.
+    func faceBox(at time: Double) -> CGRect? { face?.box(at: self.time.clock(time), self.time, in: size) }
+    /// What is shown of the shortcuts, and how much of it.
+    func sign(at time: Double) -> (sign: Sign, share: Double)? {
+        let clock = self.time.clock(time)
+        return signs.first { $0.sign.start <= clock + 1e-6 && clock < $0.sign.end - 1e-6 }.map { ($0, $0.sign.share(at: clock)) }
+    }
 
     /// The film as it is, only perhaps in another size and shorter.
-    var isPlain: Bool { part == ZoomCamera.whole && camera.steps.isEmpty && layers.isEmpty && time.isPlain }
+    var isPlain: Bool { part == ZoomCamera.whole && camera.steps.isEmpty && layers.isEmpty && time.isPlain && face == nil && signs.isEmpty }
 
     /// How long the video is that comes out of these seconds of the film.
     func length(_ all: Double) -> Double { time.length(cut ?? 0...max(all, 0)) }
 
-    /// Seconds in which every picture is new.
-    var movingLength: Double { camera.movingLength + Double(layers.count { $0.time.range != nil }) * 2 * Time.fade }
+    /// Seconds in which every picture is new. Those of the person not counted: they
+    /// are only in one place.
+    var movingLength: Double { camera.movingLength + Double(layers.reduce(0) { $0 + $1.visits }) * 2 * Time.fade + Double(signs.count) * Time.fade }
 }
 
 extension VideoPlan {
@@ -189,9 +242,19 @@ extension VideoPlan {
                 }
             }
         }
-        for item in others where item.mark.staysInPicture {
+        for item in others where item.mark is HighlightAnnotation {
             guard let place = Self.place(item.mark.bounds, points, scale, entry.film) else { continue }
             layers.append(Layer(ink: .highlight(Self.rgb(item.mark.color)), place: place, time: item.time))
+        }
+        let lights = others.compactMap { item in
+            (item.mark as? SpotlightAnnotation).map { spot in
+                Light(box: CGRect(
+                    x: spot.bounds.minX * scale.width, y: (points.height - spot.bounds.maxY) * scale.height, width: spot.bounds.width * scale.width, height: spot.bounds.height * scale.height
+                ), radius: spot.radius * scale.width, time: item.time)
+            }
+        }
+        if !lights.isEmpty {
+            layers.append(Layer(ink: .dark(lights), place: (0, 0, Int(entry.film.width / 2) * 2, Int(entry.film.height / 2) * 2), time: Time(range: nil)))
         }
         if marks == .all, let painter {
             for item in others where !item.mark.staysInPicture {
@@ -201,7 +264,23 @@ extension VideoPlan {
                 layers.append(Layer(ink: .picture(texture), place: place, time: item.time))
             }
         }
-        self.init(size: size, film: entry.film, part: part, camera: camera, layers: layers, cut: look.edits.cut, time: look.edits.time(entry.length))
+        let time = look.edits.time(entry.length), face = marks == .all && entry.face != nil ? look.edits.face : nil
+        self.init(
+            size: size, film: entry.film, part: part, camera: camera, layers: layers, cut: look.edits.cut, time: time, face: face,
+            signs: marks == .all && look.edits.keys ? Self.signs(entry.activity.keys, time, until: time.clock(look.edits.cut?.upperBound ?? entry.length), face, size) : []
+        )
+    }
+
+    /// The shortcuts as pictures.
+    static func signs(_ keys: [PressedKeys.Press], _ time: VideoTime, until end: Double, _ face: Face?, _ size: CGSize) -> [Sign] {
+        guard !keys.isEmpty, let painter = ZoomPainter.shared else { return [] }
+        var inks: [[String]: MTLTexture] = [:]
+        return PressedKeys.signs(keys, time, until: end).compactMap { sign in
+            guard let ink = inks[sign.words] ?? PressedKeys.picture(sign.words, height: PressedKeys.height(in: size), space).flatMap(painter.texture), CGFloat(ink.width) <= size.width, CGFloat(ink.height) <= size.height else { return nil }
+            inks[sign.words] = ink
+            let box = PressedKeys.box(CGSize(width: ink.width, height: ink.height), in: size, face: face?.box(at: sign.start, time, in: size))
+            return Sign(sign: sign, ink: ink, place: (max(0, Int(box.minX / 2) * 2), max(0, Int(box.minY / 2) * 2), ink.width, ink.height))
+        }
     }
 
     /// The zoom with these marks. Finding its way takes a moment in a recording of
@@ -240,7 +319,7 @@ extension VideoPlan {
 
     /// The colors of the film: ScreenCaptureKit gives them in this space, and the
     /// player reads them so.
-    private static let space = CGColorSpace(name: CGColorSpace.coreMedia709)!
+    static let space = CGColorSpace(name: CGColorSpace.coreMedia709)!
 
     private static func rgb(_ color: NSColor) -> SIMD3<Float> {
         let parts = color.cgColor.converted(to: space, intent: .relativeColorimetric, options: nil)?.components ?? [0, 0, 0]

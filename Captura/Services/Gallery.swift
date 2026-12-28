@@ -122,12 +122,14 @@ enum Gallery {
         if only.contains("quit-video") { await quitVideo(state) }
         if only.contains("quit") || only.contains("quit-stuck") { await quit(state) }
         if wants("record") { await record(state) }
+        if wants("lights") { await lights(state) }
         if wants("zoom") { await zoom(state) }
         if only.contains("record-use") { await recordingUse(state) }
         if wants("scroll") { await scroll() }
         if wants("player") { await player(state) }
         if wants("video-edit") { await videoEdit(state) }
         if wants("video-time") { await videoTime(state) }
+        if wants("video-person") { await videoPerson(state) }
         if only.contains("video-edit-demo") { await videoEditDemo(state) }
         print("gallery: \(folder.path)")
     }
@@ -3005,6 +3007,209 @@ enum Gallery {
         await wait(0.3)
     }
 
+    /// The person and the shortcuts: in Settings, before a recording, and in the editor.
+    /// The spotlight and the magnifier in the editor.
+    private static func lights(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") lights: \(name)\(detail.isEmpty ? "" : " (\(detail))")") }
+        let editor = EditorWindowController(image: SamplePicture.page, ocrService: OCRService(), preferences: state.preferences, copiesOnOpen: false)
+        guard let window = editor.window else { return }
+        window.setContentSize(NSSize(width: 1080, height: 700))
+        editor.showWindow(nil)
+        await wait(0.8)
+        let canvas = editor.testCanvas
+        func look(_ name: String) async {
+            await picture(name, around: window.frame.insetBy(dx: -40, dy: -40))
+            // While the Mac is locked, macOS gives only a black window.
+            if let drawn = canvas.testShown()?.shown { try? ImageEncoder.losslessPNG(for: drawn, pointSize: canvas.visibleRect.size)?.write(to: folder.appendingPathComponent("\(name)-canvas.png")) }
+        }
+        func drag(_ points: CGPoint..., keepsHolding name: String? = nil) async {
+            func event(_ type: NSEvent.EventType, _ point: CGPoint) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: canvas.convert(point, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            }
+            canvas.mouseDown(with: event(.leftMouseDown, points[0]))
+            for point in points.dropFirst() { canvas.mouseDragged(with: event(.leftMouseDragged, point)); await wait(0.03) }
+            if let name { await look(name) }
+            canvas.mouseUp(with: event(.leftMouseUp, points.last!))
+            await wait(0.3)
+        }
+        editor.testState.tool = .annotate(.spotlight)
+        await drag(CGPoint(x: 40, y: 140), CGPoint(x: 150, y: 170), CGPoint(x: 300, y: 215))
+        await look("lights-spot")
+        await hints(window, "lights")
+        await drag(CGPoint(x: 350, y: 120), CGPoint(x: 400, y: 170), CGPoint(x: 480, y: 215))
+        canvas.deselectAll()
+        await look("lights-two")
+        for _ in 0..<2 { canvas.performUndo() }
+        editor.testState.tool = .annotate(.magnifier)
+        await drag(CGPoint(x: 50, y: 262), CGPoint(x: 150, y: 270), CGPoint(x: 262, y: 298), keepsHolding: "lights-glass-frame")
+        await look("lights-glass")
+        guard let glass = canvas.annotations.last as? MagnifierAnnotation else { return check("a glass opens", false) }
+        await drag(CGPoint(x: glass.bounds.midX, y: glass.bounds.midY), CGPoint(x: glass.bounds.midX + 100, y: glass.bounds.midY - 80), CGPoint(x: glass.bounds.midX + 220, y: glass.bounds.midY - 160))
+        await look("lights-glass-apart")
+        let first = glass.color
+        glass.color = .white
+        canvas.needsDisplay = true
+        await wait(0.2)
+        await look("lights-glass-white")
+        glass.color = first
+        canvas.deselectAll()
+        editor.testState.background = CaptureBackground.presets[1]
+        canvas.addAnnotation(SpotlightAnnotation(bounds: CGRect(x: 350, y: 300, width: 160, height: 90), radius: 8))
+        await wait(0.4)
+        await look("lights-background")
+        editor.testState.background = .none
+        for _ in 0..<2 { canvas.performUndo() }
+        window.setContentSize(NSSize(width: 200, height: 200))
+        await wait(0.6)
+        await look("lights-smallest")
+        let room = window.contentLayoutRect.width
+        for isForVideo in [false, true] {
+            let bar = ToolPalette(state: editor.testState, isForVideo: isForVideo), width = NSHostingView(rootView: bar).fittingSize.width
+            check("all tools fit in the smallest window\(isForVideo ? " of a video" : "")", width > 300 && width <= (isForVideo ? 820 : room) - 24, "\(width) of \(isForVideo ? 820 : room)")
+            let renderer = ImageRenderer(content: bar.padding(12).background(Color(white: 0.14)).environment(\.colorScheme, .dark))
+            renderer.scale = 2
+            if let drawn = renderer.cgImage { try? ImageEncoder.losslessPNG(for: drawn, pointSize: CGSize(width: drawn.width / 2, height: drawn.height / 2))?.write(to: folder.appendingPathComponent("lights-bar\(isForVideo ? "-video" : "").png")) }
+        }
+        window.close()
+    }
+
+    private static func videoPerson(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") person: \(name)\(detail.isEmpty ? "" : " (\(detail))")") }
+        let preferences = state.preferences, store = ZoomStore.shared
+        for isOn in [false, true] {
+            (preferences.recordCamera, preferences.recordKeys) = (isOn, isOn)
+            let view = NSHostingView(rootView: RecordingStage(preferences: preferences).environment(\.stageBleed, 0).frame(width: 574))
+            let stage = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 574, height: 212), styleMask: .borderless, backing: .buffered, defer: false)
+            stage.contentView = view
+            await self.window("person-stage-\(isOn ? "on" : "off")", stage, settle: 1.2)
+        }
+
+        // The bar, and the round window on the screen.
+        let screen = NSScreen.main!, around = NSRect(x: screen.frame.minX + 250, y: screen.frame.minY + 250, width: 860, height: 580)
+        let still = FaceTests.drawn(0)
+        RecordingController.testPerson = CIContext().createCGImage(CIImage(cvPixelBuffer: still), from: CGRect(x: 0, y: 0, width: 720, height: 720))
+        (preferences.recordCamera, preferences.recordKeys, preferences.recordFacePlace, preferences.recordFaceSize) = (false, false, Face.corner, Face.usual)
+        let region = SelectedRegion(localRect: NSRect(x: 330, y: 360, width: 700, height: 420), on: screen)
+        RecordingController.begin(target: .region(region), preferences: preferences) { _, _, _ in }
+        await wait(0.6)
+        check("nobody is on the screen when it is off", RecordingController.testBubble == nil)
+        await picture("person-bar-off", around: around)
+        preferences.recordCamera = true
+        await wait(0.6)
+        let bubble = RecordingController.testBubble
+        check("the switch shows the person in the corner", bubble.map { abs($0.frame.maxX - (screen.frame.minX + 1030 - 12.6)) < 1 && abs($0.frame.width - 100.8) < 1 } == true, "\(String(describing: bubble?.frame))")
+        await picture("person-bar", around: around)
+        if let bubble { bubble.testDrag(to: NSPoint(x: bubble.frame.minX - 560, y: bubble.frame.minY + 12 - 24)) }
+        await wait(0.2)
+        check("they can be moved before it starts", preferences.recordFacePlace.x < 0.2, "\(preferences.recordFacePlace)")
+        await picture("person-bar-moved", around: around)
+        preferences.recordCamera = false
+        await wait(0.3)
+        check("and it goes with the switch", RecordingController.testBubble == nil)
+        RecordingController.testDiscard()
+        preferences.recordFacePlace = Face.corner
+        await wait(0.3)
+
+        // The editor.
+        let file = folder.appendingPathComponent("Notes 2026-12-28 at 15.20.11.mp4"), filmed = folder.appendingPathComponent("camera.mov")
+        for old in [file, filmed] { try? FileManager.default.removeItem(at: old) }
+        let poses = (0..<60).map { FaceTests.drawn(Double($0) / 30) }
+        guard var activity = try? await ZoomTests.demo(file), (try? await FaceTests.camera(filmed, seconds: 30, { poses[Int(($0 * 30).rounded()) % 60] })) != nil else { return check("there is a film", false) }
+        for (time, keys) in [(4.0, "\u{2318} C"), (4.5, "\u{2318} V"), (12.0, "\u{21E7} \u{2318} Return"), (20.0, "Esc")] { activity.press(keys, time: time) }
+        guard let id = await store.add(file, activity: activity, size: CGSize(width: 2520, height: 1636), quality: .balanced, person: (filmed, Face())) else { return check("it is stored", false) }
+        store.begin(id, file: file, zooms: false, closer: 1.75, keys: true)
+        await store.finish(id)
+        await state.historyService.addRecording(file, zoom: id)
+        UserDefaults.captura.set(true, forKey: "knowsMarkTimes")
+        state.openRecording(file, zoom: id, takesKeyboard: false)
+        guard let (editor, window) = await RecordingWindowController.testOpened(file), let over = editor.canvas.over as? FilmOverlay else { return check("the editor opens", false) }
+        func look(_ name: String) async { await picture(name, around: window.frame.insetBy(dx: -40, dy: -40)) }
+        await wait(1)
+        let first = over.testPerson
+        check("the person is in the editor", first != nil && editor.showsFace && editor.showsKeys, "\(String(describing: first))")
+        editor.go(to: 4.6)
+        await wait(0.5)
+        check("and the shortcuts", over.testSign?.words == ["\u{2318} C", "\u{2318} V"], "\(over.testSign?.words ?? [])")
+        await look("person-editor")
+        await hints(window, "video-person")
+
+        /// Points of the overlay.
+        func drag(_ from: NSPoint, _ to: NSPoint, holds: String? = nil) async {
+            func event(_ type: NSEvent.EventType, _ point: NSPoint) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: over.convert(point, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            }
+            window.sendEvent(event(.leftMouseDown, from))
+            for step in 1...8 { let t = Double(step) / 8; window.sendEvent(event(.leftMouseDragged, NSPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t))); await wait(0.02) }
+            if let holds { await look(holds) }
+            window.sendEvent(event(.leftMouseUp, to))
+            await wait(0.3)
+        }
+        func middle() -> NSPoint { over.testPerson.map { NSPoint(x: $0.midX, y: $0.midY) } ?? .zero }
+        // The first click only wakes a window up.
+        await drag(middle(), NSPoint(x: middle().x - 1, y: middle().y))
+        if !editor.canvas.undoActions.isEmpty { editor.undo() }
+        let start = middle(), film = over.film
+        await drag(start, NSPoint(x: film.minX + 60, y: start.y + 6))
+        check("the mouse moves them to another corner", over.testPerson.map { abs($0.minX - film.minX - (first!.minY - film.minY)) < 1 && abs($0.minY - first!.minY) < 1 } == true, "\(String(describing: over.testPerson)) in \(film)")
+        let small = over.testPerson ?? .zero, handle = NSPoint(x: small.midX + small.width * 0.3536, y: small.midY + small.height * 0.3536)
+        await drag(handle, NSPoint(x: handle.x + 70, y: handle.y + 70), holds: "person-larger")
+        check("the handle makes them larger, and they stay in the corner", over.testPerson.map { $0.width > small.width + 60 && abs($0.minX - small.minX) < 1 && abs($0.minY - small.minY) < 1 } == true, "\(small) to \(String(describing: over.testPerson))")
+        check("the next recording has that size", preferences.recordFaceSize > Face.usual + 0.05, "\(preferences.recordFaceSize)")
+        editor.undo()
+        editor.undo()
+        await wait(0.2)
+        check("two steps back", over.testPerson == first, "\(String(describing: over.testPerson))")
+        editor.redo()
+        editor.redo()
+
+        // While it plays, with the zoom.
+        editor.setZoom(true)
+        await wait(2.6)
+        editor.stop()
+        editor.go(to: 2.6)
+        _ = await wait(0.4)
+        editor.playOrStop()
+        var missing = 0, seen = 0
+        for _ in 0..<100 { await wait(0.02); seen += 1; if over.testPerson == nil { missing += 1 } }
+        editor.stop()
+        await wait(0.4)
+        check("they stay while it plays", missing == 0 && seen == 100, "\(missing) of \(seen)")
+        check("the zoom does not touch them", editor.canvas.close.width < 0.99 && over.testPerson.map { $0.width > small.width + 60 } == true, "\(editor.canvas.close)")
+        await look("person-zoom")
+
+        // Without them, cropped, and as a file.
+        editor.setFace(false)
+        editor.setKeys(false)
+        await wait(0.3)
+        check("both can be left out", over.testPerson == nil && over.testSign == nil)
+        await look("person-without")
+        editor.setFace(true)
+        editor.setKeys(true)
+        editor.setZoom(false)
+        editor.beginCut()
+        await wait(0.5)
+        await look("person-trim")
+        editor.cancelCut()
+        window.setContentSize(NSSize(width: 100, height: 100))
+        editor.go(to: 4.6)
+        await wait(0.5)
+        await look("person-smallest")
+        RecordingWindowController.testFile(file)
+        await store.finish(id)
+        await wait(0.3)
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: file))
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        if let made = try? await generator.image(at: CMTime(film: 4.6)).image, let data = NSBitmapImageRep(cgImage: made).representation(using: .png, properties: [:]) {
+            try? data.write(to: folder.appendingPathComponent("person-file.png"))
+        }
+        check("the file is made", store.isReady(id))
+        window.close()
+        (preferences.recordCamera, preferences.recordKeys, preferences.recordFaceSize) = (false, false, Face.usual)
+        RecordingController.testPerson = nil
+        await wait(0.3)
+    }
+
     /// Crop and marks on a recording, with a made-up mouse.
     private static func videoEdit(_ state: AppState) async {
         func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") video edit: \(name)\(detail.isEmpty ? "" : " (\(detail))")") }
@@ -3187,6 +3392,15 @@ enum Gallery {
             editor.stop()
             check("until it is played", !scroll.isByHand && scroll.magnification != held, "\(scroll.isByHand), \(held) to \(scroll.magnification), \(canvas.close)")
         }
+        canvas.performUndo()
+        editor.setZoom(false)
+        editor.go(to: 6)
+        editor.state.tool = .annotate(.spotlight)
+        await drag((0.3, 0.3), (0.4, 0.4), (0.6, 0.6))
+        check("a spotlight comes for four seconds, like an arrow", canvas.annotations.last.map { $0 is SpotlightAnnotation && $0.time == 6...10 } == true)
+        editor.go(to: 7)
+        await wait(0.6)
+        await look("video-edit-spotlight")
         canvas.performUndo()
         window.close()
         await store.finish(id)

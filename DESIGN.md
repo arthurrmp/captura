@@ -112,6 +112,21 @@ Never put squarish corners on a one-row glass bar.
   leaves. "Saving 40%" is on the film meanwhile. Copy never waits for the person: it
   is remembered and done when the file is ready.
 
+## The person and the shortcuts in a video
+
+- **The camera has a film of its own** (`VideoFace`, `FaceWriter`). The person is put on the
+  video afterwards, so they can be moved, made larger or left out when the recording is over,
+  and the zoom never makes them larger. The film goes with the entry in Recents.
+- **On the screen just where the video has them** (`FaceBubble`): the round window can be
+  dragged before and while it records. A corner stays a corner in every shape of video.
+- **As in a mirror**, on the screen and in the video. That is how people know themselves.
+- **The camera runs only while its switch is on and the bar or a recording is there.** When it
+  is unplugged, the recording goes on, and the video has them until that moment.
+- **Shortcuts are for reading** (`PressedKeys`): there at once, for two seconds of the video
+  also where it is faster. The same one again is counted. They stand below in the middle, and
+  above when the person is there.
+- **Their switches are in the editor only when there is something to show.**
+
 ## Changing a video
 
 - **One screen, as for a picture** (`RecordingEditor`): the same tools in the same bar,
@@ -168,7 +183,12 @@ Never put squarish corners on a one-row glass bar.
   solid color, and its popover starts with Blur.
 - **A cover is a cover.** Whatever reads the picture reads
   `EditorCanvasView.coveredImage()`, never `image`. From the bottom: picture,
-  translated text, covers (the strongest wins), all other marks.
+  translated text, covers (the strongest wins), the dark around spotlights, all other marks.
+- **A spotlight and a magnifier are made of the picture.** All spotlights share one
+  darkness (`SpotlightAnnotation.darken`), and the background behind a card stays as it is.
+  A magnifier shows the covered picture, pixel by pixel (`detail(of:)`): made larger from the
+  bare one, the edge of a cover would show a little of what is under it. A video has no
+  magnifier, it has the zoom.
 - **A background never puts a card behind a see-through picture.** Canvas and file
   are drawn by the same function (`paint`).
 - **New marks fit the picture** (`EditorCanvasView.markScale`).
@@ -208,7 +228,9 @@ Never put squarish corners on a one-row glass bar.
   after a failure the clipboard stays empty. Quitting waits for it, and after a crash the
   next start goes on.
 - **Of the keyboard only that somebody types**, never which keys, and only after a
-  click while recording.
+  click while recording. With "Show shortcuts" switched on also which shortcuts, and keys
+  that write nothing, such as Esc (`PressedKeys`). A letter alone is never kept, not even
+  in the memory, and nothing is while a password is typed.
 - **Any keys can be a shortcut, and one press starts one thing.** The field takes
   keys of macOS and other apps too (`KeyGrab`). A refusal says why, in the field.
 - **When unsure, keep the line break** in copied text.

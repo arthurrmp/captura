@@ -67,9 +67,26 @@ final class RecordingEditor: ObservableObject {
     var onDone: (() -> Void)?
 
     private let entry: ZoomStore.Entry
-    /// The film that is played, with everything about it that is needed at once.
-    struct Film { var asset: AVAsset, picture: AVAssetTrack, sounds: [AVAssetTrack] }
+    /// The person is in the video, and shortcuts are.
+    @Published private(set) var showsFace: Bool
+    @Published private(set) var showsKeys: Bool
+    /// There is something to show.
+    var hasFace: Bool { film.face != nil }
+    let hasKeys: Bool
+    /// Where the person is, also while they are left out.
+    private var face: Face
+    private let faces = FaceFrames()
+    private let over = FilmOverlay()
+    private var signs: (list: [PressedKeys.Sign], clock: VideoTime, end: Double)?
+    private var faceBefore: Face?
+
+    /// The film that is played, with everything about it that is needed at once. `asset` has
+    /// the person beside the film, when there is one.
+    /// `sources`: what the tracks belong to, when that is not `asset` itself. A track
+    /// does not keep it.
+    struct Film { var asset: AVAsset, picture: AVAssetTrack, sounds: [AVAssetTrack], face: AVAssetTrack? = nil, sources: [AVAsset] = [] }
     private let film: Film
+    private let preferences: Preferences
     let player: AVPlayer
     /// The time that the player has: the film, or the film without what is cut out.
     private var reel = VideoTime.film
@@ -87,12 +104,17 @@ final class RecordingEditor: ObservableObject {
     init(_ entry: ZoomStore.Entry, _ look: VideoLook, film: Film, player: AVPlayer, preferences: Preferences) {
         let edits = look.edits
         self.entry = entry
+        self.preferences = preferences
         zooms = look.zooms
         // A zoom of an older Captura always went this close.
         closer = look.closer ?? (look.zooms ? ZoomCamera.usual : preferences.recordCloseness)
         self.film = film
         self.player = player
         length = max(entry.length, Self.step)
+        hasKeys = !entry.activity.keys.isEmpty
+        showsKeys = edits.keys && hasKeys
+        showsFace = edits.face != nil && film.face != nil
+        face = edits.face ?? entry.face ?? Face()
         timing = Timing(ends: edits.cut ?? 0...length, paces: edits.paces)
         time = edits.time(length)
         now = 0
@@ -107,12 +129,22 @@ final class RecordingEditor: ObservableObject {
         canvas.fitCrop = { [weak self] in self?.fitted($0) ?? $0 }
         canvas.cropSize = { [weak self] in self?.pixels($0) ?? $0.size }
         canvas.load(marks, crop: edits.crop)
+        if hasFace || hasKeys { canvas.over = over }
         canvas.presence = { [weak self] mark in self.map { CGFloat(VideoPlan.Time(range: mark.time).share(at: $0.now)) } ?? 1 }
         canvas.onPress = { [weak self] in self?.stop() }
         canvas.onDrag = { [weak self] in self?.showFilm() }
         canvas.onAnnotationsChanged = { [weak self] in self?.changed() }
         canvas.onCropCommit = { [weak self] in self?.applyCrop() }
         canvas.onCropLeft = { [weak self] in self?.leaveCrop() }
+        over.onGrab = { [weak self] in
+            guard let self else { return }
+            stop()
+            faceBefore = face
+        }
+        over.onMove = { [weak self] place in self?.change { $0.move(to: place, at: $1) } }
+        over.onResize = { [weak self] size in self?.change { face, _ in face.size = size } }
+        over.onDrop = { [weak self] in self?.dropFace() }
+        faces.onNew = { [weak self] in DispatchQueue.main.async { MainActor.assumeIsolated { if let self, !self.isPlaying { self.showOver() } } } }
         readZoom()
         tools.bind()
         let showSelection = canvas.onSelectionChanged
@@ -153,6 +185,8 @@ final class RecordingEditor: ObservableObject {
         lateChange?.cancel()
         link?.invalidate()
         link = nil
+        faces.onNew = nil
+        faces.clear()
         tools.save()
         onChange = nil
         return look
@@ -162,7 +196,9 @@ final class RecordingEditor: ObservableObject {
     var look: VideoLook { VideoLook(zooms: zooms, closer: zooms ? closer : nil, edits: edits) }
 
     /// Crop and marks, in points of the whole film, and the time.
-    var edits: VideoEdits { VideoEdits(crop: canvas.filmCrop, marks: stored(canvas.annotations), cut: cut, paces: timing.paces) }
+    var edits: VideoEdits {
+        VideoEdits(crop: canvas.filmCrop, marks: stored(canvas.annotations), cut: cut, paces: timing.paces, face: showsFace ? face : nil, keys: showsKeys)
+    }
 
     private func stored(_ marks: [Annotation]) -> [VideoEdits.Mark] {
         var result: [VideoEdits.Mark] = []
@@ -229,7 +265,7 @@ final class RecordingEditor: ObservableObject {
         guard marks != shownInFilm, let item = player.currentItem else { return }
         shownInFilm = marks
         guard let plan = try? VideoPlan(entry, VideoLook(edits: VideoEdits(marks: marks)), marks: .inPicture) else { return }
-        item.videoComposition = plan.isPlain ? nil : ZoomPreview.composition(track: film.picture.trackID, plan, clock: reel)
+        item.videoComposition = plan.isPlain && !hasFace ? nil : ZoomPreview.composition(track: film.picture.trackID, plan, clock: reel, face: hasFace, faces: faces)
     }
 
     private func showTimes() {
@@ -257,7 +293,7 @@ final class RecordingEditor: ObservableObject {
     /// What a mark looks like on the line: as itself, so that its time is not taken
     /// for a cut, which is white. A dark color gets lighter, or nobody would see it.
     private static func color(_ mark: Annotation) -> NSColor {
-        guard !(mark is BlurAnnotation), let color = mark.color.withAlphaComponent(1).usingColorSpace(.sRGB) else { return NSColor(white: 0.62, alpha: 1) }
+        guard !(mark is BlurAnnotation || mark is SpotlightAnnotation), let color = mark.color.withAlphaComponent(1).usingColorSpace(.sRGB) else { return NSColor(white: 0.62, alpha: 1) }
         let light = 0.299 * color.redComponent + 0.587 * color.greenComponent + 0.114 * color.blueComponent
         return light < 0.35 ? color.blended(withFraction: 0.35 + (0.35 - light), of: .white) ?? color : color
     }
@@ -326,6 +362,7 @@ final class RecordingEditor: ObservableObject {
     #endif
 
     @objc private func showView() {
+        defer { showOver() }
         let goal = wanted
         guard let change else {
             canvas.close = goal
@@ -337,6 +374,67 @@ final class RecordingEditor: ObservableObject {
         canvas.close = share == 1 ? goal : CGRect(x: mix(from.minX, goal.minX), y: mix(from.minY, goal.minY), width: mix(from.width, goal.width), height: mix(from.height, goal.height))
         if share == 1 { self.change = nil }
     }
+
+    // MARK: - The person and the shortcuts
+
+    /// They belong to the finished picture. While somebody crops, that is not there.
+    private func showOver() {
+        guard canvas.over != nil else { return }
+        var isCropping = false
+        if case .crop = canvas.mode { isCropping = true }
+        let moment = isPlaying ? min(max(span.lowerBound, reel.film(player.currentTime().seconds)), span.upperBound) : now
+        if hasFace, showsFace, !isCropping {
+            let frame = faces.picture(at: isPlaying ? player.currentTime().seconds : reel.clock(now))
+            if frame.isThere { over.show(frame.picture) }
+            over.show(face, at: moment, clock)
+        } else { over.show(nil, at: moment, clock) }
+        guard hasKeys, showsKeys, !isCropping else { return over.show(nil, share: 0) }
+        let end = clock.clock(span.upperBound)
+        if signs?.clock != clock || signs?.end != end { signs = (PressedKeys.signs(entry.activity.keys, clock, until: end), clock, end) }
+        let time = clock.clock(moment), sign = signs?.list.first { $0.start <= time + 1e-6 && time < $0.end - 1e-6 }
+        over.show(sign?.words, share: sign?.share(at: time) ?? 0)
+    }
+
+    private func change(_ act: (inout Face, Double) -> Void) {
+        act(&face, now)
+        showOver()
+    }
+
+    private func dropFace() {
+        guard let old = faceBefore else { return }
+        faceBefore = nil
+        let new = face
+        guard new != old else { return }
+        // The next recording begins with this size.
+        if new.size != old.size { preferences.recordFaceSize = new.size }
+        canvas.recordChange(revert: { [weak self] in self?.put(old) }, reapply: { [weak self] in self?.put(new) })
+        remember()
+    }
+
+    private func put(_ face: Face) {
+        self.face = face
+        showOver()
+    }
+
+    func setFace(_ isOn: Bool) {
+        guard hasFace, isOn != showsFace else { return }
+        showsFace = isOn
+        showOver()
+        remember()
+    }
+
+    func setKeys(_ isOn: Bool) {
+        guard hasKeys, isOn != showsKeys else { return }
+        showsKeys = isOn
+        // Where there is none just now, nothing would seem to happen.
+        if isOn, !isPlaying, cutting == nil, let first = entry.activity.keys.first(where: { !time.skips($0.time) && $0.time >= now - 1 && $0.time < span.upperBound }) ?? entry.activity.keys.first(where: { !time.skips($0.time) }) {
+            go(to: first.time + 0.3)
+        }
+        showOver()
+        remember()
+    }
+
+    // MARK: - The view
 
     /// A view that somebody moved by hand shows again what the video shows.
     private func letGo() {
@@ -595,7 +693,7 @@ final class RecordingEditor: ObservableObject {
         guard time != reel else { return }
         let item: AVPlayerItem
         if time.isPlain { item = AVPlayerItem(asset: film.asset) } else {
-            guard let made = try? time.asset(picture: film.picture, sounds: film.sounds) else { return }
+            guard let made = try? time.asset(picture: film.picture, sounds: film.sounds, face: film.face) else { return }
             item = AVPlayerItem(asset: made.asset)
             item.audioMix = made.mix
             item.audioTimePitchAlgorithm = .spectral
@@ -640,7 +738,7 @@ final class RecordingEditor: ObservableObject {
     private func showGone() {
         let isGone = cutting != nil && !isPlaying && pulledTime == nil && speed == 0, value = isGone ? 0.35 : 1
         guard canvas.alphaValue != value else { return }
-        NSAnimationContext.runAnimationGroup { $0.duration = Design.reducesMotion ? 0 : 0.15; canvas.animator().alphaValue = value }
+        NSAnimationContext.runAnimationGroup { $0.duration = Design.reducesMotion ? 0 : 0.15; canvas.animator().alphaValue = value; over.animator().alphaValue = value }
     }
 
     private func played(to clock: Double) {

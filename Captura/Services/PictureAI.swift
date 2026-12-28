@@ -161,6 +161,8 @@ enum PictureAI {
             text: writes on the screenshot. say is what it writes and nothing else, also a sign like \u{2713} or \u{2605}. It goes beside what texts and things name. Or its middle is the one point of path, where nothing else is.
             highlight: a marker pen over text.
             blur: covers something that they name, so that nobody can read it. With a color the cover is solid.
+            spotlight: makes everything darker, only what they name stays bright.
+            magnifier: a glass on the screenshot that shows something small larger.
             number: puts 1, 2, 3 on things.
             crop: keeps one part of the screenshot and cuts off the rest. things is one box around all that stays.
             background: a border of color behind the whole screenshot, to show it to others. say is Twilight (violet), Sunset (orange and pink), Ocean (blue), Forest (green), Dusk (dark violet), Graphite (dark gray), Paper (light gray), none (takes it away), or empty when they do not say which.

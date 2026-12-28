@@ -52,7 +52,7 @@ something with the picture.
 
 | Shortcut | Action |
 |---|---|
-| <kbd>A</kbd> <kbd>L</kbd> <kbd>R</kbd> <kbd>O</kbd> <kbd>P</kbd> <kbd>T</kbd> <kbd>B</kbd> <kbd>H</kbd> <kbd>N</kbd> | Arrow, Line, Rectangle, Ellipse, Pen, Text, Blur, Highlight, Number |
+| <kbd>A</kbd> <kbd>L</kbd> <kbd>R</kbd> <kbd>O</kbd> <kbd>P</kbd> <kbd>T</kbd> <kbd>B</kbd> <kbd>H</kbd> <kbd>S</kbd> <kbd>M</kbd> <kbd>N</kbd> | Arrow, Line, Rectangle, Ellipse, Pen, Text, Blur, Highlight, Spotlight, Magnifier, Number |
 | <kbd>C</kbd> | Crop (<kbd>⏎</kbd> applies) |
 | <kbd>⌘R</kbd> | Copy text out of the picture |
 | <kbd>⌘U</kbd> | Remove the background, again to bring it back |
