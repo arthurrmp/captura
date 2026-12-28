@@ -277,6 +277,13 @@ final class OCRService {
         return joined([sound, quick.filter { $0.text.count > 1 }])
     }
 
+    /// Every line, for the search in Recents: a word too many is no harm there,
+    /// but one that is missing cannot be found.
+    static func words(in page: TextPage) throws -> String {
+        let careful = try recognize(page, level: .accurate), quick = fastKnowsTheLanguages ? (try? recognize(page, level: .fast)) ?? [] : []
+        return completed(careful, with: quick).map(\.text).joined(separator: "\n")
+    }
+
     private static func recognize(_ image: CGImage, level: VNRequestTextRecognitionLevel) throws -> [RecognizedTextBlock] {
         let lines = try read(image, level: level, corrects: true)
         guard level == .accurate, lines.contains(where: { TextLayout.isExact($0.text) }) else { return lines }

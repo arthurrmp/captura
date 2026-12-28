@@ -146,6 +146,34 @@ final class OriginalFile: @unchecked Sendable {
         (try? FileHandle(fileDescriptor: file, closeOnDealloc: false).readToEnd()).flatMap(SmallPicture.tile(of:))
     }
 
-    static func dropSmall(of url: URL) { removexattr(url.path, key, 0) }
+    /// What was made from the original may show or say what is covered now.
+    static func dropTraces(of url: URL) { for key in [key, wordsKey] { removexattr(url.path, key, 0) } }
     static func hasSmall(_ url: URL) -> Bool { getxattr(url.path, key, nil, 0, 0, 0) > 0 }
+
+    // MARK: - Its words
+
+    /// The number goes up when pictures are to be read again, in a better way.
+    private static let wordsKey = "dev.arthurmachado.Captura.words1"
+
+    /// What was read in this picture, with the edits of that moment. Nil when
+    /// nobody has read this version: it could say what was covered since.
+    func words(marks: Date?) -> String? {
+        let size = fgetxattr(file, Self.wordsKey, nil, 0, 0, 0), start = Self.stampSize + MemoryLayout<Double>.size
+        guard size >= start else { return nil }
+        var data = Data(count: size)
+        guard data.withUnsafeMutableBytes({ fgetxattr(file, Self.wordsKey, $0.baseAddress, size, 0, 0) }) == size,
+              data.prefix(Self.stampSize).withUnsafeBytes({ Array($0.bindMemory(to: Int64.self)) }) == stamp,
+              data.dropFirst(Self.stampSize).withUnsafeBytes({ $0.loadUnaligned(as: Double.self) }) == Self.number(marks) else { return nil }
+        return String(decoding: data.dropFirst(start), as: UTF8.self)
+    }
+
+    func keep(words: String, marks: Date?) {
+        guard let stamp else { return }
+        let data = stamp.withUnsafeBytes { Data($0) } + withUnsafeBytes(of: Self.number(marks)) { Data($0) } + Data(words.utf8)
+        _ = data.withUnsafeBytes { fsetxattr(file, Self.wordsKey, $0.baseAddress, data.count, 0, 0) }
+    }
+
+    private static func number(_ marks: Date?) -> Double { marks?.timeIntervalSinceReferenceDate ?? 0 }
+
+    static func hasWords(_ url: URL) -> Bool { getxattr(url.path, wordsKey, nil, 0, 0, 0) > 0 }
 }

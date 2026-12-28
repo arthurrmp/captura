@@ -86,6 +86,7 @@ enum RegressionTests {
                 await lifetime(preferences)
             }),
             ("text-files", { await textAndFiles(preferences) }),
+            ("search", { await SearchTests.run() }),
         ]
         let asked = CommandLine.arguments.last
         if asked == "parts" {

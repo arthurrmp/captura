@@ -25,12 +25,8 @@ struct HistoryItem: Identifiable, Equatable {
 
     /// For VoiceOver: "Screenshot, today 14:05", "Recording, 0:12, yesterday 9:30".
     @MainActor func spokenName(now: Date = Date()) -> String {
-        let calendar = Calendar.current
-        let day = calendar.isDate(date, inSameDayAs: now) ? "today"
-            : calendar.date(byAdding: .day, value: -1, to: now).map { calendar.isDate(date, inSameDayAs: $0) } == true ? "yesterday"
-            : date.formatted(.dateTime.day().month(.wide).locale(Locale(identifier: "en")))
         let kind = duration.map { "Recording, \(RecordingModel.clock($0.rounded()))" } ?? (isScreenshot ? "Screenshot" : "Picture")
-        return "\(kind), \(day) \(date.formatted(date: .omitted, time: .shortened))"
+        return "\(kind), \(day(now: now)) \(date.formatted(date: .omitted, time: .shortened))"
     }
 
     static func == (lhs: HistoryItem, rhs: HistoryItem) -> Bool {
@@ -179,7 +175,11 @@ final class HistoryService: ObservableObject {
         inOrder(name) { [weak self] in
             // Or the editor wrote a joined picture there meanwhile.
             let isWritten = await writing.value, isSaved = isWritten || self?.unsaved[name] == nil
-            guard !isSaved else { self?.unsaved[name] = nil; return }
+            guard !isSaved else {
+                self?.unsaved[name] = nil
+                self?.words.read(item, after: 4)
+                return
+            }
             // Its card still offers to copy it, or to save it on another disk.
             self?.unkept = name
             self?.items.removeAll { $0.id == name }
@@ -206,7 +206,7 @@ final class HistoryService: ObservableObject {
         let date = (try? FileManager.default.attributesOfItem(atPath: item.url.path))?[.modificationDate] as? Date ?? item.date
         // A new file: what is known about the old one has to come along.
         let known = [Self.savedKey, Self.openedKey].compactMap { key in Self.attribute(key, of: item.url).map { (key, $0) } }
-        OriginalFile.dropSmall(of: item.url)
+        OriginalFile.dropTraces(of: item.url)
         guard (try? data.write(to: item.url, options: .atomic)) != nil else { return false }
         for (key, value) in known { _ = value.withUnsafeBytes { setxattr(item.url.path, key, $0.baseAddress, value.count, 0, 0) } }
         try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: item.url.path)
@@ -216,6 +216,7 @@ final class HistoryService: ObservableObject {
         setxattr(item.url.path, Self.joinedKey, &joined, MemoryLayout<Double>.size, 0, 0)
         unsaved[item.id] = nil
         try? FileManager.default.removeItem(at: exportFile(for: item))
+        words.changed(item)
         return true
     }
 
@@ -409,9 +410,11 @@ final class HistoryService: ObservableObject {
 
     /// When this picture was edited last: its marks, or a picture joined to
     /// it. Nil when it is still as it was captured.
-    private func version(of item: HistoryItem) -> Date? {
-        let joined = Self.attribute(Self.joinedKey, of: item.url).map { $0.withUnsafeBytes { Date(timeIntervalSinceReferenceDate: $0.loadUnaligned(as: Double.self)) } }
-        return [Self.changed(documentURL(for: item)), joined].compactMap { $0 }.max()
+    private func version(of item: HistoryItem) -> Date? { Self.version(of: item.url) }
+
+    nonisolated private static func version(of url: URL) -> Date? {
+        let joined = attribute(joinedKey, of: url).map { $0.withUnsafeBytes { Date(timeIntervalSinceReferenceDate: $0.loadUnaligned(as: Double.self)) } }
+        return [changed(url.deletingPathExtension().appendingPathExtension("captura")), joined].compactMap { $0 }.max()
     }
 
     nonisolated private static func changed(_ url: URL) -> Date? {
@@ -581,8 +584,8 @@ final class HistoryService: ObservableObject {
     func updateThumbnail(forCaptureAt url: URL, from image: NSImage) {
         guard let item = items.first(where: { $0.url == url }), let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
         item.small.make(from: cgImage)
-        // Nor may a small copy show what was covered.
-        OriginalFile.dropSmall(of: url)
+        OriginalFile.dropTraces(of: url)
+        words.changed(item)
         // Dragging it out must give the edited version from now on.
         let export = exportFile(for: item), options = exportOptions
         // What stands in for it is never older than the last cover.
@@ -710,6 +713,39 @@ final class HistoryService: ObservableObject {
         pictured.removeAll { !left.contains($0) }
     }
 
+    // MARK: - Words
+
+    /// What is in the pictures, to find one again.
+    private(set) lazy var words = RecentWords(self)
+
+    /// What to read, and which edits are in it. Never the original of a picture
+    /// that somebody edited: its words may be covered. Nil while there is
+    /// nothing good to read.
+    enum Page { case file(URL), picture(TextPage) }
+    func page(of item: HistoryItem) -> (page: Page, marks: Date?)? {
+        guard !item.isRecording, held[item.id] == nil, unsaved[item.id] == nil, !EditorWindowController.isStoring(documentURL: documentURL(for: item)) else { return nil }
+        guard let marks = version(of: item) else { return (.file(item.url), nil) }
+        let made = exportFile(for: item)
+        if isFresh(made, for: item) { return (.file(made), marks) }
+        return finished(item).flatMap { TextPage($0) }.map { (.picture($0), marks) }
+    }
+
+    /// Not when it was edited meanwhile.
+    func keep(words: String, marks: Date?, of item: HistoryItem) {
+        inOrder(item.id) { [self] in
+            guard isKept(item), isAsRead(item, marks) else { return }
+            let url = item.url
+            await Task.detached(priority: .utility) { OriginalFile(url)?.keep(words: words, marks: marks) }.value
+        }
+    }
+
+    /// Nobody edited it since then.
+    func isAsRead(_ item: HistoryItem, _ marks: Date?) -> Bool { held[item.id] == nil && version(of: item) == marks }
+    func isKept(_ item: HistoryItem) -> Bool { items.contains { $0.id == item.id } }
+
+    /// What was read in this picture as it is now.
+    nonisolated static func words(of url: URL) -> String? { OriginalFile(url)?.words(marks: version(of: url)) }
+
     // MARK: - The person's folder
 
     /// A file Captura wrote to the person's folder. The list is kept with the
@@ -743,7 +779,7 @@ final class HistoryService: ObservableObject {
         return list.filter(\.isUntouched)
     }
 
-    private static func attribute(_ key: String, of url: URL) -> Data? {
+    nonisolated private static func attribute(_ key: String, of url: URL) -> Data? {
         let size = getxattr(url.path, key, nil, 0, 0, 0)
         guard size > 0 else { return nil }
         var data = Data(count: size)
@@ -889,7 +925,7 @@ final class HistoryService: ObservableObject {
             for file in files where !(await moveToTrash(file.url)) { left = file.url }
             // Right after each other: a new picture can take over the name.
             guard await flatten(item) else { return bringBack(item, " to the Trash. Is the disk full?") }
-            OriginalFile.dropSmall(of: item.url)
+            OriginalFile.dropTraces(of: item.url)
             guard await moveToTrash(item.url) else { return bringBack(item) }
             erase(item)
             held[item.id] = nil
@@ -910,7 +946,7 @@ final class HistoryService: ObservableObject {
         // On a full disk this makes the room that the finished picture needs.
         try? FileManager.default.removeItem(at: exportFile(for: item))
         let points = picture.size
-        OriginalFile.dropSmall(of: url)
+        OriginalFile.dropTraces(of: url)
         let isWritten = await Task.detached(priority: .utility) {
             (try? ImageEncoder.losslessPNG(for: source, pointSize: points)?.write(to: url, options: .atomic)) != nil
         }.value

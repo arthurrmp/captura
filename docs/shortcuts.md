@@ -37,6 +37,14 @@ shortcut it offers to turn that one off.
 | <kbd>←↑↓→</kbd> | Move the pointer by one pixel, with <kbd>⇧</kbd> by ten |
 | <kbd>Esc</kbd> | Cancel |
 
+## In the menu
+
+| Shortcut | Action |
+|---|---|
+| Any letter, or <kbd>⌘F</kbd> | Search in Recents |
+| <kbd>←↑↓→</kbd> and <kbd>⏎</kbd> | Choose one and open it |
+| <kbd>Esc</kbd> | Clear the search, again to go back |
+
 ## Editor
 
 A letter alone chooses a tool at the bottom. A letter with <kbd>⌘</kbd> does

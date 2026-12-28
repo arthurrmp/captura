@@ -47,6 +47,7 @@ run --preview-gallery "$LOGS/scrolling" --only scrolling &
 run --preview-gallery "$LOGS/pinned" --only pinned &
 run --preview-gallery "$LOGS/keys" --only keys &
 run --preview-gallery "$LOGS/recents" --only recents &
+run --preview-gallery "$LOGS/search" --only search &
 run --preview-gallery "$LOGS/text" --only text &
 run --preview-gallery "$LOGS/open" --only open &
 run --preview-gallery "$LOGS/shortcuts" --only shortcuts &

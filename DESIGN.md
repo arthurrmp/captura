@@ -63,6 +63,10 @@ As native as possible. If macOS already draws it, let macOS draw it.
   buttons are in the corners, and their names take the place of those words. A
   recording waits there too, a little longer, with its length. While its file is being
   made the card says "Saving 40%" and stays.
+- **Searching takes the place of the menu**, in the same size, so nothing jumps
+  (`RecentsSearch`). Who types while the menu is open is looking for something. The rows say
+  where the word is; a row without words of its own says the app and the day. One field, no
+  filters. The first one is chosen, so Return opens it.
 - **A picture kept on top** (`PinnedPicture`) is the card without its buttons: the
   same glass, rim and corners, and a cross only under the pointer. It is a normal
   thing on the screen, so it is in screenshots (`ShownInPictures`); the card, bars
@@ -181,6 +185,8 @@ Never put squarish corners on a one-row glass bar.
   nothing on a long page and says nothing.
 - **News that somebody may miss** uses `HUD.show(..., untilSeen: true)`, and names a
   cause only when it is certain. It waits behind the lock screen.
+- **What is covered cannot be found** (`RecentWords`). The words are read from the picture with
+  its covers, and stay with its original. Every edit throws them away first.
 - **Covered once, covered everywhere.** When the person leaves the editor window, the
   clipboard, the saved file and a picture kept on top get the covers too.
 - **The video in the folder is what the window shows.** The untouched film, also of

@@ -415,7 +415,7 @@ extension RegressionTests {
         let plain = await record(), date = plain.date
         let fromFile = await again(plain)
         check("a new file carries its small copy", OriginalFile.hasSmall(plain.url) && RecentsBox.isReadable(fromFile) == true)
-        OriginalFile.dropSmall(of: plain.url)
+        OriginalFile.dropTraces(of: plain.url)
         let made = await again(plain)
         check("an older file gets one when somebody looks", OriginalFile.hasSmall(plain.url) && RecentsBox.isReadable(made) == true)
         let changed = (try? FileManager.default.attributesOfItem(atPath: plain.url.path))?[.modificationDate] as? Date

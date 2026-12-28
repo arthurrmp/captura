@@ -54,6 +54,7 @@ enum Gallery {
             state.historyService.galleryItems(pictures())
             await window("menu", panel(MenuBarView().environmentObject(state), radius: 14))
         }
+        if wants("search") { await search(state) }
         for step in 0..<3 where wants("welcome-\(step + 1)") {
             await window("welcome-\(step + 1)", welcome(state, step: step), settle: 2.2)
         }
@@ -3357,6 +3358,87 @@ enum Gallery {
                 }
             }
         }
+    }
+
+    /// Recents with everything in it, and finding something there.
+    private static func search(_ state: AppState) async {
+        let history = state.historyService, folder = TestRun.folder.appendingPathComponent("search", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let size = NSSize(width: 320, height: 200), looks = pictures().compactMap(\.thumbnail)
+        let made: [(app: String, days: Double, words: String?, look: Int)] = [
+            ("Safari", 0, "Lake cabin\nThree nights in March, two guests\nBooking code LK-4471-09\n$640 for the whole stay", 0),
+            ("Zoom", 0.1, nil, 1), ("Mail", 0.12, "Your booking for the lake cabin in March is confirmed. We look forward to seeing you at the end of the road", 2), ("Notes", 0.2, "Shopping", 3),
+            ("Safari", 1, "Weather for the weekend", 1), ("Messages", 1.1, "Did you book the cabin?", 2), ("Figma", 6, "Logo ideas", 3), ("Safari", 6.1, "Trains to the lake", 1),
+            ("Photos", 6.2, "", 2), ("Preview", 6.3, "Rent a car", 0), ("Calendar", 400, "Cabin weekend with Ana", 3),
+        ]
+        history.galleryItems(made.enumerated().map { index, one in
+            let date = Date().addingTimeInterval(-one.days * 86_400), url = folder.appendingPathComponent("\(CaptureName.make(one.app, date: date)).png")
+            try? ImageEncoder.losslessPNG(for: SamplePicture.hills(size).cgImage(forProposedRect: nil, context: nil, hints: nil)!, pointSize: size)?.write(to: url)
+            if let words = one.words { OriginalFile(url)?.keep(words: words, marks: nil) }
+            return HistoryItem(id: url.lastPathComponent, url: url, date: date, thumbnail: looks[one.look], duration: one.app == "Zoom" ? 74 : nil)
+        })
+        let words = history.words
+        words.reader = { _, _ in }
+        for (name, text) in [("all", ""), ("words", "cabin"), ("day", "safari"), ("nothing", "zebra")] {
+            let search = RecentSearch()
+            search.start(with: text)
+            await window("search-\(name)", panel(MenuBarView(search: search).environmentObject(state), radius: 14), settle: 1.2)
+        }
+        await searchKeys(state)
+        // Many that nobody has read yet.
+        words.reader = { _, _ in try? await Task.sleep(for: .seconds(5)) }
+        for item in history.items.dropFirst(4) { OriginalFile.dropTraces(of: item.url) }
+        let search = RecentSearch()
+        search.start(with: "cabin")
+        await window("search-reading", panel(MenuBarView(search: search).environmentObject(state), radius: 14), settle: 1.2)
+    }
+
+    /// Typing in the open menu, and going through what was found.
+    private static func searchKeys(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") search: \(name) \(detail)") }
+        let search = RecentSearch(), window = panel(MenuBarView(search: search).environmentObject(state), radius: 14), items = state.historyService.items
+        window.orderFrontRegardless()
+        await wait(0.5)
+        func press(_ code: Int, _ letters: String, _ flags: NSEvent.ModifierFlags = []) async {
+            // The app hands keys only to the window in front, which this is not.
+            let isOpen = search.isOpen
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                guard let event = NSEvent.keyEvent(
+                    with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    characters: letters, charactersIgnoringModifiers: letters, isARepeat: false, keyCode: UInt16(code)
+                ) else { continue }
+                isOpen ? window.sendEvent(event) : NSApp.sendEvent(event)
+            }
+            await wait(0.3)
+        }
+        func arrow(_ code: Int, _ key: Int) async { await press(code, String(UnicodeScalar(UInt32(key))!), [.function, .numericPad]) }
+        await press(kVK_ANSI_C, "c")
+        check("a letter in the open menu begins", search.isOpen && search.words == "c", search.words)
+        for (code, letter) in [(kVK_ANSI_A, "a"), (kVK_ANSI_B, "b")] { await press(code, letter) }
+        let cabins = items.indices.filter { [0, 2, 5, 10].contains($0) }.map { items[$0].id }
+        check("the next letters go behind it", search.words == "cab" && search.found?.map(\.id) == cabins, search.words)
+        check("the first is chosen", search.chosen == cabins[0])
+        await arrow(kVK_DownArrow, NSDownArrowFunctionKey)
+        await arrow(kVK_DownArrow, NSDownArrowFunctionKey)
+        await arrow(kVK_UpArrow, NSUpArrowFunctionKey)
+        check("the arrows go up and down", search.chosen == cabins[1], search.chosen ?? "none")
+        await press(kVK_Escape, "\u{1B}")
+        check("Escape takes the words away", search.isOpen && search.words.isEmpty && search.found == nil)
+        await arrow(kVK_DownArrow, NSDownArrowFunctionKey)
+        await arrow(kVK_RightArrow, NSRightArrowFunctionKey)
+        await arrow(kVK_DownArrow, NSDownArrowFunctionKey)
+        check("the arrows go through the days", search.chosen == items[3].id, search.chosen ?? "none")
+        await arrow(kVK_DownArrow, NSDownArrowFunctionKey)
+        await arrow(kVK_RightArrow, NSRightArrowFunctionKey)
+        check("also into the next one", search.chosen == items[5].id, search.chosen ?? "none")
+        await picture("search-chosen", around: window.frame.insetBy(dx: -40, dy: -40))
+        await press(kVK_Escape, "\u{1B}")
+        check("Escape again brings the menu back", !search.isOpen)
+        await press(kVK_ANSI_F, "f", .command)
+        check("so does \u{2318}F the search", search.isOpen && search.words.isEmpty)
+        window.orderOut(nil)
+        await wait(0.2)
+        check("it is closed with the menu", !search.isOpen)
     }
 
     private static func pictures() -> [HistoryItem] {

@@ -182,6 +182,7 @@ final class AppState: ObservableObject {
             recoverRecordings()
             Updates.shared.start()
             TextHelper.prepareNewVersion()
+            historyService.words.catchUp()
         }
 
         MainMenu.shared.keepComplete()

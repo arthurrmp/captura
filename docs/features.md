@@ -41,6 +41,7 @@ The full list. For a short tour, see the [start page](../README.md).
 - **A card in the corner** shows a new screenshot for 6 seconds and a recording for 10, and longer while the pointer is on it: click it to edit, drag it straight into another app, or copy and save it with the buttons in the corners. It never takes the keyboard. Prefer the editor right away? There is a switch in Settings, Screenshots
 - **Keep on top**: press the pin on the card and the picture floats above your other windows while you work
 - **Recents** in the menu bar panel, for a day, a week, a month or a year: click to edit again, drag out to share, right-click to copy, save or keep on top. Hold <kbd>⌥</kbd> there to copy the file path. What leaves Captura always has your covers, crop and marks on it
+- **Search in Recents**: open the menu and type, or press <kbd>⌘F</kbd>. It finds the words inside your screenshots, the app and the day, like "invoice" or "safari yesterday", and shows you the line. Without words you see everything, day by day. Each new screenshot is read once, on your Mac, a few seconds after you took it, and its words are thrown away with it. What you covered cannot be found. Videos are found by their name and day
 - **Names you can find again**: "Safari 2026-12-24 at 14.05.12"
 - **Auto-save**, optionally write every screenshot to your save folder as it happens (Settings, General). The file gets your edits too
 - Copy-to-clipboard on capture (on by default), and for recordings too if you like (Settings, Recording)
@@ -66,7 +67,7 @@ The full list. For a short tour, see the [start page](../README.md).
 - Undo and redo for everything, also for a crop
 
 ## App
-- **Nothing runs while you do nothing**: no processor time, and little memory, usually under 60 MB. Timers exist only while you capture or record and while the card is on screen, one cleans Recents once a day, and one looks for a new version once a day
+- **Nothing runs while you do nothing**: no processor time, and little memory, usually under 60 MB. Timers exist only while you capture or record and while the card is on screen, one cleans Recents once a day, and one looks for a new version once a day. The words of your older screenshots are read once, while the Mac is on its charger
 - **Memory is given back** when a window closes. Reading text runs in a helper that ends with the reading
 - Lives in the menu bar; global hotkeys take effect immediately when changed, also when other apps use the same keys
 - Starts with the Mac, if you like

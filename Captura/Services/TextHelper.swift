@@ -18,6 +18,8 @@ enum TextHelper {
         /// These answer at once. `places` is where the QR codes are, for the
         /// editor, and `things` what its background can be taken away from.
         case quickLines, quickDetails, codes, places, faces, things
+        /// The words of many files, for the search in Recents.
+        case files
     }
     /// Not the fault of the reader.
     struct Stopped: Error { var hasStarted = true }
@@ -53,6 +55,14 @@ enum TextHelper {
             case .places: answer = try JSONEncoder().encode(OCRService.places(ofCodesIn: received(words, index).picture))
             case .faces: answer = try JSONEncoder().encode(PrivateDetails.faces(in: received(words, index).picture))
             case .things: answer = try PropertyListEncoder.binary.encode(PictureThings.look(at: received(words, index).picture))
+            case .files:
+                let files = try JSONDecoder().decode([String].self, from: FileHandle.standardInput.readToEnd() ?? Data())
+                for (index, file) in files.enumerated() {
+                    alarm(120)
+                    let text = autoreleasepool { NSImage(contentsOfFile: file).flatMap { TextPage($0) }.flatMap { try? OCRService.words(in: $0) } }
+                    try FileHandle.standardOutput.write(contentsOf: mark + JSONEncoder().encode(FileWords(index: index, text: text)) + Data("\n".utf8))
+                }
+                exit(0)
             }
             try FileHandle.standardOutput.write(contentsOf: mark + answer)
             exit(0)
@@ -87,6 +97,42 @@ enum TextHelper {
         do { return try JSONDecoder().decode(Answer.self, from: answer(job, page)) } catch let problem as Stopped where !problem.hasStarted { return try here() }
     }
 
+    private struct FileWords: Codable { let index: Int; let text: String? }
+
+    /// All in one process, quietly. `each` gets the words of a file as soon as
+    /// they are there, nil when it could not be read.
+    static func words(in files: [URL], each: @escaping @Sendable (Int, String?) async -> Void) async throws {
+        // Stopped while it builds, the reader would never be there.
+        if !isBuilt {
+            _ = try await run(.prepare)
+            UserDefaults.captura.set(version, forKey: "preparedText")
+        }
+        guard let program else { throw Stopped(hasStarted: false) }
+        let process = Process(), input = Pipe(), output = Pipe()
+        process.executableURL = program
+        process.arguments = [argument, Job.files.rawValue]
+        process.qualityOfService = .utility
+        (process.standardInput, process.standardOutput, process.standardError) = (input, output, FileHandle.nullDevice)
+        do { try process.run() } catch { throw Stopped(hasStarted: false) }
+        try await withTaskCancellationHandler {
+            try input.fileHandleForWriting.write(contentsOf: JSONEncoder().encode(files.map(\.path)))
+            try input.fileHandleForWriting.close()
+            for try await line in output.fileHandleForReading.bytes.lines {
+                guard let start = line.range(of: String(decoding: mark, as: UTF8.self)),
+                      let words = try? JSONDecoder().decode(FileWords.self, from: Data(line[start.upperBound...].utf8)) else { continue }
+                await each(words.index, words.text)
+            }
+            try Task.checkCancellation()
+        } onCancel: { process.terminate() }
+    }
+
+    /// The app can have been moved since it was opened.
+    private static var program: URL? {
+        [Bundle.main.executableURL, Bundle.main.executableURL.flatMap { old in
+            NSRunningApplication.current.bundleURL?.appending(path: "Contents/MacOS/\(old.lastPathComponent)")
+        }].compactMap { $0 }.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
+
     /// One after the other: two that build the reader at the same time only take longer.
     @MainActor private static var last: Task<Data, Error>?
 
@@ -102,11 +148,7 @@ enum TextHelper {
     }
 
     private static func answer(_ job: Job, _ page: TextPage?) throws -> Data {
-        // The app can have been moved since it was opened.
-        let places = [Bundle.main.executableURL, Bundle.main.executableURL.flatMap { old in
-            NSRunningApplication.current.bundleURL?.appending(path: "Contents/MacOS/\(old.lastPathComponent)")
-        }]
-        guard let program = places.compactMap({ $0 }).first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else { throw Stopped(hasStarted: false) }
+        guard let program else { throw Stopped(hasStarted: false) }
         let process = Process(), output = Pipe()
         process.executableURL = program
         process.arguments = [argument, job.rawValue] + (page.map { ["\($0.picture.width)", "\($0.picture.height)", $0.isSmall ? "small" : "large"] } ?? [])
@@ -187,11 +229,15 @@ enum TextHelper {
         guard UserDefaults.captura.string(forKey: "preparedText") != version else { return }
         Task {
             try? await Task.sleep(for: .seconds(90), tolerance: .seconds(20))
-            let state = ProcessInfo.processInfo
-            let power = IOPSGetProvidingPowerSourceType(IOPSCopyPowerSourcesInfo()?.takeRetainedValue())?.takeUnretainedValue() as String?
-            guard power == kIOPMACPowerKey, !state.isLowPowerModeEnabled, state.thermalState == .nominal || state.thermalState == .fair else { return }
-            prepare()
+            if hasPowerToSpare { prepare() }
         }
+    }
+
+    /// Nobody hears a fan or loses battery.
+    static var hasPowerToSpare: Bool {
+        let state = ProcessInfo.processInfo
+        let power = IOPSGetProvidingPowerSourceType(IOPSCopyPowerSourcesInfo()?.takeRetainedValue())?.takeUnretainedValue() as String?
+        return power == kIOPMACPowerKey && !state.isLowPowerModeEnabled && (state.thermalState == .nominal || state.thermalState == .fair)
     }
 
     private static func sample(_ text: String) -> CGImage? {
