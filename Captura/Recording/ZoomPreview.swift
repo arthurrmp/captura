@@ -9,7 +9,9 @@ enum ZoomPreview {
     }
 
     /// At once, for what changes under the pointer.
-    static func composition(track: CMPersistentTrackID, _ plan: VideoPlan) -> AVVideoComposition? {
+    /// `clock`: the time that the player has already, when parts of the film are cut out of
+    /// what it plays, or faster.
+    static func composition(track: CMPersistentTrackID, _ plan: VideoPlan, clock: VideoTime = .film) -> AVVideoComposition? {
         guard ZoomPainter.shared != nil else { return nil }
         let composition = AVMutableVideoComposition()
         composition.customVideoCompositorClass = Compositor.self
@@ -18,7 +20,7 @@ enum ZoomPreview {
         composition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
         composition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
         composition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
-        composition.instructions = [Instruction(track: track, plan: plan)]
+        composition.instructions = [Instruction(track: track, plan: plan, clock: clock)]
         return composition
     }
 
@@ -30,10 +32,12 @@ enum ZoomPreview {
         let passthroughTrackID = kCMPersistentTrackID_Invalid
         let track: CMPersistentTrackID
         let plan: VideoPlan
+        let clock: VideoTime
 
-        init(track: CMPersistentTrackID, plan: VideoPlan) {
+        init(track: CMPersistentTrackID, plan: VideoPlan, clock: VideoTime) {
             self.track = track
             self.plan = plan
+            self.clock = clock
             requiredSourceTrackIDs = [NSNumber(value: track)]
         }
     }
@@ -48,7 +52,7 @@ enum ZoomPreview {
             guard let instruction = request.videoCompositionInstruction as? Instruction,
                   let frame = request.sourceFrame(byTrackID: instruction.track),
                   let result = request.renderContext.newPixelBuffer(),
-                  ZoomPainter.shared?.draw(frame, instruction.plan, at: request.compositionTime.seconds, into: result) == true
+                  ZoomPainter.shared?.draw(frame, instruction.plan, at: instruction.clock.film(request.compositionTime.seconds), into: result) == true
             else { return request.finish(with: RecordingError.noFrames) }
             request.finish(withComposedVideoFrame: result)
         }

@@ -30,10 +30,26 @@ struct VideoEdits: Codable, Equatable, Sendable {
     var marks: [Mark] = []
     /// Seconds in the film. Nil: from the start to the end.
     var cut: ClosedRange<Double>?
+    /// Parts in the middle that are cut out, or faster. In order, inside of `cut`.
+    var paces: [Pace] = []
 
-    var isEmpty: Bool { crop == nil && marks.isEmpty && cut == nil }
+    var isEmpty: Bool { crop == nil && marks.isEmpty && cut == nil && paces.isEmpty }
     /// It hides something: the file without it must not leave the app.
-    var hides: Bool { crop != nil || cut != nil || marks.contains { $0.mark.kind == .blur } }
+    var hides: Bool { crop != nil || cut != nil || paces.contains(where: \.isGone) || marks.contains { $0.mark.kind == .blur } }
+}
+
+extension VideoEdits {
+    /// `length` of the film.
+    func time(_ length: Double) -> VideoTime { VideoTime(paces, length: length) }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        crop = try values.decodeIfPresent(CGRect.self, forKey: .crop)
+        marks = try values.decode([Mark].self, forKey: .marks)
+        cut = try values.decodeIfPresent(ClosedRange<Double>.self, forKey: .cut)
+        // An older Captura could only cut the ends.
+        paces = try values.decodeIfPresent([Pace].self, forKey: .paces) ?? []
+    }
 }
 
 /// A look, ready to be drawn: every place in pixels, every mark a picture.
@@ -97,9 +113,13 @@ struct VideoPlan: Sendable {
     /// The time that stays. Every other time here counts from the start of the
     /// film, also when that is cut off.
     let cut: ClosedRange<Double>?
+    /// When that is in the video. Only the camera goes by this clock: it must not
+    /// hurry where the video does.
+    let time: VideoTime
 
     /// The film as it is, in this size.
-    init(size: CGSize, film: CGSize? = nil, part: CGRect = ZoomCamera.whole, camera: ZoomCamera = ZoomCamera(), layers: [Layer] = [], cut: ClosedRange<Double>? = nil) {
+    init(size: CGSize, film: CGSize? = nil, part: CGRect = ZoomCamera.whole, camera: ZoomCamera = ZoomCamera(), layers: [Layer] = [], cut: ClosedRange<Double>? = nil, time: VideoTime = .film) {
+        self.time = time
         self.cut = cut
         self.film = film
         self.size = size
@@ -109,16 +129,19 @@ struct VideoPlan: Sendable {
     }
 
     func view(at time: Double) -> CGRect {
-        let view = camera.view(at: time)
+        let view = camera.view(at: self.time.clock(time))
         guard part != ZoomCamera.whole else { return view }
         return CGRect(x: part.minX + view.minX * part.width, y: part.minY + view.minY * part.height, width: view.width * part.width, height: view.height * part.height)
     }
 
     /// Something moves, also while the film stands still.
-    func isMoving(at time: Double) -> Bool { camera.isMoving(at: time) || layers.contains { $0.time.isChanging(at: time) } }
+    func isMoving(at time: Double) -> Bool { camera.isMoving(at: self.time.clock(time)) || layers.contains { $0.time.isChanging(at: time) } }
 
     /// The film as it is, only perhaps in another size and shorter.
-    var isPlain: Bool { part == ZoomCamera.whole && camera.steps.isEmpty && layers.isEmpty }
+    var isPlain: Bool { part == ZoomCamera.whole && camera.steps.isEmpty && layers.isEmpty && time.isPlain }
+
+    /// How long the video is that comes out of these seconds of the film.
+    func length(_ all: Double) -> Double { time.length(cut ?? 0...max(all, 0)) }
 
     /// Seconds in which every picture is new.
     var movingLength: Double { camera.movingLength + Double(layers.count { $0.time.range != nil }) * 2 * Time.fade }
@@ -178,7 +201,7 @@ extension VideoPlan {
                 layers.append(Layer(ink: .picture(texture), place: place, time: item.time))
             }
         }
-        self.init(size: size, film: entry.film, part: part, camera: camera, layers: layers, cut: look.edits.cut)
+        self.init(size: size, film: entry.film, part: part, camera: camera, layers: layers, cut: look.edits.cut, time: look.edits.time(entry.length))
     }
 
     /// The zoom with these marks. Finding its way takes a moment in a recording of
@@ -193,7 +216,7 @@ extension VideoPlan {
                 x: (box.minX - part.minX) / part.width, y: (box.minY - part.minY) / part.height, width: box.width / part.width, height: box.height / part.height
             ), start: item.time?.lowerBound ?? 0, end: item.time?.upperBound ?? entry.length)
         }
-        return { entry.camera(part, size, closer: look.closer, keeping: guests, cut: look.edits.cut) }
+        return { entry.camera(part, size, closer: look.closer, keeping: guests, cut: look.edits.cut, time: look.edits.time(entry.length)) }
     }
 
     /// In points. Coarser than on a picture: when a page moves under a blur,

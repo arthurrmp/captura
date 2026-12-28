@@ -3284,6 +3284,8 @@ final class EditorCanvasView: NSView {
 /// The film under the marks. The mouse goes through it.
 final class FilmView: NSView {
     private let film: AVPlayerLayer
+    /// What was there before, over the film while that has no picture yet.
+    private var still: CALayer?
 
     init(player: AVPlayer) {
         film = AVPlayerLayer(player: player)
@@ -3298,13 +3300,48 @@ final class FilmView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     var isReady: Bool { film.isReadyForDisplay }
+    #if DEBUG
+    /// There is a picture, of the film or of what was there before.
+    var isCovered: Bool { film.isReadyForDisplay || still != nil }
+    #endif
 
     /// The whole film, in here. What is outside is cropped away.
     func show(_ rect: CGRect) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         film.frame = rect
+        still?.frame = rect
         CATransaction.commit()
+    }
+
+    /// The player gets another film: it would be black for a moment.
+    func hold() {
+        guard let picture = film.displayedPixelBuffer() else { return }
+        still?.removeFromSuperlayer()
+        let still = CALayer()
+        still.contentsGravity = .resize
+        still.contents = picture
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        still.frame = film.frame
+        layer?.addSublayer(still)
+        CATransaction.commit()
+        self.still = still
+    }
+
+    /// The new film is where it should be.
+    func release(tries: Int = 150) {
+        guard let still else { return }
+        guard film.isReadyForDisplay || tries == 0 else { return DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in self?.release(tries: tries - 1) } }
+        // One more picture of the screen, and it is there for sure.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+            guard let self, self.still === still else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            still.removeFromSuperlayer()
+            CATransaction.commit()
+            self.still = nil
+        }
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

@@ -14,12 +14,25 @@ final class RecordingEditor: ObservableObject {
     /// Seconds. All times count from the start of the film, also when that is cut
     /// off.
     let length: Double
+    /// What stays of the time, and how fast it is.
+    struct Timing: Equatable {
+        var ends: ClosedRange<Double>
+        /// Parts in the middle that are cut out, or faster. In order.
+        var paces: [Pace]
+    }
+    @Published private(set) var timing: Timing
+    /// The same, while somebody changes it: then all of the film is shown.
+    @Published private(set) var cutting: Timing?
     /// The time that stays. Nil: all of it.
-    @Published private(set) var cut: ClosedRange<Double>?
-    /// The same, while somebody pulls its ends: then all of the film is shown.
-    @Published private(set) var cutting: ClosedRange<Double>?
+    var cut: ClosedRange<Double>? { timing.ends == 0...length ? nil : timing.ends }
     /// What the line shows, and what is played.
-    var span: ClosedRange<Double> { cutting != nil ? 0...length : cut ?? 0...length }
+    var span: ClosedRange<Double> { cutting != nil ? 0...length : timing.ends }
+    /// When each moment of the film is in the video.
+    private(set) var time: VideoTime
+    /// The line shows all of the film while its time is changed.
+    var clock: VideoTime { cutting != nil ? .film : time }
+    /// How long the video is, also while somebody changes that.
+    var videoLength: Double { cutting.map { time(of: $0).length($0.ends) } ?? time.length(timing.ends) }
 
     /// The moment shown.
     @Published private(set) var now: Double
@@ -54,8 +67,12 @@ final class RecordingEditor: ObservableObject {
     var onDone: (() -> Void)?
 
     private let entry: ZoomStore.Entry
-    private let track: CMPersistentTrackID
+    /// The film that is played, with everything about it that is needed at once.
+    struct Film { var asset: AVAsset, picture: AVAssetTrack, sounds: [AVAssetTrack] }
+    private let film: Film
     let player: AVPlayer
+    /// The time that the player has: the film, or the film without what is cut out.
+    private var reel = VideoTime.film
     private var focus: [Annotation] = []
     private var known: Set<UUID> = []
     private var shownInFilm: [VideoEdits.Mark]?
@@ -67,16 +84,17 @@ final class RecordingEditor: ObservableObject {
     /// How long a new mark stays, and the shortest it can be made.
     static let usual = 4.0, shortest = 0.5
 
-    init(_ entry: ZoomStore.Entry, _ look: VideoLook, track: CMPersistentTrackID, player: AVPlayer, preferences: Preferences) {
+    init(_ entry: ZoomStore.Entry, _ look: VideoLook, film: Film, player: AVPlayer, preferences: Preferences) {
         let edits = look.edits
         self.entry = entry
         zooms = look.zooms
-        cut = edits.cut
         // A zoom of an older Captura always went this close.
         closer = look.closer ?? (look.zooms ? ZoomCamera.usual : preferences.recordCloseness)
-        self.track = track
+        self.film = film
         self.player = player
         length = max(entry.length, Self.step)
+        timing = Timing(ends: edits.cut ?? 0...length, paces: edits.paces)
+        time = edits.time(length)
         now = 0
         canvas = EditorCanvasView(film: entry.activity.points, player: player)
         tools = EditorTools(state: state, canvas: canvas, preferences: preferences)
@@ -109,8 +127,9 @@ final class RecordingEditor: ObservableObject {
         observers.append(player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] time in
             MainActor.assumeIsolated { self?.played(to: time.seconds) }
         })
-        observers.append(NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: player.currentItem, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.ended() }
+        observers.append(NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
+            let item = (note.object as? AVPlayerItem).map(ObjectIdentifier.init)
+            MainActor.assumeIsolated { if let self, let item, self.player.currentItem.map(ObjectIdentifier.init) == item { self.ended() } }
         })
     }
 
@@ -142,8 +161,8 @@ final class RecordingEditor: ObservableObject {
     /// Everything as it is now.
     var look: VideoLook { VideoLook(zooms: zooms, closer: zooms ? closer : nil, edits: edits) }
 
-    /// Crop and marks, in points of the whole film, and the cut.
-    var edits: VideoEdits { VideoEdits(crop: canvas.filmCrop, marks: stored(canvas.annotations), cut: cut) }
+    /// Crop and marks, in points of the whole film, and the time.
+    var edits: VideoEdits { VideoEdits(crop: canvas.filmCrop, marks: stored(canvas.annotations), cut: cut, paces: timing.paces) }
 
     private func stored(_ marks: [Annotation]) -> [VideoEdits.Mark] {
         var result: [VideoEdits.Mark] = []
@@ -188,8 +207,9 @@ final class RecordingEditor: ObservableObject {
     /// From the moment shown. At the end there is no time left: a little earlier
     /// then, so that somebody sees it.
     private var usualTime: ClosedRange<Double> {
-        let start = max(span.lowerBound, min(now, Self.rounded(span.upperBound - Self.usual)))
-        return start...min(span.upperBound, start + Self.usual)
+        let low = clock.clock(span.lowerBound), high = clock.clock(span.upperBound)
+        let start = max(low, min(clock.clock(now), Self.rounded(high - Self.usual)))
+        return clock.film(start)...(start + Self.usual < high ? clock.film(start + Self.usual) : span.upperBound)
     }
 
     private func explain(_ marks: [Annotation]) {
@@ -198,7 +218,7 @@ final class RecordingEditor: ObservableObject {
             state.showToast(icon: "aqi.medium", "Hidden in the whole video. If the page scrolls, the cover stays where it is", seconds: 6)
         } else if !UserDefaults.captura.bool(forKey: "knowsMarkTimes") {
             UserDefaults.captura.set(true, forKey: "knowsMarkTimes")
-            state.showToast(icon: "clock", length > Self.usual ? "Shown for 4 seconds. Drag its ends on the line to change that" : "Drag its ends on the line to show it for a shorter time", seconds: 5)
+            state.showToast(icon: "clock", videoLength > Self.usual ? "Shown for 4 seconds. Drag its ends on the line to change that" : "Drag its ends on the line to show it for a shorter time", seconds: 5)
         }
     }
 
@@ -209,7 +229,7 @@ final class RecordingEditor: ObservableObject {
         guard marks != shownInFilm, let item = player.currentItem else { return }
         shownInFilm = marks
         guard let plan = try? VideoPlan(entry, VideoLook(edits: VideoEdits(marks: marks)), marks: .inPicture) else { return }
-        item.videoComposition = plan.isPlain ? nil : ZoomPreview.composition(track: track, plan)
+        item.videoComposition = plan.isPlain ? nil : ZoomPreview.composition(track: film.picture.trackID, plan, clock: reel)
     }
 
     private func showTimes() {
@@ -278,7 +298,7 @@ final class RecordingEditor: ObservableObject {
     /// What the finished video shows now. All of it while somebody crops.
     private var wanted: CGRect {
         if case .crop = canvas.mode { return ZoomCamera.whole }
-        return zooms && cutting == nil ? camera.view(at: isPlaying ? min(max(span.lowerBound, player.currentTime().seconds), span.upperBound) : now) : ZoomCamera.whole
+        return zooms && cutting == nil ? camera.view(at: time.clock(isPlaying ? min(max(span.lowerBound, reel.film(player.currentTime().seconds)), span.upperBound) : now)) : ZoomCamera.whole
     }
 
     /// `softly` for a change that has nothing to do with the time.
@@ -287,9 +307,23 @@ final class RecordingEditor: ObservableObject {
         if isPlaying || change != nil, link == nil, canvas.window != nil {
             link = canvas.displayLink(target: self, selector: #selector(showView))
             link?.add(to: .main, forMode: .common)
+            #if DEBUG
+            if CGDisplayIsAsleep(CGMainDisplayID()) != 0 { testTick() }
+            #endif
         }
         showView()
     }
+
+    #if DEBUG
+    /// The rhythm of a screen that is asleep has stopped, but tests go on.
+    private func testTick() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { [weak self] in
+            guard let self, link != nil else { return }
+            showView()
+            testTick()
+        }
+    }
+    #endif
 
     @objc private func showView() {
         let goal = wanted
@@ -316,8 +350,8 @@ final class RecordingEditor: ObservableObject {
         remember()
         // Nothing would seem to happen on a picture where the zoom is not: go to
         // the next one. A moment inside a zoom only comes closer.
-        if isOn, !isPlaying, camera.view(at: now) == ZoomCamera.whole, let next = camera.arrival(after: now) {
-            go(to: max(span.lowerBound, next - 2))
+        if isOn, !isPlaying, camera.view(at: time.clock(now)) == ZoomCamera.whole, let next = camera.arrival(after: time.clock(now)) {
+            go(to: max(span.lowerBound, time.film(next - 2)))
             playOrStop()
         }
         moveView(softly: true)
@@ -329,15 +363,15 @@ final class RecordingEditor: ObservableObject {
         letGo()
         if isPlaying { stop() }
         closer = value
-        if zooms, camera.view(at: now) == ZoomCamera.whole, let next = camera.arrival(after: now) { go(to: next) }
+        if zooms, camera.view(at: time.clock(now)) == ZoomCamera.whole, let next = camera.arrival(after: time.clock(now)) { go(to: time.film(next)) }
         isPulling = true
         readZoom()
         remember()
     }
 
-    // MARK: - The cut
+    // MARK: - Shorter and faster
 
-    /// The ends of the line can be pulled, as those of a mark.
+    /// Everything about the time is changed on the line, with all of the film on it.
     func beginCut() {
         guard cutting == nil else { return }
         settle()
@@ -345,8 +379,10 @@ final class RecordingEditor: ObservableObject {
         canvas.deselectAll()
         focus = []
         showTimes()
-        cutting = cut ?? 0...length
+        (steps, undone) = ([], [])
+        cutting = timing
         canvas.mode = .select
+        showSteps()
         moveView(softly: true)
     }
 
@@ -357,27 +393,123 @@ final class RecordingEditor: ObservableObject {
     }
 
     func applyCut() {
-        guard let wish = cutting else { return }
+        guard let wish = cutting.map(tidied) else { return }
         cutting = nil
-        let new = wish.lowerBound < Self.step && wish.upperBound > length - Self.step ? nil : wish, old = cut
-        if new != old {
-            cut = new
-            canvas.recordChange(revert: { [weak self] in self?.show(cut: old) }, reapply: { [weak self] in self?.show(cut: new) })
+        let old = timing
+        if wish != old {
+            show(wish)
+            canvas.recordChange(revert: { [weak self] in self?.show(old) }, reapply: { [weak self] in self?.show(wish) })
             Haptics.tap()
         }
         endCut()
     }
 
-    private func show(cut range: ClosedRange<Double>?) {
-        cut = range
+    private func show(_ new: Timing) {
+        timing = new
+        time = time(of: new)
         go(to: now)
     }
 
     private func endCut() {
+        (steps, undone, pulledTime) = ([], [], nil)
+        showSteps()
         canvas.mode = .tool(tools.styledTool)
         state.tool = .annotate(tools.styledTool)
         go(to: now)
         moveView(softly: true)
+    }
+
+    private func time(of timing: Timing) -> VideoTime { VideoTime(timing.paces, length: length) }
+
+    /// To the very ends: nothing is cut there.
+    private func tidied(_ wish: Timing) -> Timing {
+        let (ends, paces) = Pace.tidy(wish.paces, in: wish.ends)
+        return Timing(ends: (ends.lowerBound < Self.step ? 0 : ends.lowerBound)...(ends.upperBound > length - Self.step ? length : ends.upperBound), paces: paces)
+    }
+
+    /// A part of the film that is not as it was filmed. What the ends cut off is one too.
+    private func part(at moment: Double, _ timing: Timing) -> Pace? {
+        let tiny = 1e-6
+        if moment < timing.ends.lowerBound - tiny { return Pace(range: 0...timing.ends.lowerBound, speed: 0) }
+        if moment > timing.ends.upperBound - tiny, timing.ends.upperBound < length - Self.step { return Pace(range: timing.ends.upperBound...length, speed: 0) }
+        return timing.paces.first { $0.range.lowerBound - tiny <= moment && moment < $0.range.upperBound - tiny }
+    }
+
+    /// How fast it is where the line stands. 0: cut out.
+    var speed: Double {
+        guard let cutting else { return 1 }
+        // The one whose end is in the hand.
+        if let index = pulledTime?.index, cutting.paces.indices.contains(index) { return cutting.paces[index].speed }
+        return part(at: now, cutting)?.speed ?? 1
+    }
+
+    /// Another speed for the part where the line stands, or for a new one that begins
+    /// there. The one it has already: as it was filmed.
+    func set(speed: Double) {
+        guard let old = cutting else { return }
+        stop()
+        var new = old, place = now
+        func put(_ pace: Pace) {
+            new.ends = min(new.ends.lowerBound, pace.range.lowerBound)...max(new.ends.upperBound, pace.range.upperBound)
+            new.paces.append(pace)
+            place = pace.range.lowerBound
+        }
+        if let part = part(at: now, old) {
+            new.paces.removeAll { $0 == part }
+            put(Pace(range: part.range, speed: part.speed == speed ? 1 : speed))
+        } else {
+            // As long as somebody can see on the line, but never into the next one.
+            let here = min(Self.tenth(now), old.ends.upperBound), all = old.ends.upperBound - old.ends.lowerBound
+            let low = old.paces.last { $0.range.upperBound <= here + 1e-6 }?.range.upperBound ?? old.ends.lowerBound, high = old.paces.first { $0.range.lowerBound >= here }?.range.lowerBound ?? old.ends.upperBound
+            var usual = Self.tenth(min(max(all / 10, 1), 60))
+            if speed == 0 { usual = min(usual, Self.tenth(videoLength - Pace.least)) }
+            guard usual >= Pace.shortest else { return NSSound.beep() }
+            let end = min(high, here + usual)
+            put(Pace(range: max(low, min(max(here, low), end - min(usual, 1)))...end, speed: speed))
+        }
+        new.paces.removeAll { $0.speed == 1 }
+        step(to: tidied(new), from: old)
+        go(to: place)
+        Haptics.tap()
+    }
+
+    private static func tenth(_ time: Double) -> Double { (time * 10).rounded() / 10 }
+
+    // A few steps back, as long as this is open.
+    private var steps: [Timing] = [], undone: [Timing] = []
+
+    private func step(to new: Timing, from old: Timing) {
+        guard time(of: new).length(new.ends) >= min(Pace.least, length) - 1e-6 else { cutting = old; return NSSound.beep() }
+        cutting = new
+        guard new != old else { return }
+        steps.append(old)
+        undone = []
+        showSteps()
+    }
+
+    private func showSteps() {
+        state.canUndo = cutting != nil ? !steps.isEmpty : !canvas.undoActions.isEmpty
+        state.canRedo = cutting != nil ? !undone.isEmpty : !canvas.redoActions.isEmpty
+    }
+
+    func undo() {
+        guard let now = cutting else { return canvas.performUndo() }
+        guard let last = steps.popLast() else { return }
+        stop()
+        undone.append(now)
+        cutting = last
+        showSteps()
+        go(to: self.now)
+    }
+
+    func redo() {
+        guard let now = cutting else { return canvas.performRedo() }
+        guard let next = undone.popLast() else { return }
+        stop()
+        steps.append(now)
+        cutting = next
+        showSteps()
+        go(to: self.now)
     }
 
     // MARK: - The crop
@@ -415,43 +547,84 @@ final class RecordingEditor: ObservableObject {
     private static func rounded(_ time: Double) -> Double { (time / step).rounded() * step }
 
     /// The last moment that has a picture.
-    private var last: Double { max(span.lowerBound, ((span.upperBound / Self.step).rounded(.up) - 1) * Self.step) }
+    private var last: Double { max(span.lowerBound, clock.film(((clock.clock(span.upperBound) / Self.step - 1e-4).rounded(.up) - 1) * Self.step)) }
 
     private var wish: Double?
     private var isSeeking = false
 
-    /// Shows this moment. While the hand moves only the newest wish counts.
-    func go(to time: Double) {
-        guard time.isFinite else { return }
-        now = min(max(span.lowerBound, Self.rounded(time)), last)
+    /// Shows this moment of the film. While the hand moves only the newest wish counts.
+    func go(to moment: Double) {
+        guard moment.isFinite else { return }
+        // Only moments that are in the video, unless somebody decides about that.
+        now = min(max(span.lowerBound, clock.film(Self.rounded(clock.clock(moment)))), last)
         canvas.needsDisplay = true
         // Somebody who pulls an end works on all of them until the hand lets go.
         if pulled == nil { canvas.deselectHidden() }
         if !isPlaying { moveView() }
+        showGone()
         wish = now
         seek()
     }
 
+    /// That much of the video, not of the film.
+    private func go(by seconds: Double) {
+        stop()
+        go(to: clock.film(clock.clock(now) + seconds))
+    }
+
     private func seek() {
         guard !isSeeking, let time = wish else { return }
+        // The player has not all of the film just now, or only some of its pictures.
+        if cutting != nil, !isPlaying, reel.skips(time) || reel.pieces(in: time...time + Self.step).contains(where: { $0.speed != 1 }) { play(by: .film) }
         wish = nil
         isSeeking = true
-        player.seek(to: CMTime(value: Int64((time / Self.step).rounded()), timescale: 60), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+        let item = player.currentItem
+        player.seek(to: CMTime(value: Int64((reel.clock(time) / Self.step).rounded()), timescale: 60), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] isThere in
             Task { @MainActor in
-                self?.isSeeking = false
-                self?.seek()
+                guard let self else { return }
+                self.isSeeking = false
+                if isThere, self.player.currentItem === item { self.canvas.film?.release() }
+                self.seek()
             }
         }
+    }
+
+    /// Another film for the player: with the parts that are cut out, or without them.
+    /// What was on the screen stays there until the new one has a picture.
+    private func play(by time: VideoTime) {
+        guard time != reel else { return }
+        let item: AVPlayerItem
+        if time.isPlain { item = AVPlayerItem(asset: film.asset) } else {
+            guard let made = try? time.asset(picture: film.picture, sounds: film.sounds) else { return }
+            item = AVPlayerItem(asset: made.asset)
+            item.audioMix = made.mix
+            item.audioTimePitchAlgorithm = .spectral
+        }
+        item.seekingWaitsForVideoCompositionRendering = true
+        reel = time
+        canvas.film?.hold()
+        player.replaceCurrentItem(with: item)
+        shownInFilm = nil
+        showFilm()
     }
 
     func playOrStop() {
         guard !isPlaying else { return stop() }
         canvas.commitTextEditing()
-        if now >= last - Self.step { go(to: span.lowerBound) }
+        let wish = cutting ?? timing, time = time(of: wish)
+        var start = now
+        if let part = part(at: now, wish), part.isGone {
+            // A little before the cut, to see how it goes over it.
+            start = part.range.lowerBound > wish.ends.lowerBound ? time.film(max(time.clock(wish.ends.lowerBound), time.clock(part.range.lowerBound) - 1.5)) : wish.ends.lowerBound
+        }
+        if start >= min(last, wish.ends.upperBound) - Self.step { start = wish.ends.lowerBound }
+        play(by: time)
         isPlaying = true
+        if start != now || self.wish != nil || player.currentItem?.status != .readyToPlay { go(to: start) }
         canvas.isPlaying = true
         letGo()
         player.play()
+        showGone()
         moveView()
     }
 
@@ -460,18 +633,25 @@ final class RecordingEditor: ObservableObject {
         player.pause()
         isPlaying = false
         canvas.isPlaying = false
-        go(to: player.currentTime().seconds)
+        go(to: reel.film(player.currentTime().seconds))
     }
 
-    private func played(to time: Double) {
-        guard isPlaying, !isSeeking, wish == nil, time.isFinite else { return }
-        let before = canvas.annotations.map { VideoPlan.Time(range: $0.time).share(at: now) }
+    /// What is cut out is only a shadow of itself.
+    private func showGone() {
+        let isGone = cutting != nil && !isPlaying && pulledTime == nil && speed == 0, value = isGone ? 0.35 : 1
+        guard canvas.alphaValue != value else { return }
+        NSAnimationContext.runAnimationGroup { $0.duration = Design.reducesMotion ? 0 : 0.15; canvas.animator().alphaValue = value }
+    }
+
+    private func played(to clock: Double) {
+        guard isPlaying, !isSeeking, wish == nil, clock.isFinite else { return }
+        let before = canvas.annotations.map { VideoPlan.Time(range: $0.time).share(at: now) }, moment = reel.film(clock), end = (cutting ?? timing).ends.upperBound
         // The film goes on after a cut, the video does not.
-        guard time < span.upperBound || span.upperBound >= length else {
+        guard moment < end || end >= length else {
             player.pause()
             return ended()
         }
-        now = min(max(span.lowerBound, time), span.upperBound)
+        now = min(max(span.lowerBound, moment), span.upperBound)
         if canvas.annotations.map({ VideoPlan.Time(range: $0.time).share(at: now) }) != before { canvas.needsDisplay = true }
     }
 
@@ -479,24 +659,51 @@ final class RecordingEditor: ObservableObject {
         guard isPlaying else { return }
         isPlaying = false
         canvas.isPlaying = false
-        go(to: last)
+        go(to: cutting.map { min(last, $0.ends.upperBound - Self.step) } ?? last)
     }
 
     // MARK: - From when to when
 
     enum End { case start, end }
     private var pulled: (marks: [Annotation], old: [ClosedRange<Double>?], from: Double)?
+    private var pulledTime: (old: Timing, from: Double, index: Int?)?
+
+    /// Somebody pulls one end of what stays, or of a part of it.
+    func pull(_ end: End, of index: Int?, to moment: Double) {
+        guard let old = cutting else { return }
+        stop()
+        if pulledTime == nil { pulledTime = (old, now, index) }
+        var new = old
+        func moved(_ range: ClosedRange<Double>, _ limits: ClosedRange<Double>, _ short: Double) -> ClosedRange<Double> {
+            let short = min(short, range.upperBound - range.lowerBound), moment = min(max(limits.lowerBound, moment), limits.upperBound)
+            return end == .start ? min(moment, range.upperBound - short)...range.upperBound : range.lowerBound...max(moment, range.lowerBound + short)
+        }
+        var place = moment
+        if let index, old.paces.indices.contains(index) {
+            let range = old.paces[index].range, beside = end == .start ? index - 1 : index + 1, isBeside = old.paces.indices.contains(beside)
+            // Two that touch have one end together.
+            let other = isBeside ? old.paces[beside].range : nil, touches = other.map { abs(end == .start ? $0.upperBound - range.lowerBound : $0.lowerBound - range.upperBound) < 1e-6 } ?? false
+            var (low, high) = (old.ends.lowerBound, old.ends.upperBound)
+            if let other, end == .start { low = touches ? other.lowerBound + Pace.shortest : other.upperBound }
+            if let other, end == .end { high = touches ? other.upperBound - Pace.shortest : other.lowerBound }
+            let now = moved(range, min(low, high)...high, Pace.shortest)
+            new.paces[index].range = now
+            place = end == .start ? now.lowerBound : now.upperBound
+            if touches, let other { new.paces[beside].range = end == .start ? other.lowerBound...place : place...other.upperBound }
+        } else {
+            new.ends = moved(old.ends, 0...length, Self.shortest)
+            place = end == .start ? new.ends.lowerBound : new.ends.upperBound
+        }
+        // Something has to stay.
+        let left = tidied(new)
+        if time(of: left).length(left.ends) >= min(Pace.least, length) - 1e-6 { cutting = new }
+        go(to: place)
+    }
 
     /// Somebody pulls one end of the lit piece. The picture shows that moment.
     func pull(_ end: End, to time: Double) {
         canvas.commitTextEditing()
-        if let old = cutting {
-            stop()
-            let short = min(Self.shortest, length), time = min(max(0, time), length)
-            let new = end == .start ? min(time, old.upperBound - short)...old.upperBound : old.lowerBound...max(time, old.lowerBound + short)
-            cutting = new
-            return go(to: end == .start ? new.lowerBound : new.upperBound)
-        }
+        if cutting != nil { return pull(end, of: nil, to: time) }
         guard !focus.isEmpty else { return }
         stop()
         if pulled == nil {
@@ -511,8 +718,10 @@ final class RecordingEditor: ObservableObject {
         }
         guard let marks = pulled?.marks, !marks.isEmpty else { return }
         for mark in marks {
+            // Half a second of the video, also where that is faster.
             let old = mark.time ?? 0...length, short = min(Self.shortest, length), time = min(max(span.lowerBound, time), span.upperBound)
-            let new = end == .start ? min(time, old.upperBound - short)...old.upperBound : old.lowerBound...max(time, old.lowerBound + short)
+            let first = clock.film(clock.clock(old.upperBound) - short), least = clock.film(clock.clock(old.lowerBound) + short)
+            let new = end == .start ? min(time, first)...old.upperBound : old.lowerBound...max(time, least)
             // To the very ends: always there, also when the video is cut elsewhere.
             mark.time = new.lowerBound <= span.lowerBound && new.upperBound >= span.upperBound - Self.step / 2 ? (mark is BlurAnnotation ? nil : 0...length) : new
         }
@@ -523,6 +732,14 @@ final class RecordingEditor: ObservableObject {
 
     /// The hand let go. Back to where it was, when the mark can be seen there.
     func endPull() {
+        if let pulledTime {
+            self.pulledTime = nil
+            guard let now = cutting else { return }
+            step(to: tidied(now), from: pulledTime.old)
+            // Back into the part somebody works on. An end stays where it is seen.
+            let place = self.now, isInside = part(at: pulledTime.from, now).map { $0.range.contains(place) } ?? false
+            return go(to: isInside ? pulledTime.from : place)
+        }
         guard let pulled else { return }
         self.pulled = nil
         canvas.recordTimes(pulled.marks, from: pulled.old)
@@ -530,7 +747,10 @@ final class RecordingEditor: ObservableObject {
     }
 
     /// Where the line likes to stop.
-    var places: [Double] { cutting != nil ? [] : (others.map(\.range) + [lit].compactMap { $0 }).map(\.lowerBound) }
+    var places: [Double] {
+        if let cutting { return cutting.paces.flatMap { [$0.range.lowerBound, $0.range.upperBound] } + [cutting.ends.lowerBound, cutting.ends.upperBound] }
+        return (others.map(\.range) + [lit].compactMap { $0 }).map(\.lowerBound)
+    }
 
     /// The one mark that somebody works on.
     var focused: UUID? { focus.count == 1 ? focus[0].id : nil }
@@ -582,26 +802,29 @@ final class RecordingEditor: ObservableObject {
         case 49: // Space
             if !event.isARepeat { playOrStop() }
         case 123, 124: // Left and right
-            stop()
-            go(to: now + (event.keyCode == 123 ? -1 : 1) * (mods.contains(.shift) ? 1 : 2 * Self.step))
+            go(by: (event.keyCode == 123 ? -1 : 1) * (mods.contains(.shift) ? 1 : 2 * Self.step))
         default: return tools.choose(key)
         }
         return true
     }
 
-    /// While the ends are pulled only a few keys mean something.
+    /// While the time is changed only a few keys mean something.
     private func handleCut(_ event: NSEvent) -> Bool {
-        let mods = event.modifierFlags.intersection([.command, .option, .control])
+        let key = KeyNames.latin(event), mods = event.modifierFlags.intersection([.command, .option, .control])
+        if mods == .command, key == "z" {
+            if event.modifierFlags.contains(.shift) { redo() } else { undo() }
+            return true
+        }
         // The ways out take the cut as it is, and what belongs to macOS still works.
         guard mods.isEmpty else { return mods == .command && !["c", "s", "w", "q", "h", "m"].contains(event.charactersIgnoringModifiers) }
         switch event.keyCode {
         case 36, 76: applyCut()
         case 53: cancelCut()
         case 49: if !event.isARepeat { playOrStop() }
-        case 123, 124:
-            stop()
-            go(to: now + (event.keyCode == 123 ? -1 : 1) * (event.modifierFlags.contains(.shift) ? 1 : 2 * Self.step))
-        default: break
+        // Twice is not back again: nobody expects that of this key.
+        case 51, 117: if !event.isARepeat, speed != 0 { set(speed: 0) }
+        case 123, 124: go(by: (event.keyCode == 123 ? -1 : 1) * (event.modifierFlags.contains(.shift) ? 1 : 2 * Self.step))
+        default: if !event.isARepeat, let speed = Pace.speeds.first(where: { key == "\(Int($0))" }) { set(speed: speed) }
         }
         return true
     }
@@ -640,13 +863,47 @@ private struct Tools: View {
         if editor.cutting == nil { ToolPalette(state: editor.state, isForVideo: true) } else {
             HStack(spacing: 8) {
                 BarIcon(icon: "xmark", label: "Cancel", keys: "Esc", size: 32, action: editor.cancelCut)
-                Text("Drag the ends to choose what to keep").font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.7))
-                Button("Trim", action: editor.applyCut).buttonStyle(.ink(.filled, height: 32)).padding(.leading, 4)
+                HStack(spacing: 2) {
+                    PaceButton(editor: editor, speed: 0, hint: "Cut out a part from here on", keys: "\u{232B}") { Label("Cut out", systemImage: "scissors") }
+                    Divider().frame(height: 18).padding(.horizontal, 4)
+                    ForEach(Pace.speeds, id: \.self) { speed in
+                        PaceButton(editor: editor, speed: speed, hint: "\(Int(speed)) times as fast from here on", keys: "\(Int(speed))") { Text("\(Int(speed))\u{00D7}").monospacedDigit() }
+                    }
+                }
+                Button("Done", action: editor.applyCut).buttonStyle(.ink(.filled, height: 32)).padding(.leading, 4)
             }
             .padding(6)
             .frame(height: RecordingEditorView.bar)
             .floatingBar()
         }
+    }
+}
+
+/// What happens to the part of the film where the line stands. Lit when that is so.
+private struct PaceButton<Words: View>: View {
+    @ObservedObject var editor: RecordingEditor
+    let speed: Double
+    let hint: String
+    let keys: String
+    @ViewBuilder let words: Words
+
+    var body: some View {
+        let isLit = editor.speed == speed
+        Hover { hovered in
+            Button { editor.set(speed: speed) } label: {
+                words
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .frame(minWidth: 38, minHeight: 32)
+                    // Lit, not filled: the filled one is Done.
+                    .background(Capsule().fill(.white.opacity(isLit ? 0.28 : hovered ? 0.14 : 0)))
+                    .contentShape(.capsule)
+            }
+            .buttonStyle(.plain)
+        }
+        .hint(isLit ? "As it was filmed" : hint, isLit && speed == 0 ? nil : keys)
+        .accessibilityAddTraits(isLit ? .isSelected : [])
     }
 }
 
@@ -695,275 +952,5 @@ struct CloserSlider: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("How close the zoom goes")
-    }
-}
-
-/// The length of the video as one line: the moment shown, and when the mark
-/// somebody works on is there.
-struct TimeBar: View {
-    @ObservedObject var editor: RecordingEditor
-    @State private var held: Held?
-    /// A part of a long video, larger, while somebody pulls an end: a second is
-    /// less than a point otherwise.
-    @State private var part: ClosedRange<Double>?
-    /// From the thing that is held to the pointer.
-    @State private var grab = 0.0
-    @State private var pointer = 0.0
-    @State private var hasMoved = false
-    /// Where the line stood when somebody took an end: many ends should go there.
-    @State private var snap = 0.0
-    @State private var isCaught = false
-    @State private var ticks: Timer?
-    /// Seconds in a second, while the enlarged part moves on by itself.
-    @State private var speed = 0.0
-    @State private var pressed = 0.0
-    @State private var lastChosen: UUID?
-
-    private enum Held { case line, start, end }
-
-    /// Seconds in the larger part.
-    private static let close = 20.0
-
-    var body: some View {
-        HStack(spacing: 10) {
-            BarIcon(icon: editor.isPlaying ? "pause.fill" : "play.fill", label: editor.isPlaying ? "Stop" : "Play", keys: "Space", size: 32, action: editor.playOrStop)
-            Text(clock(editor.now - span.lowerBound, isExact: length < 600 || held == .start || held == .end)).foregroundStyle(.white).frame(minWidth: 44, alignment: .trailing)
-            GeometryReader { space in
-                let shown = part ?? span
-                TimeLine(
-                    now: editor.now, lit: lit, color: editor.cutting != nil ? .white : Color(nsColor: editor.litColor), others: rows(editor.others),
-                    length: editor.cutting != nil || held == .start || held == .end ? lit.map { said($0.upperBound - $0.lowerBound) } : nil,
-                    low: shown.lowerBound, high: shown.upperBound, span: span, isCut: editor.cutting != nil
-                )
-                // The thin lines need some of the room below.
-                .padding(.bottom, -TimeLine.below)
-                .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 0).onChanged { drag($0, space.size.width) }.onEnded { drop($0, space.size.width) })
-            }
-            .accessibilityElement()
-            .accessibilityLabel("Moment in the video")
-            .accessibilityValue(clock(editor.now - span.lowerBound, isExact: false))
-            .accessibilityAdjustableAction { editor.go(to: editor.now + ($0 == .increment ? 1 : -1)) }
-            Text(clock(length, isExact: length < 600)).foregroundStyle(.white.opacity(0.6)).opacity(part == nil ? 1 : 0).padding(.trailing, 12)
-        }
-        .font(.system(size: 12, weight: .medium).monospacedDigit())
-        .padding(Bar.padding)
-        .frame(height: RecordingEditorView.bar)
-        .floatingBar()
-        .onDisappear { ticks?.invalidate() }
-    }
-
-    private var span: ClosedRange<Double> { editor.span }
-    private var length: Double { max(0.05, span.upperBound - span.lowerBound) }
-    /// What can be pulled: the cut, or the time of a mark as far as it is in the
-    /// video.
-    private var lit: ClosedRange<Double>? { editor.cutting ?? editor.lit.flatMap { $0.overlaps(span) ? $0.clamped(to: span) : nil } }
-
-    /// Tenths, because marks are placed by them.
-    private func clock(_ time: Double, isExact: Bool) -> String {
-        let tenths = Int((time * 10 + 0.001).rounded(.down))
-        return RecordingModel.clock(Double(tenths / 10)) + (isExact ? ".\(tenths % 10)" : "")
-    }
-
-    /// How long a piece is. What stays of the video as its clock will say it, a mark
-    /// in seconds.
-    private func said(_ time: Double) -> String {
-        editor.cutting != nil || time >= 60 ? clock(time, isExact: true) : String(format: "%.1f s", time)
-    }
-
-    /// Marks that are there at the same time get two rows, so nobody takes them
-    /// for one.
-    private func rows(_ spans: [RecordingEditor.Span]) -> [TimeLine.Other] {
-        var ends = [-1.0, -1.0]
-        return spans.filter { $0.range.overlaps(span) }.sorted { $0.range.lowerBound < $1.range.lowerBound }.map { mark in
-            let range = mark.range.clamped(to: span), row = ends.firstIndex { $0 <= range.lowerBound } ?? 1
-            ends[row] = max(ends[row], range.upperBound)
-            return TimeLine.Other(id: mark.id, range: range, color: Color(nsColor: mark.color), row: row)
-        }
-    }
-
-    // MARK: - The pointer
-
-    private var line: TimeLine.Scale { TimeLine.Scale(low: (part ?? span).lowerBound, high: (part ?? span).upperBound) }
-
-    private func drag(_ value: DragGesture.Value, _ width: Double) {
-        pointer = value.location.x
-        if held == nil { take(value.startLocation, width) }
-        // A press alone changes no time.
-        if !hasMoved, held != .line, abs(value.translation.width) < 2 { return }
-        hasMoved = hasMoved || abs(value.translation.width) >= 2
-        move(width)
-    }
-
-    private func take(_ point: CGPoint, _ width: Double) {
-        (held, grab, hasMoved, snap, pressed, speed) = (.line, 0, false, editor.now, point.x, 0)
-        if let lit, point.y > 7, point.y < 27 {
-            let (low, high) = line.frame(lit, width)
-            // The handles are the sides of the frame, outside of the time.
-            let ends = [(Held.start, low, point.x - (low - 3)), (.end, high, point.x - (high + 3))].filter { abs($0.2) <= 9 }
-            if let near = ends.min(by: { abs($0.2) < abs($1.2) }) {
-                held = near.0
-                let time = near.0 == .start ? lit.lowerBound : lit.upperBound
-                grab = point.x - line.place(time, width)
-                stretch(around: time, width)
-            }
-        }
-        if held == .line { editor.stop() }
-    }
-
-    /// The end that is held stays under the pointer.
-    private func stretch(around time: Double, _ width: Double) {
-        guard length > Self.close * 1.5 else { return }
-        let low = span.lowerBound + (time - span.lowerBound) * (1 - Self.close / length)
-        withAnimation(Design.reducesMotion ? nil : .snappy(duration: 0.25)) { part = low...low + Self.close }
-        ticks?.invalidate()
-        ticks = Timer.scheduledTimer(withTimeInterval: 1 / 30, repeats: true) { _ in MainActor.assumeIsolated { slide(width) } }
-    }
-
-    /// Pulled to the side of the line: the part moves on.
-    private func slide(_ width: Double) {
-        guard hasMoved, let part else { return }
-        // Only when the hand goes that way: an end can be near the side already.
-        let way = pointer < min(TimeLine.edge + 8, pressed - 4) ? -1.0 : pointer > max(width - TimeLine.edge - 8, pressed + 4) ? 1 : 0
-        guard way != 0 else { return speed = 0 }
-        guard speed >= 0 else { return }
-        // Slow at first, and then as fast as a long video needs.
-        speed = min(max(15, speed * 1.05), max(15, length / 3))
-        var low = min(max(span.lowerBound, part.lowerBound + way * speed / 30), span.upperBound - Self.close)
-        // It stops where the line stood: that is where most ends should go.
-        let here = line.time(pointer - grab, width) - part.lowerBound, before = part.lowerBound + here, after = low + here
-        if min(before, after) < snap, snap < max(before, after) {
-            low = min(max(span.lowerBound, snap - here), span.upperBound - Self.close)
-            speed = -1
-        }
-        self.part = low...low + Self.close
-        move(width)
-    }
-
-    private func move(_ width: Double) {
-        let time = line.time(pointer - grab, width), point = line.time(1, width) - line.time(0, width)
-        switch held {
-        case .start: editor.pull(.start, to: tenth(caught(time, [snap], min(5 * point, 0.15))))
-        case .end: editor.pull(.end, to: tenth(caught(time, [snap], min(5 * point, 0.15))))
-        default: editor.go(to: caught(time, editor.places, min(4 * point, 1)))
-        }
-    }
-
-    /// So that the clock and the length say the same.
-    private func tenth(_ time: Double) -> Double { time == snap ? time : (time * 10).rounded() / 10 }
-
-    private func caught(_ time: Double, _ places: [Double], _ reach: Double) -> Double {
-        let place = places.min { abs($0 - time) < abs($1 - time) }.flatMap { abs($0 - time) < reach ? $0 : nil }
-        if (place != nil) != isCaught {
-            isCaught = place != nil
-            if isCaught { Haptics.tap() }
-        }
-        return place ?? time
-    }
-
-    private func drop(_ value: DragGesture.Value, _ width: Double) {
-        if held != .line { editor.endPull() } else if !hasMoved, editor.cutting == nil, value.location.y > 25 {
-            // A click on the thin line of a mark.
-            let time = line.time(value.location.x, width), reach = 4 * (line.time(1, width) - line.time(0, width)), row = value.location.y < 30 ? 0 : 1
-            let near = rows(editor.others).filter { time > $0.range.lowerBound - reach && time < $0.range.upperBound + reach }
-            // The row under the pointer first. Several at one place: the next one
-            // with every click.
-            let here = near.contains { $0.row == row } ? near.filter { $0.row == row } : near
-            if let next = here.count == 1 ? here[0] : here.first(where: { $0.id != lastChosen }) {
-                lastChosen = near.count > 1 ? editor.focused : nil
-                editor.choose(next.id)
-            }
-        }
-        ticks?.invalidate()
-        (held, isCaught, ticks) = (nil, false, nil)
-        withAnimation(Design.reducesMotion ? nil : .snappy(duration: 0.25)) { part = nil }
-    }
-}
-
-/// What the line looks like, for a part of the video.
-private struct TimeLine: View, Animatable {
-    var now: Double
-    var lit: ClosedRange<Double>?
-    var color: Color
-    var others: [Other]
-    struct Other { var id: UUID, range: ClosedRange<Double>, color: Color, row: Int }
-    /// Of the lit piece, while somebody pulls it.
-    var length: String?
-    var low: Double
-    var high: Double
-    var span: ClosedRange<Double>
-    /// The frame is around what stays of the video: the rest is hardly there.
-    var isCut = false
-
-    var animatableData: AnimatablePair<Double, Double> {
-        get { AnimatablePair(low, high) }
-        set { (low, high) = (newValue.first, newValue.second) }
-    }
-
-    /// Room for a handle at both ends.
-    static let edge = 10.0
-    private static let side = 6.0
-    /// Between a time and its handle, so that the line stands free there.
-    private static let air = 3.0
-    /// The thin lines go this much below the play button beside it.
-    static let below = 3.0
-
-    struct Scale {
-        var low: Double, high: Double
-
-        func place(_ time: Double, _ width: Double) -> Double { edge + (time - low) / max(high - low, 0.001) * (width - 2 * edge) }
-        func time(_ x: Double, _ width: Double) -> Double { low + (x - edge) / max(width - 2 * edge, 1) * (high - low) }
-
-        /// Never so narrow that nobody sees it. With `air` for a frame around it.
-        func piece(_ range: ClosedRange<Double>, _ width: Double, air: Double = 0) -> (low: Double, high: Double) {
-            let low = place(range.lowerBound, width) - air, high = place(range.upperBound, width) + air
-            let missing = max(0, (air > 0 ? 16 : 6) - (high - low)) / 2
-            return (low - missing, high + missing)
-        }
-
-        func frame(_ range: ClosedRange<Double>, _ width: Double) -> (low: Double, high: Double) { piece(range, width, air: air) }
-    }
-
-    var body: some View {
-        Canvas { context, size in
-            let scale = Scale(low: low, high: high), width = size.width, middle = (size.height - Self.below) / 2
-            // It goes on at a side where there is more of the video.
-            let hasMore = (left: low > span.lowerBound + 0.01, right: high < span.upperBound - 0.01), fade = 24 / max(width - 2 * Self.edge, 48)
-            context.opacity = isCut ? 0.5 : 1
-            context.fill(
-                Path(roundedRect: CGRect(x: Self.edge, y: middle - 2, width: width - 2 * Self.edge, height: 4), cornerRadius: 2),
-                with: .linearGradient(Gradient(stops: [
-                    .init(color: .white.opacity(hasMore.left ? 0 : 0.22), location: 0), .init(color: .white.opacity(0.22), location: fade),
-                    .init(color: .white.opacity(0.22), location: 1 - fade), .init(color: .white.opacity(hasMore.right ? 0 : 0.22), location: 1),
-                ]), startPoint: CGPoint(x: Self.edge, y: 0), endPoint: CGPoint(x: width - Self.edge, y: 0))
-            )
-            context.opacity = 1
-            for other in others {
-                let (low, high) = scale.piece(other.range, width), line = CGRect(x: low, y: middle + 10 + 5 * Double(other.row), width: high - low, height: 3)
-                // The end of one can be seen on another.
-                context.fill(Path(roundedRect: line.insetBy(dx: -1, dy: 0), cornerRadius: 1.5), with: .color(Design.graphite))
-                context.fill(Path(roundedRect: line, cornerRadius: 1.5), with: .color(other.color.opacity(isCut ? 0.5 : 0.85)))
-            }
-            if let lit {
-                let (low, high) = scale.frame(lit, width), inner = CGRect(x: low, y: middle - 6.5, width: high - low, height: 13)
-                // Quiet while the mark is not on the picture.
-                let strength = isCut || lit.contains(now) || abs(now - lit.lowerBound) < 0.02 ? 1.0 : 0.4
-                context.fill(Path(inner), with: .color(Design.graphite))
-                context.fill(Path(inner), with: .color(color.opacity(0.25 * strength)))
-                var frame = Path(roundedRect: CGRect(x: low - Self.side, y: middle - 8, width: high - low + 2 * Self.side, height: 16), cornerRadius: 5)
-                frame.addRect(inner)
-                context.fill(frame, with: .color(color.opacity(strength)), style: FillStyle(eoFill: true))
-                if let length, inner.width > 40 {
-                    context.draw(Text(length).font(.system(size: 11, weight: .medium).monospacedDigit()).foregroundStyle(.white), at: CGPoint(x: inner.midX, y: middle))
-                }
-            }
-            // The moment shown: thin, with its dot above everything else, so nobody
-            // takes it for an end.
-            let x = scale.place(now, width)
-            var knob = Path(CGRect(x: x - 1, y: 4, width: 2, height: middle + 6))
-            knob.addEllipse(in: CGRect(x: x - 4, y: 0, width: 8, height: 8))
-            context.stroke(knob, with: .color(Design.graphite.opacity(0.7)), lineWidth: 2)
-            context.fill(knob, with: .color(.white))
-        }
     }
 }

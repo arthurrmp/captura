@@ -57,9 +57,12 @@ final class ZoomStore: ObservableObject {
         }
 
         /// The zoom inside a part of the picture. `marks` stay in the view for as
-        /// long as they are there.
-        func camera(_ part: CGRect, _ size: CGSize, closer: Double? = nil, keeping marks: [ZoomCamera.Guest] = [], cut: ClosedRange<Double>? = nil) -> ZoomCamera {
-            ZoomCamera(activity.inside(part), from: cut?.lowerBound ?? 0, length: min(length, cut?.upperBound ?? length), most: most(part, size, closer: closer), keeping: marks)
+        /// long as they are there. Its times are those of the video.
+        func camera(_ part: CGRect, _ size: CGSize, closer: Double? = nil, keeping marks: [ZoomCamera.Guest] = [], cut: ClosedRange<Double>? = nil, time: VideoTime = .film) -> ZoomCamera {
+            ZoomCamera(
+                activity.inside(part).timed(time), from: time.clock(cut?.lowerBound ?? 0), length: time.clock(min(length, cut?.upperBound ?? length)),
+                most: most(part, size, closer: closer), keeping: marks.map { ZoomCamera.Guest(box: $0.box, start: time.clock($0.start), end: time.clock($0.end)) }
+            )
         }
 
         /// As close as the zoom can come in this part.
@@ -391,7 +394,7 @@ final class ZoomStore: ObservableObject {
     /// The film as `look` shows it, at `made`. False when that is the film
     /// itself, copied.
     private func draw(_ look: VideoLook, _ entry: Entry, _ id: String, film: URL, file: URL, into made: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
-        let plan = try VideoPlan(entry, look), range = plan.cut.map { CMTimeRange(start: CMTime(seconds: $0.lowerBound, preferredTimescale: 600), end: CMTime(seconds: $0.upperBound, preferredTimescale: 600)) }
+        let plan = try VideoPlan(entry, look), range = plan.cut.map { CMTimeRange(start: CMTime(film: $0.lowerBound), end: CMTime(film: $0.upperBound)) }
         usedPieces = false
         if try await fromPieces(look, plan, range, entry, id, film: film, file: file, into: made, progress: progress) { return usedPieces = true }
         guard !plan.isPlain || entry.film != plan.size else {
@@ -420,20 +423,22 @@ final class ZoomStore: ObservableObject {
     ) async throws -> Bool {
         guard let painter = ZoomPainter.shared, !(plan.isPlain && range == nil && entry.film == plan.size) else { return false }
         let whole = 0...max(entry.length, 0.1)
-        var before: [(url: URL, start: CMTime, look: VideoLook, plan: VideoPlan, range: ClosedRange<Double>)] = []
+        // `start`: where a file without cuts of its own begins in the film.
+        var before: [(url: URL, start: CMTime?, look: VideoLook, plan: VideoPlan, range: ClosedRange<Double>)] = []
         for piece in ahead[id]?.pieces ?? [] {
             let old = VideoPlan(size: entry.size, film: entry.film, camera: piece.camera)
             before.append((piece.url, piece.start, VideoLook(zooms: true, closer: ahead[id]?.closer), old, piece.start.seconds...piece.end.seconds))
         }
         if film != file, entry.maker == VideoPieces.version, let old = try? VideoPlan(entry, entry.look) {
-            before.append((file, CMTime(seconds: old.cut?.lowerBound ?? 0, preferredTimescale: 600), entry.look, old, whole))
+            before.append((file, nil, entry.look, old, whole))
         }
         if entry.film == plan.size { before.append((film, .zero, VideoLook(), VideoPlan(size: entry.film, film: entry.film), whole)) }
         guard !before.isEmpty else { return false }
         let bytes = FileStamp(film)?.bytes ?? 0, zoom = VideoTrimmer.Zoom(plan: plan, bitRate: 0, painter: painter, pause: Self.waitForRecording), olds = before
         return try await Task.detached(priority: .userInitiated) {
-            let sources = olds.compactMap { old in
-                VideoPlan.changes(old.look, old.plan, look, plan, in: old.range).map { VideoPieces.Source(url: old.url, start: old.start, changes: $0) }
+            let sources = olds.flatMap { old -> [VideoPieces.Source] in
+                guard let changes = VideoPlan.changes(old.look, old.plan, look, plan, in: old.range) else { return [] }
+                return old.start.map { [VideoPieces.Source(url: old.url, start: $0, changes: changes)] } ?? old.plan.sources(old.url, changes)
             }
             guard !sources.isEmpty else { return false }
             return try await VideoPieces.make(AVURLAsset(url: film), zoom, from: sources, range: range, bitRate: { Self.bitRate(entry, plan, filmBytes: bytes, in: $0) }, into: made, progress: progress)
@@ -523,13 +528,15 @@ final class ZoomStore: ObservableObject {
     /// worst picture looks the same.
     nonisolated static func bitRate(_ entry: Entry, _ plan: VideoPlan, filmBytes: Int, in range: ClosedRange<Double>? = nil) -> Int {
         let quality = RecordingQuality(rawValue: entry.quality) ?? .balanced, length = max(entry.length, 0.1)
+        // Faster, a second has more of the film.
+        let part = range ?? plan.cut ?? 0...length, out = max(plan.time.length(part), 0.1), kept = plan.time.pieces(in: part).reduce(0) { $0 + $1.film.upperBound - $1.film.lowerBound }
         // Without a zoom a still picture takes hardly any, whatever is allowed, and
         // it is the first one that people look at longest.
         let most = Double(quality.bitRate(size: plan.size, fps: 60))
         let least = plan.camera.steps.isEmpty ? Double(quality.bitRate(size: plan.size, fps: 30)) / 2 : Double(RecordingQuality.small.bitRate(size: plan.size, fps: 30)) / 4
         // A part has more going on than the rest: that is why somebody kept it.
         let share = min(1, plan.size.width * plan.size.height / max(entry.film.width * entry.film.height * plan.part.width * plan.part.height, 1)) * (plan.part.width * plan.part.height).squareRoot()
-        let film = Double(filmBytes) * 8 / length * share
+        let film = Double(filmBytes) * 8 / length * share * (plan.time.isPlain ? 1 : kept / out)
         return Int(min(most, max(least, film * 1.3 + most * min(1, range.map { plan.movingLength(in: $0) / max($0.upperBound - $0.lowerBound, 0.1) } ?? plan.movingLength / length))))
     }
 

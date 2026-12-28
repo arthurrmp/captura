@@ -127,6 +127,7 @@ enum Gallery {
         if wants("scroll") { await scroll() }
         if wants("player") { await player(state) }
         if wants("video-edit") { await videoEdit(state) }
+        if wants("video-time") { await videoTime(state) }
         if only.contains("video-edit-demo") { await videoEditDemo(state) }
         print("gallery: \(folder.path)")
     }
@@ -2877,6 +2878,133 @@ enum Gallery {
         }
     }
 
+    /// Cut out the middle of a video, and make a part of it faster, with a made-up mouse
+    /// on the line.
+    private static func videoTime(_ state: AppState) async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") video time: \(name)\(detail.isEmpty ? "" : " (\(detail))")") }
+        let file = folder.appendingPathComponent("Safari 2026-12-28 at 10.12.05.mp4"), store = ZoomStore.shared
+        try? FileManager.default.removeItem(at: file)
+        guard let activity = try? await ZoomTests.demo(file) else { return check("there is a film", false) }
+        let id = await store.add(file, activity: activity, size: CGSize(width: 2520, height: 1636), quality: .balanced)
+        await state.historyService.addRecording(file, zoom: id)
+        UserDefaults.captura.set(true, forKey: "knowsMarkTimes")
+        state.openRecording(file, zoom: id, takesKeyboard: false)
+        guard let id, let (editor, window) = await RecordingWindowController.testOpened(file) else { return check("the editor opens", false) }
+        func look(_ name: String) async { await picture(name, around: window.frame.insetBy(dx: -40, dy: -40)) }
+        await wait(0.8)
+        /// `from` and `to`: seconds on the line as it is now, and points beside them.
+        func pull(_ from: Double, _ side: Double = 0, to: Double) async {
+            let scale = editor.span, frame = TimeBar.testFrame, height = window.frame.height
+            func event(_ type: NSEvent.EventType, _ time: Double, _ side: Double) -> NSEvent {
+                let x = frame.minX + 10 + (time - scale.lowerBound) / (scale.upperBound - scale.lowerBound) * (frame.width - 20) + side
+                let place = NSPoint(x: x, y: height - frame.midY)
+                return NSEvent.mouseEvent(with: type, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            }
+            window.sendEvent(event(.leftMouseDown, from, side))
+            for step in 1...8 { window.sendEvent(event(.leftMouseDragged, from + (to - from) * Double(step) / 8, side)); await wait(0.02) }
+            if isHeld { return }
+            window.sendEvent(event(.leftMouseUp, to, side))
+            await wait(0.4)
+        }
+        var isHeld = false
+        func key(_ code: UInt16, _ text: String, _ flags: NSEvent.ModifierFlags = []) -> Bool {
+            RecordingWindowController.testKey(file, NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)!)
+        }
+        // The first click only wakes a window up.
+        await pull(3, to: 4)
+        await pull(3, to: 9)
+        check("the line goes to where it is pulled", abs(editor.now - 9) < 0.05, "\(editor.now)")
+        editor.go(to: 9)
+        _ = key(17, "t", .command)
+        await wait(0.6)
+        await look("time-open")
+        await hints(window, "video-time")
+        _ = key(51, "\u{7F}")
+        await wait(0.5)
+        check("Delete cuts out a part from here on", editor.cutting?.paces == [Pace(range: 9...12, speed: 0)] && editor.speed == 0 && abs(editor.videoLength - 27) < 1e-6 && editor.canvas.alphaValue < 0.5, "\(editor.cutting?.paces ?? [])")
+        await look("time-cut")
+        await pull(12, -6, to: 14)
+        check("its end can be pulled", editor.cutting?.paces.first?.range == 9...14 && editor.now == 9, "\(editor.cutting?.paces ?? []), at \(editor.now)")
+        editor.go(to: 20)
+        _ = key(21, "4")
+        await pull(23, 0, to: 27)
+        check("4 makes a part four times as fast", editor.cutting?.paces == [Pace(range: 9...14, speed: 0), Pace(range: 20...27, speed: 4)] && editor.speed == 4, "\(editor.cutting?.paces ?? [])")
+        await wait(0.3)
+        await look("time-both")
+        isHeld = true
+        await pull(27, 0, to: 25)
+        await wait(0.2)
+        await look("time-pull")
+        isHeld = false
+        await pull(25, 0, to: 27)
+        editor.go(to: 11)
+        await wait(0.3)
+        let before = editor.canvas.film?.isReady
+        _ = key(49, " ")
+        var isBlack = false, seen: [Double] = []
+        for _ in 0..<130 { await wait(0.02); seen.append(editor.now); isBlack = isBlack || editor.canvas.film?.isCovered != true }
+        editor.stop()
+        check("it plays a little before the cut, and over it", seen.contains { $0 > 7.4 && $0 < 9 } && seen.contains { $0 >= 14 && $0 < 16 } && !seen.dropFirst(20).contains { $0 > 9.05 && $0 < 13.95 }, "\(seen.first ?? 0) to \(seen.last ?? 0)")
+        check("and is never black", before == true && !isBlack)
+        _ = key(6, "z", .command)
+        _ = key(6, "z", .command)
+        _ = key(6, "z", .command)
+        let back = editor.cutting?.paces
+        _ = key(6, "z", [.command, .shift])
+        _ = key(6, "z", [.command, .shift])
+        _ = key(6, "z", [.command, .shift])
+        check("steps go back and forth", back == [Pace(range: 9...12, speed: 0)] && editor.cutting?.paces == [Pace(range: 9...14, speed: 0), Pace(range: 20...27, speed: 4)], "\(back ?? [])")
+        _ = key(36, "\r")
+        await wait(0.6)
+        check("the video is shorter now", editor.cutting == nil && abs(editor.videoLength - (30 - 5 - 5.25)) < 0.02 && editor.canvas.undoActions.count == 1, String(format: "%.2f s", editor.videoLength))
+        editor.go(to: 8)
+        await wait(0.3)
+        await look("time-done")
+        // Over the cut with the arrows, and never into it.
+        editor.go(to: 9 - 1.0 / 60)
+        _ = key(124, "")
+        let after = editor.now
+        _ = key(123, "")
+        check("the arrows go over a cut", after > 13.99 && after < 14.1 && editor.now < 9, "\(after), \(editor.now)")
+        editor.go(to: 8)
+        _ = key(49, " ")
+        seen = []
+        isBlack = false
+        for _ in 0..<100 { await wait(0.02); seen.append(editor.now); isBlack = isBlack || editor.canvas.film?.isCovered != true }
+        editor.stop()
+        check("it plays without what is cut out", (seen.last ?? 0) > 14.3 && !seen.contains { $0 > 9.05 && $0 < 13.95 } && !isBlack, "\(seen.last ?? 0)")
+        // A mark for four seconds of the video.
+        editor.go(to: 7)
+        let box = RectangleAnnotation(bounds: CGRect(x: 300, y: 300, width: 300, height: 160), color: .systemRed, strokeWidth: 6)
+        editor.canvas.addAnnotation(box)
+        check("a new mark is there for four seconds of the video", box.time.map { abs($0.lowerBound - 7) < 1e-6 && abs($0.upperBound - 16) < 1e-6 } == true, "\(String(describing: box.time))")
+        await wait(0.3)
+        await look("time-mark")
+        RecordingWindowController.testFile(file)
+        await store.finish(id)
+        await wait(0.3)
+        let seconds = (try? await AVURLAsset(url: file).load(.duration).seconds) ?? 0
+        check("the file is as long as the line", abs(seconds - editor.videoLength) < 0.05 && store.isReady(id), "\(seconds) s")
+        editor.undo()
+        editor.undo()
+        check("one step takes it all back", editor.timing == .init(ends: 0...editor.length, paces: []) && abs(editor.videoLength - editor.length) < 1e-6)
+        editor.redo()
+        window.close()
+        await store.finish(id)
+        await wait(0.3)
+        state.openRecording(file, zoom: id, takesKeyboard: false)
+        if let (again, second) = await RecordingWindowController.testOpened(file) {
+            check("the next time it is as it was left", again.timing.paces == [Pace(range: 9...14, speed: 0), Pace(range: 20...27, speed: 4)])
+            second.setContentSize(NSSize(width: 100, height: 100))
+            again.beginCut()
+            await wait(0.6)
+            await picture("time-smallest", around: second.frame.insetBy(dx: -40, dy: -40))
+            again.cancelCut()
+            second.close()
+        }
+        await wait(0.3)
+    }
+
     /// Crop and marks on a recording, with a made-up mouse.
     private static func videoEdit(_ state: AppState) async {
         func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") video edit: \(name)\(detail.isEmpty ? "" : " (\(detail))")") }
@@ -3057,7 +3185,7 @@ enum Gallery {
             check("closer by hand, the view stays in the hand", scroll.isByHand && scroll.magnification == held && held > 0)
             editor.playOrStop()
             editor.stop()
-            check("until it is played", !scroll.isByHand && scroll.magnification != held)
+            check("until it is played", !scroll.isByHand && scroll.magnification != held, "\(scroll.isByHand), \(held) to \(scroll.magnification), \(canvas.close)")
         }
         canvas.performUndo()
         window.close()

@@ -325,7 +325,7 @@ enum RecordingTests {
         return (try await numbers(file), try await numbers(open), stored)
     }
 
-    private static func numbers(_ file: URL) async throws -> [Int] {
+    static func numbers(_ file: URL) async throws -> [Int] {
         let asset = AVURLAsset(url: file)
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: try await asset.loadTracks(withMediaType: .video)[0], outputSettings: [

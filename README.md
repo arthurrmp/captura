@@ -74,7 +74,7 @@ Record an area, a window or the whole screen. Add your voice and the sound of th
   <img src="docs/images/zoom.webp" width="760" alt="A recording that moves closer to a click, and back again">
 </p>
 
-Then trim it, crop it, draw on it, cover something in it, or make a GIF, all on one screen.
+Then cut out what nobody needs to see, make the slow parts faster, crop it, draw on it, cover something in it, or make a GIF, all on one screen.
 
 <p align="center">
   <img src="docs/images/video.webp" width="880" alt="Drawing on a video: an arrow that is there for four seconds, a highlighted line and a covered code">

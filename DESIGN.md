@@ -125,8 +125,18 @@ Never put squarish corners on a one-row glass bar.
   video. Other marks are a thin line below, in their color. No layers, no numbers, no list.
   In a long video the line grows while somebody holds a handle, and only then it says
   how long the mark stays.
-- **Trim is that line too.** The same handles are around the whole video, and Cancel and
-  Trim are where the tools were. A cut can be undone, and pulled again later.
+- **Trim is that line too, and so are cuts in the middle and faster parts.** All of the
+  film is on it then. White frames are what stays: a cut is a gap between two of them, and
+  a faster part says how much faster. The buttons are about the place where the knob is,
+  and the lit one says what that part is now; the same button again takes it back. No
+  selecting, no list, no second line. A part that is cut out is dark on the picture, and
+  playing there begins a little before it, because that is what people want to see.
+- **Done is one step to undo**, however much was changed. While it is open, every step can
+  be taken back by itself.
+- **A video has its own clock** (`VideoTime`): marks and the film count in seconds of the
+  film, the line, the zoom and the file in seconds of the video. So the zoom never hurries
+  where the video does. Up to twice as fast a voice is heard at its own pitch; faster than
+  that it is only noise, and there is no sound.
 - **A new mark comes at the moment shown, for 4 seconds, and fades softly.** A cover is
   there all the time and never fades: hiding is safe without a thought.
 - **Nobody waits for a video.** It is made while somebody edits, and only the pieces that

@@ -20,6 +20,7 @@ enum VideoPieces {
 
     /// From one key picture to the next.
     private struct Group { var source: Int, start: CMTime, end: CMTime }
+    /// In the time of the finished video.
     private struct Part { var url: URL, offset: CMTime, start: CMTime, end: CMTime }
     private struct Unfit: Error {}
     #if DEBUG
@@ -39,28 +40,34 @@ enum VideoPieces {
         groups.sort { ($0.start, $1.end) < ($1.start, $0.end) }
 
         // What is there, and the gaps between.
-        var parts: [Part?] = [], gaps: [(at: Int, start: CMTime, end: CMTime)] = [], now = start, gone = 0.0
-        func gap(until time: CMTime) {
-            guard time > now else { return }
-            gaps.append((parts.count, now, time))
-            parts.append(nil)
-            gone += (time - now).seconds
-            now = time
-        }
-        for group in groups where group.start >= now && group.start < end {
-            // Too short to begin an encoder for: it goes along with the next.
-            gap(until: group.start)
-            let source = sources[group.source], stop = min(group.end, end)
-            if let last = parts.last ?? nil, last.url == source.url, last.end == group.start { parts[parts.count - 1]?.end = stop } else {
-                parts.append(Part(url: source.url, offset: source.start, start: group.start, end: stop))
+        var parts: [Part?] = [], gaps: [(at: Int, start: CMTime, end: CMTime, clock: ClosedRange<CMTime>)] = [], gone = 0.0, all = 0.0
+        for piece in zoom.plan.time.pieces(in: start.seconds...end.seconds) {
+            var now = piece.film.lowerBound == start.seconds ? start : CMTime(film: piece.film.lowerBound)
+            let stop = piece.film.upperBound == end.seconds ? end : CMTime(film: piece.film.upperBound), shift = zoom.plan.time.isPlain ? .zero : CMTime(film: piece.shift)
+            all += piece.length
+            func gap(until time: CMTime) {
+                guard time > now else { return }
+                let clock = piece.speed == 1 ? now + shift...time + shift : CMTime(film: piece.start)...CMTime(film: piece.end)
+                gaps.append((parts.count, now, time, clock))
+                parts.append(nil)
+                gone += (clock.upperBound - clock.lowerBound).seconds
+                now = time
             }
-            now = stop
+            for group in groups where piece.speed == 1 && group.start >= now && group.start < stop {
+                // Too short to begin an encoder for: it goes along with the next.
+                gap(until: group.start)
+                let source = sources[group.source], end = min(group.end, stop)
+                if let last = parts.last ?? nil, last.url == source.url, last.end == group.start + shift, last.offset == source.start + shift { parts[parts.count - 1]?.end = end + shift } else {
+                    parts.append(Part(url: source.url, offset: source.start + shift, start: group.start + shift, end: end + shift))
+                }
+                now = end
+            }
+            gap(until: stop)
         }
-        gap(until: end)
         #if DEBUG
-        notes.withLock { $0 = String(format: "%.1f of %.1f s drawn in %d parts", gone, (end - start).seconds, gaps.count) }
+        notes.withLock { $0 = String(format: "%.1f of %.1f s drawn in %d parts", gone, all, gaps.count) }
         #endif
-        guard gone < (end - start).seconds * 0.95 else { return false }
+        guard gone < all * 0.95 else { return false }
 
         let room = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination, create: true)
         defer { try? FileManager.default.removeItem(at: room) }
@@ -68,14 +75,14 @@ enum VideoPieces {
             var done = 0.0
             for (number, gap) in gaps.enumerated() {
                 try Task.checkCancellation()
-                let seconds = (gap.end - gap.start).seconds, file = room.appendingPathComponent("\(number).mp4"), before = done
+                let seconds = (gap.clock.upperBound - gap.clock.lowerBound).seconds, file = room.appendingPathComponent("\(number).mp4"), before = done
                 var piece = zoom
                 piece.bitRate = bitRate(gap.start.seconds...gap.end.seconds)
                 try await VideoTrimmer.piece(film, piece, start: gap.start, end: gap.end, into: file) { progress?((before + $0 * seconds) / max(gone, 0.01) * 0.95) }
-                parts[gap.at] = Part(url: file, offset: gap.start, start: gap.start, end: gap.end)
+                parts[gap.at] = Part(url: file, offset: gap.clock.lowerBound, start: gap.clock.lowerBound, end: gap.clock.upperBound)
                 done += seconds
             }
-            try await join(parts.compactMap { $0 }, sound: film, isCut: start > .zero || end < length, start: start, end: end, into: destination)
+            try await join(parts.compactMap { $0 }, sound: film, isCut: start > .zero || end < length, start: start, end: end, time: zoom.plan.time, into: destination)
             return true
         } catch {
             try? FileManager.default.removeItem(at: destination)
@@ -113,7 +120,7 @@ enum VideoPieces {
 
     // MARK: - Joining
 
-    private static func join(_ parts: [Part], sound film: AVURLAsset, isCut: Bool, start: CMTime, end: CMTime, into destination: URL) async throws {
+    private static func join(_ parts: [Part], sound film: AVURLAsset, isCut: Bool, start: CMTime, end: CMTime, time: VideoTime, into destination: URL) async throws {
         var tracks: [URL: (asset: AVURLAsset, track: AVAssetTrack, format: CMFormatDescription)] = [:]
         for part in parts where tracks[part.url] == nil {
             let asset = AVURLAsset(url: part.url)
@@ -126,10 +133,10 @@ enum VideoPieces {
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
         input.expectsMediaDataInRealTime = false
         writer.add(input)
-        let (sounds, pumps) = try await VideoTrimmer.sounds(film, start: start, end: end, isCut: isCut, writer)
+        let (sounds, pumps) = try await VideoTrimmer.sounds(film, start: start, end: end, isCut: isCut, time: time, writer)
         if !pumps.isEmpty { guard sounds.startReading() else { throw RecordingError.writer(sounds.error) } }
         guard writer.startWriting() else { throw RecordingError.writer(writer.error) }
-        writer.startSession(atSourceTime: start)
+        writer.startSession(atSourceTime: parts.first?.start ?? start)
         let ready = tracks
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
@@ -151,7 +158,7 @@ enum VideoPieces {
             writer.cancelWriting()
             throw RecordingError.writer(writer.error ?? sounds.error)
         }
-        writer.endSession(atSourceTime: end)
+        writer.endSession(atSourceTime: parts.last?.end ?? end)
         await writer.finishWriting()
         guard writer.status == .completed else { throw RecordingError.writer(writer.error) }
     }
@@ -250,11 +257,12 @@ extension VideoPlan {
             guard let time = mark.time else { return nil }
             changes.append(time.lowerBound - Time.fade - 0.1...time.upperBound + Time.fade + 0.1)
         }
-        return changes + Self.changes(oldPlan.camera, newPlan.camera, range)
+        return changes + Self.changes(oldPlan, newPlan, range)
     }
 
-    static func changes(_ old: ZoomCamera, _ new: ZoomCamera, _ range: ClosedRange<Double>) -> [ClosedRange<Double>] {
-        guard old != new else { return [] }
+    /// Where the camera looks at something else, each by its own clock.
+    private static func changes(_ old: VideoPlan, _ new: VideoPlan, _ range: ClosedRange<Double>) -> [ClosedRange<Double>] {
+        guard old.camera != new.camera || old.time != new.time && !(old.camera.steps.isEmpty && new.camera.steps.isEmpty) else { return [] }
         var changes: [ClosedRange<Double>] = [], from: Double?
         let frames = Int(range.lowerBound * 60)...max(Int(range.lowerBound * 60), Int((range.upperBound * 60).rounded(.up)))
         for frame in frames {
@@ -264,6 +272,18 @@ extension VideoPlan {
         }
         if let from { changes.append(from...max(from, range.upperBound + 1)) }
         return changes
+    }
+
+    /// The stretches of a file with this plan, each as a film of its own: it knows where
+    /// it begins, and that it has nothing of the rest. Only what runs as it was filmed.
+    func sources(_ file: URL, _ changes: [ClosedRange<Double>]) -> [VideoPieces.Source] {
+        let begin = cut?.lowerBound ?? 0
+        guard !time.isPlain else { return [VideoPieces.Source(url: file, start: CMTime(film: begin), changes: changes)] }
+        return time.pieces(in: cut ?? 0...(time.pieces.last?.film.upperBound ?? 0)).filter { $0.speed == 1 }.map { piece in
+            VideoPieces.Source(url: file, start: CMTime(film: time.clock(begin) - piece.shift), changes: changes + [
+                -1e6...piece.film.lowerBound - 0.03, piece.film.upperBound + 0.021...max(1e6, piece.film.upperBound + 1),
+            ])
+        }
     }
 
     /// Seconds in which every picture is new, in one stretch.

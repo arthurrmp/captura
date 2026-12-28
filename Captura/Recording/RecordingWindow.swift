@@ -193,10 +193,13 @@ final class RecordingWindowController: NSWindowController, NSWindowDelegate {
             guard let entry = store.look(zoom, file: url) else { return false }
             let film = store.film(zoom, of: url), player = AVPlayer(playerItem: AVPlayerItem(url: ownFilm(film)))
             guard let track = try? await player.currentItem?.asset.loadTracks(withMediaType: .video).first,
-                  let size = try? await track.load(.naturalSize), jobs != nil else { return false }
+                  let size = try? await track.load(.naturalSize), let asset = player.currentItem?.asset else { return false }
+            let sounds = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+            for one in [track] + sounds { _ = try? await one.load(.timeRange) }
+            guard jobs != nil else { return false }
             // Covers would be beside what they hide on a film of another size.
             guard size == entry.film, store.film(zoom, of: url) == film else { continue }
-            begin(RecordingEditor(entry, entry.wanted, track: track.trackID, player: player, preferences: preferences), zoom)
+            begin(RecordingEditor(entry, entry.wanted, film: .init(asset: asset, picture: track, sounds: sounds), player: player, preferences: preferences), zoom)
             return true
         }
         return false
@@ -559,7 +562,7 @@ private struct RecordingRoot: View {
 
     /// First what changes the video, then the ways out.
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        if let editor = model.editor { UndoItems(state: editor.state, canvas: editor.canvas) }
+        if let editor = model.editor { UndoItems(state: editor.state, editor: editor) }
         ToolbarSpacer(.flexible, placement: .primaryAction)
         if let editor = model.editor {
             ChangeItems(editor: editor)
@@ -589,12 +592,12 @@ private struct RecordingRoot: View {
 
     private struct UndoItems: ToolbarContent {
         @ObservedObject var state: EditorState
-        let canvas: EditorCanvasView
+        let editor: RecordingEditor
 
         var body: some ToolbarContent {
             ToolbarItemGroup(placement: .navigation) {
-                Button { canvas.performUndo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }.hint("Undo", "\u{2318}Z").disabled(!state.canUndo)
-                Button { canvas.performRedo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }.hint("Redo", "\u{21E7}\u{2318}Z").disabled(!state.canRedo)
+                Button { editor.undo() } label: { Label("Undo", systemImage: "arrow.uturn.backward") }.hint("Undo", "\u{2318}Z").disabled(!state.canUndo)
+                Button { editor.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }.hint("Redo", "\u{21E7}\u{2318}Z").disabled(!state.canRedo)
             }
         }
     }
@@ -604,7 +607,7 @@ private struct RecordingRoot: View {
         let progress: Double?
         let action: () -> Void
 
-        var body: some View { Self.button(progress: progress, isTooLong: editor.span.upperBound - editor.span.lowerBound > GIFExporter.longestSeconds, action: action) }
+        var body: some View { Self.button(progress: progress, isTooLong: editor.videoLength > GIFExporter.longestSeconds, action: action) }
 
         static func button(progress: Double?, isTooLong: Bool, action: @escaping () -> Void) -> some View {
             Button(action: action) {
@@ -640,7 +643,7 @@ private struct RecordingRoot: View {
                 }
                 Button(action: editor.beginCut) { Label("Trim", systemImage: "scissors").labelStyle(.titleAndIcon) }
                     .disabled(editor.cutting != nil)
-                    .hint("Cut the start and the end", "\u{2318}T")
+                    .hint("Shorter, or parts of it faster", "\u{2318}T")
             }
         }
     }

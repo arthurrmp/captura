@@ -25,7 +25,7 @@ The full list. For a short tour, see the [start page](../README.md).
 - **Crop and draw on a video** with the tools of the picture editor: arrows, text, shapes, numbers, a marker, and covers that hide something in the whole video. Drag the ends on the line to say when a mark is there. The untouched film is kept while the recording is in Recents, so you can change or undo all of it later
 - **Pause and resume**, click highlights, optional countdown, 30 or 60 fps
 - **Light files**: three quality levels, H.264 MP4 that plays everywhere
-- **Trim** on the same line, and undo it like everything else. **GIF** makes a small one next to the video: it only stores what changed between frames
+- **Trim** on the same line: pull the ends, cut out a part in the middle, or make a slow part two, four or eight times as fast. What you cut out is not in the file any more, and you can still take it all back. **GIF** makes a small one next to the video: it only stores what changed between frames
 - **One screen for all of it**, as for a picture. A new recording waits in the corner first: click it to change it, or copy it, drag it out or throw it away right there. Prefer the editor right away? There is a switch in Settings, Recording
 - **Hard to lose**: the file is written in pieces, so a recording cut short by a crash is recovered on the next launch, and a full disk stops and saves it. Recordings go to your save folder and are never deleted by Captura. A video that you changed also has its original in Captura, for as long as it is in Recents
 - When a recording ends by itself, Captura says why and how much was saved

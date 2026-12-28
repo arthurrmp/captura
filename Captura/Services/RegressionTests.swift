@@ -2903,7 +2903,10 @@ enum RegressionTests {
                 check("cancel deletes the file", !FileManager.default.fileExists(atPath: recorder.rawURL.path))
             case "zoom": failures += await ZoomTests.run()
             case "edit": failures += await VideoEditTests.run()
-            case "pieces": failures += await PiecesTests.run()
+            case "pieces": failures += await PiecesTests.run(.changes)
+            case "cuts": failures += await PiecesTests.run(.cuts)
+            case "ahead": failures += await PiecesTests.run(.ahead)
+            case "time": failures += await VideoTimeTests.run()
             case "look": failures += try await RecordingTests.look(made(folder))
             case "privacy": failures += try await RecordingTests.privacy(made(folder))
             default:

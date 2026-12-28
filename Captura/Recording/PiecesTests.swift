@@ -12,17 +12,23 @@ enum PiecesTests {
         print("\(passed ? "PASS" : "FAIL")  pieces: \(name)\(detail.isEmpty ? "" : "  (\(detail))")")
     }
 
-    static func run() async -> Int {
+    enum Part: String { case changes, cuts, ahead }
+
+    /// Each part by itself, because they take a while.
+    static func run(_ part: Part) async -> Int {
         failures = 0
-        let folder = TestRun.folder.appendingPathComponent("captura-pieces-tests", isDirectory: true)
+        let folder = TestRun.folder.appendingPathComponent("captura-pieces-tests-\(part.rawValue)", isDirectory: true)
         try? FileManager.default.removeItem(at: folder)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         do {
-            // One after the other: they are measured.
-            try await changes(folder)
-            try await ahead(folder)
-            try await sound(folder)
+            switch part {
+            case .changes:
+                try await changes(folder)
+                try await sound(folder)
+            case .cuts: try await cuts(folder)
+            case .ahead: try await ahead(folder)
+            }
         } catch { check("tests", false, "\(error)") }
         return failures
     }
@@ -89,37 +95,67 @@ enum PiecesTests {
         check("\(name): as long", abs(lengths.0 - lengths.1) < 0.02 && abs((a.last?.time ?? 0) - (b.last?.time ?? 0)) < 0.04, String(format: "%.3f and %.3f s", lengths.0, lengths.1))
     }
 
-    private static func changes(_ folder: URL) async throws {
-        let store = ZoomStore(folder: folder.appendingPathComponent("app")), file = folder.appendingPathComponent("demo.mp4"), right = folder.appendingPathComponent("right.mp4")
-        let activity = try await ZoomTests.demo(file), size = CGSize(width: 2520, height: 1636)
-        guard let id = await store.add(file, activity: activity, size: size, quality: .balanced) else { return check("a recording", false) }
+    /// A film of somebody at work, in a store, and what is drawn on it.
+    @MainActor
+    private struct Bench {
+        let store: ZoomStore, file: URL, right: URL, id: String
         let arrow = mark(ArrowAnnotation(start: CGPoint(x: 300, y: 300), end: CGPoint(x: 600, y: 500), color: .systemRed, strokeWidth: 6), 10...13)
         let cover = mark(BlurAnnotation(bounds: CGRect(x: 200, y: 200, width: 300, height: 120), color: .black), 21...23)
-        var look = VideoLook()
-        look.edits.marks = [arrow]
-        func make(_ name: String, _ look: VideoLook, pieces: Bool = true) async throws {
+
+        @MainActor
+        init?(_ folder: URL) async throws {
+            (store, file, right) = (ZoomStore(folder: folder.appendingPathComponent("app")), folder.appendingPathComponent("demo.mp4"), folder.appendingPathComponent("right.mp4"))
+            let activity = try await ZoomTests.demo(file)
+            guard let id = await store.add(file, activity: activity, size: CGSize(width: 2520, height: 1636), quality: .balanced) else { return nil }
+            self.id = id
+        }
+
+        @MainActor
+        func make(_ name: String, _ look: VideoLook, pieces: Bool? = true) async throws {
             let began = Date()
             store.want(look, id, file: file)
             await store.finish(id)
             let took = Date().timeIntervalSince(began), notes = VideoPieces.notes.withLock { $0 }
             guard let entry = store.entry(id), entry.look == look else { return check("\(name): it is made", false) }
             let whole = try await atOnce(store.film(id, of: file), entry, look, into: right)
-            check("\(name): made of pieces", store.usedPieces == pieces, String(format: "%.2f s instead of %.2f, ", took, whole) + notes)
+            check("\(name): made of pieces", pieces == nil || store.usedPieces == pieces, String(format: "%.2f s instead of %.2f, ", took, whole) + notes)
             try await compare(name, file, right)
             try? FileManager.default.removeItem(at: right)
         }
-        try await make("an arrow on a new recording", look)
+    }
+
+    private static func changes(_ folder: URL) async throws {
+        guard let bench = try await Bench(folder) else { return check("a recording", false) }
+        let (arrow, cover) = (bench.arrow, bench.cover)
+        var look = VideoLook()
+        look.edits.marks = [arrow]
+        try await bench.make("an arrow on a new recording", look)
         look.edits.marks = [arrow, cover]
-        try await make("then a cover", look)
+        try await bench.make("then a cover", look)
         look.edits.marks = [cover]
-        try await make("the arrow gone again", look)
+        try await bench.make("the arrow gone again", look)
         look.edits.cut = 5.3...27.1
-        try await make("then shorter", look)
+        try await bench.make("then shorter", look)
         look.zooms = true
         look.closer = 1.75
-        try await make("then with the zoom", look, pieces: store.usedPieces)
+        try await bench.make("then with the zoom", look, pieces: nil)
         look.edits.marks = [cover, arrow]
-        try await make("and an arrow again", look)
+        try await bench.make("and an arrow again", look)
+    }
+
+    /// The middle cut out, and parts that run faster.
+    private static func cuts(_ folder: URL) async throws {
+        guard let bench = try await Bench(folder) else { return check("a recording", false) }
+        var look = VideoLook(edits: VideoEdits(marks: [bench.arrow, bench.cover], paces: [Pace(range: 6.1...9.4, speed: 0), Pace(range: 14...18, speed: 4)]))
+        try await bench.make("cut and faster", look)
+        look.edits.paces.append(Pace(range: 24...26, speed: 0))
+        try await bench.make("one more cut", look)
+        look.edits.paces.removeFirst()
+        try await bench.make("the first one back", look)
+        look.edits.paces = []
+        try await bench.make("all of it again", look)
+        look = VideoLook(zooms: true, closer: 1.75, edits: VideoEdits(marks: [bench.arrow], cut: 2...27, paces: [Pace(range: 12.3...16.7, speed: 0), Pace(range: 19...23, speed: 2)]))
+        try await bench.make("with the zoom", look, pieces: nil)
     }
 
     /// The recording runs, and the zoom is made behind it.

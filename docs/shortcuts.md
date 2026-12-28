@@ -83,5 +83,7 @@ The same letters choose the same tools. These are different:
 | <kbd>Space</kbd> | Play / stop |
 | <kbd>←</kbd> <kbd>→</kbd> | One picture back or on (<kbd>⇧</kbd> for a second), when nothing is selected |
 | <kbd>⌘T</kbd> | Trim: pull the ends, then <kbd>⏎</kbd>, or <kbd>Esc</kbd> to leave it |
+| <kbd>⌫</kbd> | While you trim: cut out a part from here on |
+| <kbd>2</kbd> <kbd>4</kbd> <kbd>8</kbd> | While you trim: make a part that many times as fast |
 | <kbd>⌘C</kbd> / <kbd>⌘S</kbd> | Copy the video / save a copy somewhere else |
 | <kbd>⌘⌫</kbd> | Delete the selection, or throw the video away |

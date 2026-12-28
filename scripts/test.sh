@@ -37,9 +37,13 @@ run --test-recording privacy &
 run --test-recording zoom &
 run --test-recording edit &
 run --test-recording pieces &
+run --test-recording cuts &
+run --test-recording ahead &
+run --test-recording time &
 run --preview-gallery "$LOGS/record-use" --only record-use &
 run --preview-gallery "$LOGS/zoom" --only zoom &
 run --preview-gallery "$LOGS/video-edit" --only video-edit &
+run --preview-gallery "$LOGS/video-time" --only video-time &
 run --preview-gallery "$LOGS/scroll" --only scroll &
 run --preview-gallery "$LOGS/card-use" --only card-use &
 run --preview-gallery "$LOGS/choose" --only aim,modes &

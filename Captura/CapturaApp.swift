@@ -706,9 +706,10 @@ final class AppState: ObservableObject {
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 960, height: 960)
         if let entry, !entry.wanted.isPlain, let plan = try? VideoPlan(entry, entry.wanted) { generator.videoComposition = try? await ZoomPreview.composition(for: asset, plan) }
-        let length = (try? await asset.load(.duration).seconds) ?? 0, part = entry?.wanted.edits.cut ?? 0...length, seconds = part.upperBound - part.lowerBound
+        let length = (try? await asset.load(.duration).seconds) ?? 0, edits = entry?.wanted.edits ?? VideoEdits()
+        let time = edits.time(length), start = time.clock(edits.cut?.lowerBound ?? 0), seconds = time.length(edits.cut ?? 0...length)
         guard let item = historyService.items.first(where: { $0.url == url }),
-              let frame = try? await generator.image(at: CMTime(seconds: part.lowerBound + min(1, seconds / 2), preferredTimescale: 600)).image else {
+              let frame = try? await generator.image(at: CMTime(film: time.film(start + min(1, seconds / 2)))).image else {
             // Without a picture there is nothing to show in a corner.
             if copies() { store.copy(url, zoom, to: Clipboard.pasteboard) }
             if isNew { openRecording(url, zoom: zoom, takesKeyboard: false) }

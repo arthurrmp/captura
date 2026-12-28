@@ -36,7 +36,8 @@ enum VideoTrimmer {
         try await encode(asset, picture, start: start, end: end, zoom: zoom, isCut: start > .zero || end < length, to: destination, progress: progress)
     }
 
-    /// One stretch without its sound, to be joined with others.
+    /// One stretch without its sound, to be joined with others. `start` and `end` are in
+    /// the film.
     static func piece(_ asset: AVAsset, _ zoom: Zoom, start: CMTime, end: CMTime, into destination: URL, progress: (@Sendable (Double) -> Void)? = nil) async throws {
         guard let picture = try await asset.loadTracks(withMediaType: .video).first else { throw RecordingError.noFrames }
         try await encode(asset, picture, start: start, end: end, zoom: zoom, hasSound: false, to: destination, progress: progress)
@@ -74,18 +75,12 @@ enum VideoTrimmer {
         let writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
         writer.shouldOptimizeForNetworkUse = true
 
-        // From the picture that is on screen at `start`, which began earlier.
-        let first = max(try await cursor(picture, at: start)?.shownAt ?? .zero, .zero)
-        let pictures = try AVAssetReader(asset: asset)
-        pictures.timeRange = CMTimeRange(start: min(first, start), end: end)
-        let videoOut = AVAssetReaderTrackOutput(track: picture, outputSettings: ZoomPainter.attributes)
-        videoOut.alwaysCopiesSampleData = false
-        pictures.add(videoOut)
         let bits: Int
         if let zoom { bits = zoom.bitRate } else { bits = try await bitRate(picture, size: size, start: start, end: end) }
         // How many pictures there really are. An encoder that waits for more keeps
         // bits for them, and the first ones look poor.
-        let share = min(1, (zoom?.plan.movingLength ?? 0) / max((end - start).seconds, 0.1))
+        let time = zoom?.plan.time ?? .film, pieces = time.pieces(in: start.seconds...end.seconds)
+        let share = min(1, ((zoom?.plan.movingLength ?? 0) + pieces.reduce(0) { $0 + ($1.speed == 1 ? 0 : $1.length) }) / max(pieces.reduce(0) { $0 + $1.length }, 0.1))
         let rate = Double(frameRate) * (1 - share) + 60 * share
         let videoIn = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
@@ -112,13 +107,19 @@ enum VideoTrimmer {
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: videoIn, sourcePixelBufferAttributes: drawn)
         writer.add(videoIn)
 
-        let (sounds, pumps) = hasSound ? try await self.sounds(asset, start: start, end: end, isCut: isCut, writer) : (try AVAssetReader(asset: asset), [])
+        let (sounds, pumps) = hasSound ? try await self.sounds(asset, start: start, end: end, isCut: isCut, time: time, writer) : (try AVAssetReader(asset: asset), [])
+        var stretches: [Stretch] = []
+        for piece in pieces {
+            // The ends as they were asked for, not as sums of seconds.
+            let low = piece.film.lowerBound == start.seconds ? start : CMTime(film: piece.film.lowerBound), high = piece.film.upperBound == end.seconds ? end : CMTime(film: piece.film.upperBound)
+            stretches.append(try await Stretch(asset, picture, piece, start: low, end: high))
+        }
+        let opens = time.isPlain ? start : CMTime(film: time.clock(start.seconds)), closes = time.isPlain ? end : CMTime(film: stretches.last.map { $0.piece.end } ?? 0)
 
-        guard pictures.startReading() else { throw RecordingError.writer(pictures.error) }
         if !pumps.isEmpty { guard sounds.startReading() else { throw RecordingError.writer(sounds.error) } }
         guard writer.startWriting() else { throw RecordingError.writer(writer.error) }
-        writer.startSession(atSourceTime: start)
-        let frames = Frames(output: videoOut, input: videoIn, adaptor: adaptor, writer: writer, start: start, end: end, zoom: zoom, progress: progress)
+        writer.startSession(atSourceTime: opens)
+        let frames = Frames(stretches, input: videoIn, adaptor: adaptor, writer: writer, zoom: zoom, progress: progress)
         await withTaskGroup(of: Void.self) { group in
             group.addTask { await frames.run() }
             for pump in pumps { group.addTask { await pump.run() } }
@@ -127,25 +128,33 @@ enum VideoTrimmer {
             writer.cancelWriting()
             throw CancellationError()
         }
-        if let failed = [pictures, sounds].first(where: { $0.status == .failed }) {
+        if let failed = (stretches.map(\.reader) + [sounds]).first(where: { $0.status == .failed }) {
             writer.cancelWriting()
             throw RecordingError.writer(failed.error)
         }
         guard writer.status == .writing else { throw RecordingError.writer(writer.error) }
-        writer.endSession(atSourceTime: end)
+        writer.endSession(atSourceTime: closes)
         await writer.finishWriting()
         guard writer.status == .completed else { throw RecordingError.writer(writer.error) }
     }
 
-    /// The sound from `start` to `end`, on its way into `writer`. It can be cut
-    /// anywhere, so it gets a reader with the exact ends.
-    static func sounds(_ asset: AVAsset, start: CMTime, end: CMTime, isCut: Bool, _ writer: AVAssetWriter) async throws -> (AVAssetReader, [RecordingFiles.Pump]) {
-        let sounds = try AVAssetReader(asset: asset)
-        sounds.timeRange = CMTimeRange(start: start, end: end)
+    /// The sound from `start` to `end` of the film, on its way into `writer`. It can be
+    /// cut anywhere, so it gets a reader with the exact ends.
+    static func sounds(_ asset: AVAsset, start: CMTime, end: CMTime, isCut: Bool, time: VideoTime = .film, _ writer: AVAssetWriter) async throws -> (AVAssetReader, [RecordingFiles.Pump]) {
+        var tracks = try await asset.loadTracks(withMediaType: .audio), mix: AVAudioMix?
+        for track in tracks { _ = try await track.load(.timeRange) }
+        var source = asset
+        if !time.isPlain, !tracks.isEmpty {
+            // As the player has it.
+            let made = try time.asset(picture: nil, sounds: tracks)
+            (source, mix, tracks) = (made.asset, made.mix, made.asset.tracks(withMediaType: .audio))
+        }
+        let sounds = try AVAssetReader(asset: source)
+        sounds.timeRange = time.isPlain ? CMTimeRange(start: start, end: end) : CMTimeRange(start: CMTime(film: time.clock(start.seconds)), end: CMTime(film: time.clock(end.seconds)))
         var pumps: [RecordingFiles.Pump] = []
-        for track in try await asset.loadTracks(withMediaType: .audio) {
+        for track in tracks {
             let format = try await track.load(.formatDescriptions).first, channels = format?.audioStreamBasicDescription?.mChannelsPerFrame ?? 1
-            if !isCut {
+            if !isCut, time.isPlain {
                 // Nothing is cut, so the sound stays exactly as it is.
                 let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
                 let input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: format)
@@ -155,10 +164,18 @@ enum VideoTrimmer {
                 pumps.append(.init(output: output, input: input, writer: writer))
                 continue
             }
-            let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            let settings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: channels,
                 AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
-            ])
+            ]
+            let output: AVAssetReaderOutput
+            if let mix {
+                let mixed = AVAssetReaderAudioMixOutput(audioTracks: [track], audioSettings: settings), own = AVMutableAudioMix()
+                own.inputParameters = mix.inputParameters.filter { $0.trackID == track.trackID }
+                mixed.audioMix = own
+                mixed.audioTimePitchAlgorithm = .spectral
+                output = mixed
+            } else { output = AVAssetReaderTrackOutput(track: track, outputSettings: settings) }
             let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
                 AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48_000,
                 AVNumberOfChannelsKey: channels, AVEncoderBitRateKey: channels == 1 ? 96_000 : 160_000,
@@ -171,14 +188,32 @@ enum VideoTrimmer {
         return (sounds, pumps)
     }
 
+    /// The pictures of one piece of the film.
+    private struct Stretch: @unchecked Sendable {
+        let piece: VideoTime.Piece
+        let start: CMTime, end: CMTime
+        let reader: AVAssetReader
+        let output: AVAssetReaderTrackOutput
+
+        init(_ asset: AVAsset, _ picture: AVAssetTrack, _ piece: VideoTime.Piece, start: CMTime, end: CMTime) async throws {
+            (self.piece, self.start, self.end) = (piece, start, end)
+            // From the picture that is on screen at `start`, which began earlier.
+            let first = max(try await cursor(picture, at: start)?.shownAt ?? .zero, .zero)
+            reader = try AVAssetReader(asset: asset)
+            reader.timeRange = CMTimeRange(start: min(first, start), end: end)
+            output = AVAssetReaderTrackOutput(track: picture, outputSettings: ZoomPainter.attributes)
+            output.alwaysCopiesSampleData = false
+            reader.add(output)
+        }
+    }
+
     /// Moves the frames. What began before the cut is shown from the cut on;
     /// of several such frames only the last one was still visible.
     private final class Frames: @unchecked Sendable {
-        let output: AVAssetReaderTrackOutput
+        let stretches: [Stretch]
         let input: AVAssetWriterInput
         let adaptor: AVAssetWriterInputPixelBufferAdaptor
         let writer: AVAssetWriter
-        let start: CMTime, end: CMTime
         let zoom: Zoom?
         let progress: (@Sendable (Double) -> Void)?
         /// Pictures that the graphics chip is drawing, in order. While it does, the
@@ -186,24 +221,31 @@ enum VideoTrimmer {
         private var line: [(drawing: ZoomPainter.Drawing, picture: CVPixelBuffer, time: CMTime)] = []
         /// More would not be faster, and every picture takes its room.
         private static let most = 3, mostRooms = 8
+        private static let step = CMTime(value: 1, timescale: 60)
 
-        init(output: AVAssetReaderTrackOutput, input: AVAssetWriterInput, adaptor: AVAssetWriterInputPixelBufferAdaptor, writer: AVAssetWriter, start: CMTime, end: CMTime, zoom: Zoom?, progress: (@Sendable (Double) -> Void)?) {
-            (self.output, self.input, self.adaptor, self.writer, self.start, self.end, self.zoom, self.progress) = (output, input, adaptor, writer, start, end, zoom, progress)
+        init(_ stretches: [Stretch], input: AVAssetWriterInput, adaptor: AVAssetWriterInputPixelBufferAdaptor, writer: AVAssetWriter, zoom: Zoom?, progress: (@Sendable (Double) -> Void)?) {
+            (self.stretches, self.input, self.adaptor, self.writer, self.zoom, self.progress) = (stretches, input, adaptor, writer, zoom, progress)
         }
 
         func run() async {
-            var waiting: (frame: CVPixelBuffer, time: CMTime)?, count = 0, said = 0
-            while writer.status == .writing, !Task.isCancelled, let sample = autoreleasepool(invoking: { output.copyNextSampleBuffer() }) {
-                guard let frame = sample.imageBuffer, sample.presentationTimeStamp < end else { continue }
-                if count % 30 == 0 { await zoom?.pause() }
-                count += 1
-                let time = max(sample.presentationTimeStamp, start)
-                if let ready = waiting, time > ready.time { await show(ready, until: time) }
-                waiting = (frame, time)
-                let percent = Int((time - start).seconds / (end - start).seconds * 100)
-                if percent != said { progress?(Double(percent) / 100); said = percent }
+            let all = max(stretches.reduce(0) { $0 + ($1.end - $1.start).seconds }, 0.1)
+            var done = 0.0, count = 0, said = 0
+            for stretch in stretches where writer.status == .writing && !Task.isCancelled {
+                guard stretch.reader.startReading() else { break }
+                var waiting: (frame: CVPixelBuffer, time: CMTime)?
+                while writer.status == .writing, !Task.isCancelled, let sample = autoreleasepool(invoking: { stretch.output.copyNextSampleBuffer() }) {
+                    guard let frame = sample.imageBuffer, sample.presentationTimeStamp < stretch.end else { continue }
+                    if count % 30 == 0 { await zoom?.pause() }
+                    count += 1
+                    let time = max(sample.presentationTimeStamp, stretch.start)
+                    if let ready = waiting, time > ready.time { await show(ready, until: time, stretch) }
+                    waiting = (frame, time)
+                    let percent = Int((done + (time - stretch.start).seconds) / all * 100)
+                    if percent != said { progress?(Double(percent) / 100); said = percent }
+                }
+                if let waiting { await show(waiting, until: stretch.end, stretch) }
+                done += (stretch.end - stretch.start).seconds
             }
-            if let waiting { await show(waiting, until: end) }
             while !line.isEmpty { await writeFirst() }
             if writer.status == .writing { input.markAsFinished() }
         }
@@ -211,25 +253,38 @@ enum VideoTrimmer {
         /// A film has a new picture only when something changes, but the camera
         /// also moves over a still one, and marks come and go: then sixty times
         /// a second.
-        private func show(_ item: (frame: CVPixelBuffer, time: CMTime), until next: CMTime) async {
-            guard let plan = zoom?.plan else { return await append(item) }
-            let step = CMTime(value: 1, timescale: 60)
+        private func show(_ item: (frame: CVPixelBuffer, time: CMTime), until next: CMTime, _ stretch: Stretch) async {
+            guard let plan = zoom?.plan else { return await append(item.frame, item.time.seconds, at: item.time) }
+            guard stretch.piece.speed == 1 else { return await showFast(item, until: next, stretch) }
+            let step = Self.step, shift = CMTime(film: stretch.piece.shift)
             // Whole numbers: 4.15 seconds times sixty is a little more than 249.
             var time = CMTimeConvertScale(item.time, timescale: 60, method: .roundTowardPositiveInfinity)
-            if item.time == start || !plan.isMoving(at: item.time.seconds) {
-                await append(item)
+            if item.time == stretch.start || !plan.isMoving(at: item.time.seconds) {
+                await append(item.frame, item.time.seconds, at: item.time + shift)
                 if time <= item.time { time = time + step }
             }
             while time < next, !Task.isCancelled {
-                if plan.isMoving(at: time.seconds) || plan.isMoving(at: (time - step).seconds) { await append((item.frame, time)) }
+                if plan.isMoving(at: time.seconds) || plan.isMoving(at: (time - step).seconds) { await append(item.frame, time.seconds, at: time + shift) }
                 time = time + step
             }
         }
 
-        private func append(_ item: (frame: CVPixelBuffer, time: CMTime)) async {
-            guard let zoom else { return await write(item.frame, at: item.time) }
-            guard let picture = await room(), let drawing = zoom.painter.start(item.frame, zoom.plan, at: item.time.seconds, into: picture) else { return writer.cancelWriting() }
-            line.append((drawing, picture, item.time))
+        /// Faster than it was filmed: many pictures come in the time of one, and of
+        /// those only the last is seen. All sixty are drawn, so that no cover comes late
+        /// that is there only for a moment.
+        private func showFast(_ item: (frame: CVPixelBuffer, time: CMTime), until next: CMTime, _ stretch: Stretch) async {
+            let piece = stretch.piece, first = CMTime(film: piece.start)
+            func number(_ time: CMTime) -> Int { Int(((time - stretch.start).seconds / piece.rate * 60 - 1e-4).rounded(.up)) }
+            for number in number(item.time)..<max(number(item.time), number(next)) where !Task.isCancelled {
+                await append(item.frame, stretch.start.seconds + Double(number) / 60 * piece.rate, at: first + CMTime(value: CMTimeValue(number), timescale: 60))
+            }
+        }
+
+        /// `moment` is in the film, `time` in the video.
+        private func append(_ frame: CVPixelBuffer, _ moment: Double, at time: CMTime) async {
+            guard let zoom else { return await write(frame, at: time) }
+            guard let picture = await room(), let drawing = zoom.painter.start(frame, zoom.plan, at: moment, into: picture) else { return writer.cancelWriting() }
+            line.append((drawing, picture, time))
             if line.count == Self.most { await writeFirst() }
         }
 

@@ -75,6 +75,27 @@ struct RecordingActivity: Codable, Equatable, Sendable {
             Spot(time: $0.time - range.lowerBound, place: $0.place)
         }, points: points)
     }
+
+    /// As it is in a video where parts are cut out or faster.
+    func timed(_ time: VideoTime) -> RecordingActivity {
+        guard !time.isPlain else { return self }
+        // Where the pointer was when a cut begins, and where it is when it ends:
+        // both are the same moment in the video.
+        var spots: [Spot] = [], edges = time.gaps.flatMap { [$0.lowerBound, $0.upperBound] }[...]
+        for (index, spot) in path.enumerated() {
+            while let edge = edges.first, edge <= spot.time {
+                edges.removeFirst()
+                let before = index > 0 ? path[index - 1] : spot, length = spot.time - before.time, share = length > 0 ? (edge - before.time) / length : 1
+                spots.append(Spot(time: time.clock(edge), place: CGPoint(
+                    x: before.place.x + (spot.place.x - before.place.x) * share, y: before.place.y + (spot.place.y - before.place.y) * share
+                )))
+            }
+            if !time.skips(spot.time) { spots.append(Spot(time: time.clock(spot.time), place: spot.place)) }
+        }
+        return RecordingActivity(items: items.filter { !time.skips($0.start) }.map { item in
+            Item(start: time.clock(item.start), end: time.clock(item.end), box: item.box, typed: item.typed.map(time.clock))
+        }, path: spots, points: points)
+    }
 }
 
 extension RecordingActivity {
