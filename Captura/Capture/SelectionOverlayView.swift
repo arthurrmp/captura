@@ -114,7 +114,14 @@ final class SelectionOverlayView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func resetCursorRects() {
-        if !selectionLocked { addCursorRect(bounds, cursor: paintsPointer ? .nothing : cursor) }
+        guard !selectionLocked, let window else { return }
+        // Not where the bar with the modes lies: there the usual arrow stays.
+        let bar = (CaptureModePicker.frame.map { convert(window.convertFromScreen($0), from: nil) } ?? .zero).intersection(bounds)
+        let parts = bar.isEmpty ? [bounds] : [
+            NSRect(x: bounds.minX, y: bar.maxY, width: bounds.width, height: bounds.maxY - bar.maxY), NSRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: bar.minY - bounds.minY),
+            NSRect(x: bounds.minX, y: bar.minY, width: bar.minX - bounds.minX, height: bar.height), NSRect(x: bar.maxX, y: bar.minY, width: bounds.maxX - bar.maxX, height: bar.height),
+        ]
+        for part in parts where !part.isEmpty { addCursorRect(part, cursor: paintsPointer ? .nothing : cursor) }
     }
 
     override func viewDidMoveToWindow() {

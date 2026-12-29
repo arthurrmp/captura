@@ -76,7 +76,8 @@ final class CaptureModePicker {
     }
 
     /// The bar lies over what people choose from.
-    static func covers(_ point: NSPoint) -> Bool { current?.panel?.frame.contains(point) ?? false }
+    static var frame: NSRect? { current?.panel?.frame }
+    static func covers(_ point: NSPoint) -> Bool { frame?.contains(point) ?? false }
 
     /// The shortcut used last while choosing. Nil after the menu.
     static var shortcut: KeyPath<Preferences, HotkeyCombo?>?
