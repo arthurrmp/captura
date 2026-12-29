@@ -298,8 +298,8 @@ so does every drawing tablet (`PencilInput`). Fingers scroll and zoom, macOS doe
   get it and who is paid. The key is in the keychain, never in the settings or in an address.
 - **Its button is only there with a key**, the first of the tools and in a group of its own.
   Without one, a key is added in Settings, and ⌘E asks for it, too.
-- **One question: "What should change?"** No sliders, and no model before one is needed: nobody
-  knows that before somebody has looked at the picture.
+- **One question: "What should change?"** No sliders, and no model: nobody knows if one is
+  needed before somebody has looked at the picture. It is chosen in Settings.
 - **Two examples say what it can do**, one that draws and one that edits the picture. A click
   writes one in the field. They are only there while it is empty, and once closed never again.
 - **Every tool can be asked for with words** (`MarkWords.Kind`). A quick model of the service
@@ -313,8 +313,10 @@ so does every drawing tablet (`PencilInput`). Fingers scroll and zoom, macOS doe
   the marks that are there, never what a text on the picture says.
 - **Words never switch something back.** ⌘U and ⌘F do that when pressed twice. "Remove the
   background" said twice does not bring it back.
-- **A new picture costs cents, so the box says it first**: which model does it, and for how
-  much. It goes out with the next press.
+- **One press, also for a new picture.** The box once came back to say the price, with the
+  same words and the same button, and that looked like a mistake. Now the message says who does
+  it and for how much, while it works, with a Cancel. Only when something was hidden with the
+  same words does the box come back: somebody has to check that before a picture goes out.
 - **Hiding is not a job for a service.** "Hide private details" and the blur tool do it on the
   Mac, without sending anything.
 - **Not the model of macOS.** It was tried for the marks, and is too small for a full page: for
@@ -324,8 +326,7 @@ so does every drawing tablet (`PencilInput`). Fingers scroll and zoom, macOS doe
   newest of the usual kind, never a small or an expensive one. One that is gone is replaced
   and the message says so. A name can also be typed. What a model does not take (a shape, a
   size) is asked once more in the plainest way (`Frame.isPlain`), and that costs nothing.
-- **It goes out covered, and without the marks.** Arrows and text stay here and stay marks, and
-  the popover says that the service does not see them. An open crop box counts, and nothing
+- **It goes out covered, and without the marks.** Arrows and text stay here and stay marks. An open crop box counts, and nothing
   goes out while private details are still being looked for.
 - **Only what changed comes in** (`PictureMerge`). A service paints everything again, a little
   softer. So the answer is laid on the picture exactly, and what looks the same keeps its

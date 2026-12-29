@@ -930,8 +930,8 @@ final class EditorWindowController: NSWindowController {
 
     /// The service looks at the picture and says which tools and where, for less
     /// than a cent, and all of it is done here. When the picture itself should
-    /// change, that costs more: then the box says first who does it, and for how
-    /// much.
+    /// change, that goes on at once: a box that comes back with the same words looks
+    /// like a mistake. The message says who does it and for how much, with a Cancel.
     func ask(_ words: String) {
         guard goingOn == nil else { return }
         guard let kept = AIKey.shared.kept else { return state.asksForKey = true }
@@ -991,7 +991,7 @@ final class EditorWindowController: NSWindowController {
     /// `old` are the marks that the service was told about.
     private func carryOut(_ jobs: [MarkWords.Job], on picture: CGImage, _ old: [Annotation], _ words: String) {
         let wishes = jobs.filter { $0.step.kind == .picture }
-        guard wishes.isEmpty || wishes.count < jobs.count else { return offerPicture(words) }
+        guard wishes.isEmpty || wishes.count < jobs.count else { return changePicture(words) }
         var maker = MarkMaker(picture, canvas: canvasView, tools: tools)
         var undos = 0, said: [String] = [], part: CGRect?, later: [MarkWords.Step] = [], isComplete = true
         let background = state.background, padding = state.backgroundPadding
@@ -1061,14 +1061,26 @@ final class EditorWindowController: NSWindowController {
         // The rest of it needs a new picture.
         guard !wishes.isEmpty else { return }
         let rest = wishes.map(\.step.say).filter { !$0.isEmpty }
-        offerPicture(rest.isEmpty ? words : rest.joined(separator: ". "))
+        changePicture(rest.isEmpty ? words : rest.joined(separator: ". "), after: later)
     }
 
-    /// That costs more, so the box says first who does it, and for how much.
-    private func offerPicture(_ words: String) {
+    /// The words stay in the box until it worked, and "Try again" needs no second look.
+    private func changePicture(_ words: String, after steps: [MarkWords.Step] = []) {
         state.askWords = words
         state.pictureWords = words
-        if !state.askShown { askForChange() }
+        guard !steps.isEmpty else { return change(words) }
+        // What was just hidden is for the person to check before a picture goes out, and a
+        // translation is still being written.
+        guard steps.allSatisfy({ $0.kind == .cutout }) else {
+            if !state.askShown { askForChange() }
+            return
+        }
+        Task { [weak self] in
+            // The other task starts first, and then it is lifting.
+            repeat { try? await Task.sleep(for: .milliseconds(100)) } while self?.isLifting == true
+            guard let self, !hasLeft else { return }
+            change(words)
+        }
     }
 
     private func show(background step: MarkWords.Step) {
@@ -1124,7 +1136,8 @@ final class EditorWindowController: NSWindowController {
         let change = Change(image, words)
         goingOn = change
         state.isChanging = true
-        state.showToast(icon: EditorState.Toast.busy, "\(kept.service.name) is changing the picture\u{2026}", stays: true, action: .init(title: "Cancel") { [weak self] in
+        let price = AIPrices.shared.price(of: model, kept.service)
+        state.showToast(icon: EditorState.Toast.busy, price.map { "\(model.shortTitle) is changing the picture for about \($0)\u{2026}" } ?? "\(kept.service.name) is changing the picture\u{2026}", stays: true, action: .init(title: "Cancel") { [weak self] in
             guard self?.stopChange() == true else { return }
             self?.state.showToast(icon: "xmark.circle", "Canceled. \(kept.service.name) may still charge for it", seconds: 4)
         })

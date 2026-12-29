@@ -524,6 +524,46 @@
         }
       }
     },
+    "%@ is changing the picture for about %@…" : {
+      "localizations" : {
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ está alterando a imagem por cerca de %2$@…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ está cambiando la imagen por unos %2$@…"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ modifie l’image pour environ %2$@…"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ ändert das Bild für etwa %2$@ …"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@が約%2$@で画像を変更しています…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ 正在修改图片，约 %2$@…"
+          }
+        }
+      }
+    },
     "%@ is changing the picture…" : {
       "localizations" : {
         "pt-BR" : {

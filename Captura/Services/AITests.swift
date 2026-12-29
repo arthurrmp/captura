@@ -696,20 +696,32 @@ enum AITests {
         refuses = false
         clear()
 
-        // Not about marks: the box says who does it, and only then it is sent.
-        looks()
+        // Not about marks: it goes on with one press, and says who does it.
         plan(.picture, [])
+        let plans = json(["status": "completed", "steps": [["type": "model_output", "content": [["type": "text", "text": String(decoding: json(said), as: UTF8.self)]]]]])
+        nonisolated(unsafe) var asked: [String] = [], isBroke = true
+        Line.service = { _, body in
+            asked.append(body["model"] as? String ?? "")
+            guard asked.last?.contains("banana") == true else { return .init(body: plans) }
+            guard !isBroke else { return .init(status: 429, body: json(["error": ["message": "Rate limit reached", "code": "rate_limit_exceeded"]])) }
+            return .init(body: Self.picture(in: body).map { answer(painted($0, CGRect(x: 0.1, y: 0.7, width: 0.1, height: 0.1))) } ?? Data(), seconds: 0.4)
+        }
         state.hideToast()
         state.askWords = "remove the car"
         editor.ask(state.askWords)
-        await wait { state.askShown }
-        try? await Task.sleep(for: .seconds(0.3))
-        check("for a new picture the box says it first", state.askShown && state.pictureWords == "remove the car" && state.askWords == "remove the car" && !state.isChanging && Line.asked == 1, "\(Line.asked)")
-        Line.service = { _, _ in .init(status: 402, body: json(["error": ["status": "payment_required"]])) }
-        state.askShown = false
+        await wait { state.toast?.action?.title == "Try again" }
+        check("one press is enough for a new picture", asked == ["gemini-3-flash", "gemini-nano-banana-3"] && !state.askShown && !state.isChanging, "\(asked)")
+        check("when that fails the words are still there", state.toast?.message == "Google is busy" && state.askWords == "remove the car", state.toast?.message ?? "")
+        isBroke = false
+        let old = canvas.image
         editor.ask(state.askWords)
-        await wait { state.toast?.action?.title == "Set up payment" }
-        check("and the next press sends it", Line.asked == 2 && state.toast?.message == "Google needs a payment method", state.toast?.message ?? "")
+        let waiting = state.toast
+        check("the message says who does it and for how much", waiting?.message.hasPrefix("Nano Banana 3 is changing the picture for about ") == true && waiting?.message.contains("$0.") == true && waiting?.action?.title == "Cancel", waiting?.message ?? "")
+        await wait { !state.isChanging }
+        check("trying again needs no second look, and then it is changed", asked.count == 3 && asked.last == "gemini-nano-banana-3" && canvas.image !== old && state.askWords.isEmpty && state.toast?.message == "Changed", "\(asked) \(state.toast?.message ?? "")")
+        state.toast?.action?.run()
+        check("one undo brings the old picture back", canvas.image === old)
+        clear()
         looks()
         plan(.arrow, [0])
         editor.ask("an arrow on the car")
@@ -767,9 +779,9 @@ enum AITests {
         state.hideToast()
         state.askWords = "make it blue"
         editor.ask(state.askWords)
-        await wait { state.askShown }
-        check("and for a new picture the box says who does it", state.askShown && state.pictureWords == "make it blue" && !state.isChanging)
-        state.askShown = false
+        await wait { path != "/v1/responses" }
+        check("and a new picture is asked for with the same press", path == "/v1/images/edits" && !state.askShown, path)
+        await wait { !state.isChanging }
         AIKey.shared.remove()
         editor.window?.close()
     }
@@ -907,9 +919,12 @@ enum AITests {
         _ = await run(step(.copy))
         check("or all of it", Clipboard.pasteboard.string(forType: .string) == "Name 0\nName 1\nName 2")
 
+        // Several things, and one of them is a new picture. The answer here has none in it.
         new = await run(step(.arrow, [0]), step(.picture, ["say": "remove the car"]))
-        await wait { state.askShown }
-        check("only the rest is for a new picture", new.count == 1 && state.askShown && state.askWords == "remove the car" && state.pictureWords == "remove the car" && said == "1 arrow added", state.askWords)
+        check("only the rest is for a new picture, with the same press", new.count == 1 && !state.askShown && state.askWords == "remove the car" && (sent["model"] as? String)?.contains("banana") == true && said.hasPrefix("Google sent no picture back"), "\(sent["model"] ?? "") \(said)")
+        _ = await run(step(.hide), step(.picture, ["say": "remove the car"]))
+        await wait { said.contains("Please check") }
+        check("what was hidden can be checked before a picture goes out", state.askShown && state.askWords == "remove the car" && !state.isChanging && (sent["model"] as? String)?.contains("banana") == false, "\(sent["model"] ?? "") \(said)")
         state.askShown = false
         _ = await run(step(.arrow, [1]), step(.box))
         check("what is not found is said", said == "1 arrow added. Not everything was found", said)

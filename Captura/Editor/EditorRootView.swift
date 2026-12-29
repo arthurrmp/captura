@@ -162,8 +162,8 @@ final class EditorState: ObservableObject {
     /// The words stay until the change is there.
     @Published var askShown = false
     @Published var askWords = ""
-    /// The words that turned out to be for a new picture, not for marks: only
-    /// for those does the box say which model it is, and what it costs.
+    /// The words that turned out to be for a new picture, not for marks. When they are in
+    /// the box again, it says which model it is, and what it costs.
     @Published var pictureWords: String?
     @Published var asksForKey = false
     var onNewKey: () -> Void = {}
