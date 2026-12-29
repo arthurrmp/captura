@@ -29,6 +29,8 @@ if [[ "${1:-}" == "install" ]]; then
   pgrep -f "^/Applications/Captura.app/" >/dev/null && { echo "Captura is still open, nothing was installed"; exit 1; }
   rm -rf /Applications/Captura.app
   ditto "$APP" /Applications/Captura.app
+  # With the old date the Dock would keep showing the old icon.
+  touch /Applications/Captura.app
   open /Applications/Captura.app
   echo "Relaunched from /Applications/Captura.app"
 fi

@@ -48,6 +48,8 @@ xcodebuild -scheme Captura -configuration Release -derivedDataPath build/xc \
   -allowProvisioningUpdates -quiet ${UPDATE_FEED:+UPDATE_FEED="$UPDATE_FEED"} build
 APP="$WORK/Captura.app"
 ditto build/xc/Build/Products/Release/Captura.app "$APP"
+# With the old date the Dock would keep showing the old icon.
+touch "$APP"
 rm -f "$APP/Contents/embedded.provisionprofile"
 FEED="$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$APP/Contents/Info.plist")"
 
