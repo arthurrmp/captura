@@ -2384,6 +2384,9 @@ enum RegressionTests {
         check("only when somebody wants it", found(without) == nil && without != nil && found(none) == nil && none != nil)
         let far = await take(.region(SelectedRegion(localRect: NSRect(x: 400, y: 250, width: 200, height: 100), on: screen)))
         check("and not when it was somewhere else", far != nil && found(far) == nil)
+        let kinds = [CaptureTarget.region(area), .window(1), .screen(screen.displayID)]
+        check("after choosing an area or a window there is none", kinds.map { CaptureChoice.hasPointer($0, wasChosen: true, delay: 0) } == [false, false, true])
+        check("after a delay, and for the same area again, there is", kinds.allSatisfy { CaptureChoice.hasPointer($0, wasChosen: true, delay: 3) && CaptureChoice.hasPointer($0, wasChosen: false, delay: 0) })
         check("half of it at the edge", found(await take(.region(SelectedRegion(localRect: NSRect(x: 203, y: 250, width: 100, height: 100), on: screen)))) == CGRect(x: 0, y: 33, width: 5, height: 20))
     }
 

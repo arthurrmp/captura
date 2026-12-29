@@ -13263,6 +13263,46 @@
         }
       }
     },
+    "On the whole screen, and after a delay." : {
+      "localizations" : {
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Na tela inteira e depois do timer."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "En toda la pantalla y tras el temporizador."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sur tout l’écran et après un délai."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf dem ganzen Bildschirm und nach einer Verzögerung."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画面全体のとき、またはタイマーを使ったとき。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "截取整个屏幕时，以及使用延时后。"
+          }
+        }
+      }
+    },
     "One press starts both. Choose other keys, or turn off the macOS one." : {
       "localizations" : {
         "pt-BR" : {

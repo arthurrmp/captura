@@ -92,9 +92,10 @@ Never put squarish corners on a one-row glass bar.
 - **The screen stands still for a photo and for text.** The picture on the screen
   is the picture in the file. Only a clicked window is taken live and by itself,
   because something may cover it. Video and Scroll are live.
-- **The pointer in a picture is the one of the shortcut** (`ScreenPointer`), drawn by Captura:
-  macOS would add the cross that people choose with. It lies on the still screen, so they
-  see it before. Text is read without it.
+- **Nothing on the still screen looks like a second mouse.** People press the shortcut while
+  they move, so where the pointer was then means nothing. It is only in a picture where it
+  stands for something (`CaptureChoice.hasPointer`): the whole screen, the same area again,
+  and after a delay. Captura draws it (`ScreenPointer`): macOS would add the cross.
 - **The magnifier comes only with the arrow keys**, and the long crosshair lines
   leave while it is there. One thing replaces another.
 - **Under 4 points is a shaking hand, not a move.**

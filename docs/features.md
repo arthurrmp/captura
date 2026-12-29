@@ -10,7 +10,7 @@ The full list. For a short tour, see the [start page](../README.md).
 - A clicked window is taken by itself, as it is at that moment, also when something covers it
 - **Exact**: areas are whole pixels, and shadows between windows are in the picture like on the screen
 - **Hide desktop files**, if you like, in pictures and videos
-- **Show the pointer**, if you like: the picture has it where it was when you pressed the shortcut
+- **Show the pointer**, if you like: in pictures of the whole screen, and after a delay
 - **Scrolling capture**, select a region, scroll through the content (or let Captura scroll for you), and it becomes one tall image. Sticky headers appear exactly once. When the page stops matching it goes back a little by itself, and it always says where a picture ends
 - **Repeat last area**, instantly re-capture the previous selection, no UI
 - **Copy text from the screen**: a paragraph arrives as one line, tables paste into Numbers and Excel, and lists, code and commands keep their lines. Drag over a QR code and its link is copied

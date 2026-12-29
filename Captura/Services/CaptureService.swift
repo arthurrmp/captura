@@ -43,6 +43,10 @@ extension SelectedRegion {
 
 /// What was chosen, with everything that is only true at that moment.
 struct CaptureChoice {
+    /// Whether the mouse pointer says something in this picture. Right after choosing an
+    /// area or a window it is only where that ended.
+    static func hasPointer(_ target: CaptureTarget, wasChosen: Bool, delay: Int) -> Bool { target.isWholeScreen || !wasChosen || delay > 0 }
+
     var target: CaptureTarget
     /// The frozen screen the choice was made on. Nil: take it live.
     var still: CGImage?
@@ -50,8 +54,8 @@ struct CaptureChoice {
     var source: String?
     /// Option was held: the opposite of the shadow setting, for this one.
     var flipsShadow = false
-    /// The mouse pointer when the screen stood still. Nil: as it is when the picture is
-    /// taken.
+    /// The mouse pointer when the screen stood still, for the whole screen. Nil: as it is
+    /// when the picture is taken.
     var pointer: ScreenPointer?
 }
 

@@ -100,7 +100,6 @@ final class SelectionOverlayWindow {
                 pane.still?.remove()
                 pane.still = nil
             }
-            pane.still?.show(shownPointer)
             panes.append(pane)
         }
         previous?.close()
@@ -129,14 +128,10 @@ final class SelectionOverlayWindow {
 
     // MARK: - The frozen screen
 
-    /// Text is read without it.
-    private var shownPointer: ScreenPointer? { areaOnly ? nil : frozen?.pointer }
-
     private func freeze(_ id: CGDirectDisplayID, _ still: CGImage) {
         guard let index = panes.firstIndex(where: { $0.displayID == id }), panes[index].still == nil,
               let screen = NSScreen.screens.first(where: { $0.displayID == id }) else { return }
         let window = StillWindow(screen: screen)
-        window.show(shownPointer)
         window.show(still)
         panes[index].still = window
     }
@@ -162,7 +157,7 @@ final class SelectionOverlayWindow {
     }
 
     private func choose(_ target: CaptureTarget, on id: CGDirectDisplayID, source: String? = nil) {
-        end(CaptureChoice(target: target, still: frozen?.stills[id], source: source, pointer: frozen?.pointer))
+        end(CaptureChoice(target: target, still: frozen?.stills[id], source: source, pointer: target.isWholeScreen ? frozen?.pointer : nil))
     }
 
     private func end(_ choice: CaptureChoice?) { completion(choice) }

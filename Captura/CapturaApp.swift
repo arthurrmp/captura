@@ -549,16 +549,17 @@ final class AppState: ObservableObject {
     /// The shared end of every photo: remember the area for "repeat last",
     /// wait for the timer, capture, and hand off. No picture is a real failure
     /// here, the selection already happened.
-    private func take(_ choice: CaptureChoice) {
+    private func take(_ choice: CaptureChoice, wasChosen: Bool = false) {
         if case .region(let region) = choice.target { captureService.lastRegion = region }
+        let showsPointer = preferences.showsPointer && CaptureChoice.hasPointer(choice.target, wasChosen: wasChosen, delay: captureDelay)
         withDelay { [weak self] in
-            Task { await self?.takeNow(choice) }
+            Task { await self?.takeNow(choice, showsPointer: showsPointer) }
         }
     }
 
-    private func takeNow(_ choice: CaptureChoice) async {
+    private func takeNow(_ choice: CaptureChoice, showsPointer: Bool) async {
         if let capture = await captureService.capture(
-            choice, roundedCorners: preferences.roundedAreaCorners, shadow: preferences.includeWindowShadow, showsPointer: preferences.showsPointer
+            choice, roundedCorners: preferences.roundedAreaCorners, shadow: preferences.includeWindowShadow, showsPointer: showsPointer
         ) {
             handleCapture(capture)
         } else {
@@ -577,7 +578,7 @@ final class AppState: ObservableObject {
             captureService.selectPicture(freezes: captureDelay == 0, again: again) { [weak self] choice in
                 CaptureModePicker.hide()
                 guard let self, let choice else { return }
-                take(choice)
+                take(choice, wasChosen: true)
             }
             showModePicker(current: .photo)
         }
@@ -590,7 +591,7 @@ final class AppState: ObservableObject {
                 // The screen under the pointer, now.
                 let mouse = NSEvent.mouseLocation
                 guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main else { return }
-                Task { await self?.takeNow(CaptureChoice(target: .screen(screen.displayID))) }
+                Task { await self?.takeNow(CaptureChoice(target: .screen(screen.displayID)), showsPointer: self?.preferences.showsPointer == true) }
             }
         }
     }
