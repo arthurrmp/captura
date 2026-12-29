@@ -796,6 +796,16 @@ enum Gallery {
         await picture("6-credit")
         window.setContentSize(NSSize(width: 640, height: 440))
         await picture("7-small")
+        await AITests.setUp(.openAI)
+        look.askWords = ""
+        await wait(0.4)
+        editor.askForChange()
+        await picture("8-openai")
+        look.askShown = false
+        AITests.paintsButton()
+        await wait(0.4)
+        editor.change("Make the button green")
+        await picture("9-openai-waiting")
         editor.window?.close()
         for name in ["with", "without"] {
             if name == "without" { AIKey.shared.remove() }

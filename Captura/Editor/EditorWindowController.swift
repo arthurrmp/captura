@@ -976,6 +976,9 @@ final class EditorWindowController: NSWindowController {
             stopChange()
             state.hideToast()
             switch answer {
+            // Nobody has read the words: it may be an arrow that they want, and that must
+            // not become a new picture without a question.
+            case .success where model == nil && AIKey.shared.kept?.readers?.isEmpty == false: offerPicture(words)
             case .success(let jobs): carryOut(jobs, on: picture, marks, words)
             case .failure(let error):
                 let problem = error as? PictureAI.Problem ?? .other("")
@@ -1066,21 +1069,25 @@ final class EditorWindowController: NSWindowController {
 
     /// The words stay in the box until it worked, and "Try again" needs no second look.
     private func changePicture(_ words: String, after steps: [MarkWords.Step] = []) {
+        // What was just hidden is for the person to check before a picture goes out, and a
+        // translation is still being written.
+        guard steps.allSatisfy({ $0.kind == .cutout }) else { return offerPicture(words) }
         state.askWords = words
         state.pictureWords = words
         guard !steps.isEmpty else { return change(words) }
-        // What was just hidden is for the person to check before a picture goes out, and a
-        // translation is still being written.
-        guard steps.allSatisfy({ $0.kind == .cutout }) else {
-            if !state.askShown { askForChange() }
-            return
-        }
         Task { [weak self] in
             // The other task starts first, and then it is lifting.
             repeat { try? await Task.sleep(for: .milliseconds(100)) } while self?.isLifting == true
             guard let self, !hasLeft else { return }
             change(words)
         }
+    }
+
+    /// The box comes back with the model and the price, and the next press does it.
+    private func offerPicture(_ words: String) {
+        state.askWords = words
+        state.pictureWords = words
+        if !state.askShown { askForChange() }
     }
 
     private func show(background step: MarkWords.Step) {
@@ -1137,7 +1144,7 @@ final class EditorWindowController: NSWindowController {
         goingOn = change
         state.isChanging = true
         let price = AIPrices.shared.price(of: model, kept.service)
-        state.showToast(icon: EditorState.Toast.busy, price.map { "\(model.shortTitle) is changing the picture for about \($0)\u{2026}" } ?? "\(kept.service.name) is changing the picture\u{2026}", stays: true, action: .init(title: "Cancel") { [weak self] in
+        state.showToast(icon: EditorState.Toast.busy, price.map { "\(model.shortTitle) is changing the picture for about \($0)\u{2026}" } ?? "\(model.shortTitle) is changing the picture\u{2026}", stays: true, action: .init(title: "Cancel") { [weak self] in
             guard self?.stopChange() == true else { return }
             self?.state.showToast(icon: "xmark.circle", "Canceled. \(kept.service.name) may still charge for it", seconds: 4)
         })

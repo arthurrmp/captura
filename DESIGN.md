@@ -315,15 +315,19 @@ so does every drawing tablet (`PencilInput`). Fingers scroll and zoom, macOS doe
   background" said twice does not bring it back.
 - **One press, also for a new picture.** The box once came back to say the price, with the
   same words and the same button, and that looked like a mistake. Now the message says who does
-  it and for how much, while it works, with a Cancel. Only when something was hidden with the
-  same words does the box come back: somebody has to check that before a picture goes out.
+  it and for how much, while it works, with a Cancel. The box comes back only when something
+  was hidden or translated with the same words, which somebody has to check before a picture
+  goes out, and when no model could read the words: an arrow must not become a paid picture.
+- **A price from the first change on.** The list has a price per picture for Google, not for
+  OpenAI, so the first one there is an estimate (`AIPrices.Use.usual`), and after that the last change counts.
+  How much work a picture is, is always sent (`Model.quality`), or the price would be a guess.
 - **Hiding is not a job for a service.** "Hide private details" and the blur tool do it on the
   Mac, without sending anything.
 - **Not the model of macOS.** It was tried for the marks, and is too small for a full page: for
   an arrow on "each folder" it finds the word "Folder". Wrong marks are worse than none.
 - **No model has its name in the code.** They come and go every few months. The list comes from
   the service, again each time somebody is about to see it (`AIKey.look`). "Automatic" is the
-  newest of the usual kind, never a small or an expensive one. One that is gone is replaced
+  newest of the usual kind, never a small, a quick or an expensive one. One that is gone is replaced
   and the message says so. A name can also be typed. What a model does not take (a shape, a
   size) is asked once more in the plainest way (`Frame.isPlain`), and that costs nothing.
 - **It goes out covered, and without the marks.** Arrows and text stay here and stay marks. An open crop box counts, and nothing

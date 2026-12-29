@@ -42,10 +42,16 @@ enum PictureAI {
             title.matches(of: /\d+(\.\d+)*/).last.map { $0.output.0.split(separator: ".").compactMap { Int($0) } } ?? []
         }
         var idVersion: [Int] { id.firstMatch(of: /\d+(\.\d+)*/).map { $0.output.0.split(separator: ".").compactMap { Int($0) } } ?? [] }
+        /// "flare" is the quick one of OpenAI. The other costs the same and is better at
+        /// changing a picture, so it is also what OpenAI takes when nobody says a name.
         var isSpecial: Bool {
             let words = (id + " " + title).lowercased().split { !$0.isLetter }
-            return ["lite", "mini", "pro", "ultra", "max", "preview", "experimental", "exp"].contains { words.contains($0) }
+            return ["lite", "mini", "flare", "pro", "ultra", "max", "preview", "experimental", "exp"].contains { words.contains($0) }
         }
+        /// How much work a picture is, at OpenAI. When nobody says it, the service decides
+        /// that each time, and nobody knows the price before. What is "high" since 2.5 was
+        /// "medium" until then: the same work, and `AIPrices.Use.usual` is for that.
+        var quality: String { idVersion.lexicographicallyPrecedes([2, 5]) ? "medium" : "high" }
     }
 
     enum Problem: Error, Equatable {
@@ -121,7 +127,7 @@ enum PictureAI {
         ] : [
             "model": model, "store": false, "prompt": ask, "images": [["image_url": "data:\(sent.kind);base64,\(picture)"]],
             "size": "\(sent.frame.width)x\(sent.frame.height)", "output_format": "png",
-        ]
+        ].merging(sent.frame.isPlain ? [:] : ["quality": Model(id: model, title: "").quality]) { $1 }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let data = try await answer(to: request), made: String?, use: AIPrices.Use?
         if service == .google {

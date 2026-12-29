@@ -18,7 +18,14 @@ final class AIPrices: ObservableObject {
 
     /// What a change took, as the service counted it: the pictures and the words
     /// that it made, and those that it got.
-    struct Use: Codable, Equatable, Sendable { var picture = 0, words = 0, pictureIn = 0, wordsIn = 0 }
+    struct Use: Codable, Equatable, Sendable {
+        var picture = 0, words = 0, pictureIn = 0, wordsIn = 0
+
+        /// Of OpenAI, before anybody has changed a picture there: one of 1920 by 1248, in
+        /// `Model.quality`. What comes out is as OpenAI counts it: 48 by 31 parts, a little
+        /// more for a large one. What goes in is a guess, because OpenAI does not say it.
+        static let usual = Use(picture: 1_636, pictureIn: 2_340, wordsIn: 100)
+    }
 
     private struct Kept: Codable {
         var rates: [String: Rate] = [:], day = Date.distantPast
@@ -58,10 +65,8 @@ final class AIPrices: ObservableObject {
     /// In dollars. The last change says it best.
     func cost(of model: PictureAI.Model, _ service: PictureAI.Service) -> Double? {
         guard let rate = kept.rates[model.id] else { return nil }
-        // OpenAI decides for each picture how much work it is, so without any
-        // change there is nothing to say.
-        guard let use = kept.uses[model.id] ?? (service == .openAI ? kept.uses[service.rawValue] : nil) else {
-            return service == .openAI ? nil : model.hasOneSize ? rate.usual : rate.picture * 1680 // the 2K that Captura asks for
+        guard let use = kept.uses[model.id] ?? (service == .openAI ? kept.uses[service.rawValue] ?? .usual : nil) else {
+            return model.hasOneSize ? rate.usual : rate.picture * 1680 // the 2K that Captura asks for
         }
         return rate.picture * Double(use.picture) + rate.words * Double(use.words) + rate.pictureIn * Double(use.pictureIn) + rate.wordsIn * Double(use.wordsIn)
     }

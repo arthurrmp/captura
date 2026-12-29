@@ -139,7 +139,7 @@ enum AITests {
             ] + more).filter { $0["name"] as? String != gone }])
             : json(["data": ([
                 ["id": "gpt-6", "created": 9], ["id": "gpt-image-1", "created": 0, "shutdown_date": "2026-10-23"], ["id": "gpt-image-2.5-flare", "created": 1],
-                ["id": "gpt-image-2.6-sunburst", "created": 3], ["id": "gpt-image-2.6-sunburst-2026-10-01", "created": 3], ["id": "gpt-image-2.6-mini", "created": 4],
+                ["id": "gpt-image-2.6-sunburst", "created": 3], ["id": "gpt-image-2.6-sunburst-2026-10-01", "created": 3], ["id": "gpt-image-2.6-mini", "created": 4], ["id": "gpt-image-2.6-flare", "created": 5],
                 ["id": "gpt-6-luna", "created": 9], ["id": "gpt-6.1-luna", "created": 9], ["id": "gpt-6.1-terra", "created": 9], ["id": "gpt-6.1-terra-healthcare", "created": 9], ["id": "gpt-6.2-sol", "created": 9], ["id": "gpt-6.3-nobody-knows", "created": 9], ["id": "gpt-6.4-new", "created": 9],
             ] + more).filter { $0["id"] as? String != gone }])
     }
@@ -167,7 +167,7 @@ enum AITests {
         check("a wrong key does not replace a good one", problem == .wrongKey && still == googleKey && key.kept?.model.id == "gemini-3-pro-image")
         Line.service = { _, _ in .init(body: models(.openAI)) }
         try? await key.use(openAIKey, of: .openAI)
-        check("a key from the other service takes its place", key.kept?.service == .openAI && key.kept?.models.map(\.id) == ["gpt-image-2.6-mini", "gpt-image-2.6-sunburst", "gpt-image-2.5-flare"] && key.kept?.model.id == "gpt-image-2.6-sunburst" && key.choice == nil, "\(String(describing: key.kept))")
+        check("a key from the other service takes its place", key.kept?.service == .openAI && key.kept?.models.map(\.id) == ["gpt-image-2.6-flare", "gpt-image-2.6-mini", "gpt-image-2.6-sunburst", "gpt-image-2.5-flare"] && key.kept?.model.id == "gpt-image-2.6-sunburst" && key.choice == nil, "\(String(describing: key.kept))")
         await newModels()
         await prices()
         key.remove()
@@ -203,7 +203,8 @@ enum AITests {
         check("one that is not in the list has none", key.options.contains { $0.title == "Gemini 3.1 Flash Image (Nano Banana 2)" })
         check("the key does not go to the list", Line.priceRequest.map { !"\($0.allHTTPHeaderFields ?? [:])\($0.url!)".contains("AIza") && $0.value(forHTTPHeaderField: "Authorization") == nil } == true)
         let sunburst = PictureAI.Model(id: "gpt-image-2.6-sunburst", title: "GPT Image 2.6 Sunburst")
-        check("OpenAI has none before the first change", prices.price(of: sunburst, .openAI) == nil)
+        check("OpenAI has one before the first change, too", cents(sunburst.id, sunburst.title, .openAI) == 6.8, "\(cents(sunburst.id, sunburst.title, .openAI))")
+        check("the same work has another name in older models", sunburst.quality == "high" && PictureAI.Model(id: "gpt-image-2", title: "").quality == "medium" && PictureAI.Model(id: "gpt-image-3", title: "").quality == "high")
         prices.learn(.init(picture: 1756, pictureIn: 1000, wordsIn: 100), sunburst, .openAI)
         check("and after it what that did cost", cents(sunburst.id, sunburst.title, .openAI) == 6.1, "\(cents(sunburst.id, sunburst.title, .openAI))")
     }
@@ -454,7 +455,7 @@ enum AITests {
         state.askShown = false
         let before = canvas.image, count = canvas.annotations.count
         editor.change("Add a green box")
-        check("\(service): people see that it goes on, and can cancel", state.toast?.message == "\(service.name) is changing the picture\u{2026}" && state.toast?.action?.title == "Cancel")
+        check("\(service): people see that it goes on, and can cancel", state.toast?.message.hasPrefix("\(AIKey.shared.kept?.model.shortTitle ?? "?") is changing the picture") == true && state.toast?.action?.title == "Cancel", "\(state.toast?.message ?? "")")
         state.showToast(icon: "checkmark", "Something else", seconds: 0.05)
         await wait(1) { state.toast?.message != "Something else" }
         check("\(service): also after another message", state.toast?.action?.title == "Cancel")
@@ -755,7 +756,7 @@ enum AITests {
         Line.service = { request, body in
             guard request.httpMethod == "POST" else { return .init(body: models(.openAI)) }
             (path, sent) = (request.url!.path, body)
-            return .init(body: json(["status": "completed", "output": [["type": "reasoning", "content": []], ["type": "message", "content": [part]]]]))
+            return .init(body: json(["status": "completed", "output": [["type": "reasoning", "content": []], ["type": "message", "content": [part]]]]), seconds: path == "/v1/images/edits" ? 0.5 : 0)
         }
         func says(_ what: [String: Any]) { part = ["type": "output_text", "text": String(decoding: json(what), as: UTF8.self)] }
         says(["steps": [step(.arrow, [0, 1, 2])]])
@@ -781,7 +782,20 @@ enum AITests {
         editor.ask(state.askWords)
         await wait { path != "/v1/responses" }
         check("and a new picture is asked for with the same press", path == "/v1/images/edits" && !state.askShown, path)
+        check("from the better one of the newest, which says its price", sent["model"] as? String == "gpt-image-2.6-sunburst" && sent["quality"] as? String == "high" && state.toast?.message.hasPrefix("GPT Image 2.6 Sunburst is changing the picture for about ") == true, "\(sent["model"] ?? "") \(state.toast?.message ?? "")")
         await wait { !state.isChanging }
+        // Those that could read the words have no price, so nobody asks them.
+        Line.service = { request, _ in
+            if request.httpMethod == "POST" { path = "sent" }
+            return .init(body: json(["data": [["id": "gpt-6.4-new", "created": 9], ["id": "gpt-image-2.6-sunburst", "created": 3]]]))
+        }
+        try? await AIKey.shared.use(openAIKey, of: .openAI)
+        path = ""
+        state.hideToast()
+        editor.ask("arrow on each name")
+        await wait { state.askShown }
+        check("words that nobody has read cost nothing without a question", state.askShown && state.pictureWords == "arrow on each name" && !state.isChanging && path.isEmpty, path)
+        state.askShown = false
         AIKey.shared.remove()
         editor.window?.close()
     }
