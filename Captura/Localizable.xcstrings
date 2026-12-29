@@ -3724,46 +3724,6 @@
         }
       }
     },
-    "AI can draw on your picture or edit it." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "KI kann auf dem Bild zeichnen oder es bearbeiten."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La IA puede dibujar en la imagen o editarla."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L’IA peut dessiner sur l’image ou la modifier."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "AIは画像に書き込んだり、画像を編集したりできます。"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "A IA pode desenhar na imagem ou editá-la."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "AI 可以在图片上标注，也可以修改图片。"
-          }
-        }
-      }
-    },
     "AI model" : {
       "localizations" : {
         "pt-BR" : {
@@ -25366,6 +25326,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你可以在“系统设置”的“键盘”中重新打开 macOS 的快捷键。"
+          }
+        }
+      }
+    },
+    "You can use tools or edit the picture with %@. For example:" : {
+      "localizations" : {
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Você pode usar as ferramentas ou editar a imagem com o %@. Por exemplo:"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Puedes usar las herramientas o editar la imagen con %@. Por ejemplo:"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous pouvez utiliser les outils ou modifier l’image avec %@. Par exemple :"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du kannst die Werkzeuge verwenden oder das Bild mit %@ bearbeiten. Zum Beispiel:"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ツールを使ったり、%@で画像を編集したりできます。例:"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你可以使用工具，也可以用 %@ 修改图片。例如："
           }
         }
       }

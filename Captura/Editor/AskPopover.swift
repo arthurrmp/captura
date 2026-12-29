@@ -30,7 +30,7 @@ struct AskPopover: View {
                 .focused($isWriting)
                 .onSubmit(send)
                 .inkField()
-            if !knowsAsking, state.askWords.isEmpty { tip }
+            if !knowsAsking, state.askWords.isEmpty, let kept { tip(kept.model.shortTitle) }
             if isForPicture, state.hasMarks, let kept {
                 Text("\(kept.service.name) does not see your arrows and text.").font(.system(size: 12)).foregroundStyle(Design.quiet)
             }
@@ -49,10 +49,10 @@ struct AskPopover: View {
     }
 
     /// Until somebody closes it, and then never again.
-    private var tip: some View {
+    private func tip(_ model: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("AI can draw on your picture or edit it.")
+                Text("You can use tools or edit the picture with \(model). For example:")
                     .font(.system(size: 12)).foregroundStyle(Design.quietOnGlass).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 Button { withAnimation(.easeOut(duration: 0.15)) { knowsAsking = true } } label: {
