@@ -114,17 +114,18 @@ final class SelectionOverlayView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func resetCursorRects() {
-        addCursorRect(bounds, cursor: cursor)
+        if !selectionLocked { addCursorRect(bounds, cursor: paintsPointer ? .nothing : cursor) }
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window == nil { endGlide() }
         window?.makeFirstResponder(self)
 
         // Seed from the current pointer so the crosshair lines and cursor
         // appear the instant the overlay opens, before any mouse move.
         if let window {
-            mouseLocation = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            mouseLocation = place
             window.invalidateCursorRects(for: self)
             needsDisplay = true
         }
@@ -134,7 +135,7 @@ final class SelectionOverlayView: NSView {
         }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseMoved, .activeAlways, .inVisibleRect],
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -149,7 +150,12 @@ final class SelectionOverlayView: NSView {
     override func updateLayer() {
         // The flash plays by itself, and a picked window needs nothing.
         guard !selectionLocked else { return }
+        catchUp()
         layers.update(screen) { layers in
+            if paintsPointer, let mouseLocation, !isOverMessage {
+                // A drag can go on over the next screen: then it waits at the edge.
+                layers.reticle(cursor, at: NSPoint(x: min(max(mouseLocation.x, bounds.minX), bounds.maxX), y: min(max(mouseLocation.y, bounds.minY), bounds.maxY)))
+            }
             guard let rect = currentRect else { return showPointer(layers) }
             layers.dim(SelectionLayers.dark, around: rect)
             if aim == nil { layers.guides(for: rect) }
@@ -161,22 +167,122 @@ final class SelectionOverlayView: NSView {
 
     /// Before there is an area.
     private func showPointer(_ layers: SelectionLayers) {
-        if pointsAtWholeScreen {
-            layers.dim(0.1)
-            // Inside the screen, clear of the round corners of the glass.
-            return layers.viewfinder(around: bounds.insetBy(dx: 14, dy: 14), radius: 20)
-        }
-        let window = hoveredWindow
-        if let window {
-            layers.dim(aroundWindow: window.rect)
-            // A window that fills the screen: the frame stays inside the screen.
-            layers.viewfinder(around: window.rect.intersection(bounds.insetBy(dx: 6, dy: 6)), radius: SelectionLayers.windowRadius)
-        } else {
-            layers.dim(SelectionLayers.dark)
-        }
+        // Inside the screen, clear of the round corners of the glass.
+        let target: SelectionFocus.Target = pointsAtWholeScreen ? .screen(bounds.insetBy(dx: 14, dy: 14)) : hoveredWindow.map { .window($0.rect) } ?? .nothing
+        focus.aim(at: target, atOnce: reducesMotion || startsSettled)
+        startsSettled = false
+        glide()
+        layers.dim(aroundWindow: focus.rect, inside: focus.inside, outside: focus.outside)
+        // A window that fills the screen: the frame stays inside the screen.
+        layers.viewfinder(
+            around: focus.rect.intersection(bounds.insetBy(dx: 6, dy: 6)), radius: focus.isScreen ? 20 : SelectionLayers.windowRadius, share: focus.frame, dashShare: focus.dashes
+        )
         // The magnifier takes the place of the lines.
         if !isOverMessage, aim == nil, let mouseLocation { layers.crosshair(at: mouseLocation) }
     }
+
+    // MARK: - The light on what a click takes
+
+    private var focus = SelectionFocus()
+    /// The first light is there at once. Only a change glides.
+    var startsSettled = true
+    private var glideLink: CADisplayLink?
+    private var glideTime: CFTimeInterval = 0
+
+    /// Until the light is where it goes.
+    private func glide() {
+        guard !focus.isResting, window != nil else { return endGlide() }
+        guard glideLink == nil else { return }
+        let link = displayLink(target: self, selector: #selector(glideTick))
+        link.add(to: .main, forMode: .common)
+        glideLink = link
+        glideTime = CACurrentMediaTime()
+    }
+
+    @objc private func glideTick(_ link: CADisplayLink) {
+        guard currentRect == nil, !selectionLocked else { return endGlide() }
+        focus.go(max(0, link.targetTimestamp - glideTime))
+        glideTime = link.targetTimestamp
+        needsDisplay = true
+    }
+
+    func endGlide() {
+        glideLink?.invalidate()
+        glideLink = nil
+    }
+
+    // MARK: - The pointer
+
+    /// Where the mouse is now. Nil on another screen, and over the bar with the modes.
+    private var place: NSPoint? {
+        guard let window else { return nil }
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        return NSMouseInRect(point, bounds, false) && !isOverBar(point) ? point : nil
+    }
+
+    private func isOverBar(_ point: NSPoint) -> Bool {
+        window.map { CaptureModePicker.covers($0.convertPoint(toScreen: convert(point, to: nil))) } ?? false
+    }
+
+    /// The last event can be a little old already.
+    private func catchUp() {
+        guard Self.usesMouse, startPoint == nil, mouseLocation != nil else { return }
+        mouseLocation = place.map(settled)
+    }
+
+    /// Off in the first moment: the bar with the modes is made then, and a painted cross
+    /// would stand still.
+    var paintsPointer = true
+    func takePointer() {
+        guard !paintsPointer, !selectionLocked else { return }
+        paintsPointer = true
+        window?.invalidateCursorRects(for: self)
+        guard mouseLocation != nil else { return }
+        guard !Self.usesMouse || place != nil else { return leave() }
+        // First ours, then the other one goes: never none at all.
+        needsDisplay = true
+        displayIfNeeded()
+        CATransaction.flush()
+        if !isOverMessage { hidePointer() }
+    }
+
+    /// The pointer of macOS makes room for our own, which moves together with the lines.
+    private func hidePointer() {
+        if Self.usesMouse { (paintsPointer ? .nothing : cursor).set() }
+    }
+
+    /// The mouse is on another screen, or over the bar, which has the usual arrow.
+    private func leave() {
+        guard !selectionLocked, startPoint == nil else { return }
+        mouseLocation = nil
+        needsDisplay = true
+        if Self.usesMouse, CaptureModePicker.covers(NSEvent.mouseLocation) { NSCursor.arrow.set() }
+    }
+
+    /// Nothing here changes the pointer any more, also not an event that is still on its way.
+    func stop() {
+        selectionLocked = true
+        window?.invalidateCursorRects(for: self)
+        endGlide()
+    }
+
+    /// Never in a test: somebody is using that mouse.
+    private static var usesMouse: Bool {
+        #if DEBUG
+        !TestRun.isActive || isForReal
+        #else
+        true
+        #endif
+    }
+    #if DEBUG
+    static var isForReal = false
+    /// What is painted now, and where.
+    var testMouse: NSPoint? { mouseLocation }
+    #endif
+
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+
+    override func mouseExited(with event: NSEvent) { leave() }
 
     /// Says what the mouse does here, with a button for the whole screen.
     func showMessage(_ again: ShortcutAgain? = nil) {
@@ -215,10 +321,12 @@ final class SelectionOverlayView: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         guard !selectionLocked else { return }
-        mouseLocation = settled(convert(event.locationInWindow, from: nil))
+        let point = convert(event.locationInWindow, from: nil)
+        guard !isOverBar(point) else { return leave() }
+        mouseLocation = settled(point)
         // The overlay panel is non-activating, so Captura stays inactive and
-        // cursor rects aren't honored; re-assert the reticle on every move.
-        (isOverMessage ? NSCursor.arrow : cursor).set()
+        // cursor rects aren't honored; say it again on every move.
+        if isOverMessage { NSCursor.arrow.set() } else { hidePointer() }
         needsDisplay = true
     }
 
@@ -237,7 +345,9 @@ final class SelectionOverlayView: NSView {
     func externalDrag(_ phase: SelectionDragPhase, at point: NSPoint, modifiers: NSEvent.ModifierFlags) {
         guard !selectionLocked else { return }
         switch phase {
-        case .began: beginDrag(at: point, modifiers: modifiers)
+        case .began:
+            hidePointer()
+            beginDrag(at: point, modifiers: modifiers)
         case .moved: continueDrag(to: point, modifiers: modifiers)
         case .ended: finishDrag(canClick: false)
         }
@@ -335,7 +445,7 @@ final class SelectionOverlayView: NSView {
     }
 
     private func nudge(_ dx: CGFloat, _ dy: CGFloat, modifiers: NSEvent.ModifierFlags) {
-        guard let from = mouseLocation else { return }
+        guard let from = mouseLocation ?? place else { return }
         let step = rules.pixel * (modifiers.contains(.shift) ? 10 : 1), corner = rules.snapped(from)
         let point = rules.snapped(NSPoint(x: corner.x + dx * step, y: corner.y + dy * step))
         aim = point
@@ -520,6 +630,10 @@ final class SelectionOverlayView: NSView {
             animationTargetRect = nil
             message?.isHidden = false
             needsDisplay = true
+            if let mouseLocation, isOverBar(mouseLocation) {
+                startPoint = nil
+                leave()
+            }
             // A click, not a very thin drag: that picks the window.
             if canClick, !hasMoved, let window = hoveredWindow {
                 pick { onWindow?(window.id, modifiers.contains(.option)) }

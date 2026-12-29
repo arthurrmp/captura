@@ -6,8 +6,6 @@ enum CaptureTarget {
     case region(SelectedRegion)
     case window(CGWindowID)
     case screen(CGDirectDisplayID)
-
-    var isWholeScreen: Bool { if case .screen = self { true } else { false } }
 }
 
 enum RecordingQuality: String, CaseIterable, Identifiable {

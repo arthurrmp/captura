@@ -232,7 +232,10 @@ enum VideoEditTests {
             let marks = [40.0, 340.0].map { x in
                 VideoEdits.Mark(mark: AnnotationStore.encode(HighlightAnnotation(bounds: CGRect(x: x, y: 100, width: 200, height: 200), color: .init(srgbRed: 1, green: 0.8, blue: 0, alpha: 1)))!, time: nil)
             }
-            let shown = try await picture(try await render(pages, entry, VideoLook(edits: VideoEdits(marks: marks)), "dark"), at: 5)
+            let pointer = VideoEdits.Mark(mark: AnnotationStore.encode(PointerAnnotation(tip: CGPoint(x: 100, y: 380), shape: .arrow, size: 8))!, time: 3...8)
+            let made = try await render(pages, entry, VideoLook(edits: VideoEdits(marks: marks + [pointer])), "dark"), shown = try await picture(made, at: 5), early = try await picture(made, at: 1)
+            let body = [early, shown].map { ZoomTests.color($0, 226 / 1_200, 0.81) & 255 }
+            check("a pointer is in the film for its time", body[0] > 200 && body[1] < 45, "\(body)")
             // From the film itself. Not exact: it is mixed in the colors of the film.
             let bare = try await picture(pages, at: 5)
             func parts(_ image: CGImage, _ x: Double) -> [Double] {

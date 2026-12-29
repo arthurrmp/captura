@@ -6,6 +6,9 @@ extension RegressionTests {
     static func choosing() {
         piecesLookLikeOneDrawing()
         nothingLargeIsStored()
+        lightGlides()
+        linesAndCrossAreOne()
+        onePointer()
         for (width, height) in [(301, 1), (37, 255), (640, 257), (333, 2339)] {
             let raw = noise(width, height), whole = ImageEncoder.normalized(raw)
             check("a picture made in bands is the same", CaptureService.opaqueCopy(raw).map(pixels) == pixels(whole), "\(width)x\(height)")
@@ -127,6 +130,94 @@ extension RegressionTests {
                 NSColor.white.withAlphaComponent(0.5).setStroke()
                 lines.stroke()
             }
+        }
+    }
+
+    /// The light on the window that a click takes.
+    private static func lightGlides() {
+        let left = CGRect(x: 100, y: 100, width: 300, height: 400), right = CGRect(x: 900, y: 200, width: 500, height: 300)
+        /// Until it rests, at 120 pictures a second: how long, and how far it went at most.
+        func play(_ focus: inout SelectionFocus, _ look: (SelectionFocus) -> Void = { _ in }) -> Double {
+            for index in 0..<240 {
+                if focus.isResting { return Double(index) / 120 }
+                focus.go(1 / 120)
+                look(focus)
+            }
+            return 9
+        }
+        var focus = SelectionFocus()
+        check("it is dark before there is a window", focus.isResting && focus.frame == 0 && focus.inside == 0.3 && focus.outside == 0.3)
+        focus.aim(at: .window(left))
+        let first = play(&focus)
+        check("the light comes to a window", first < 0.7 && focus.rect == left && focus.frame == 1 && focus.dashes == 1 && focus.inside == 0, "\(first) s")
+        focus.aim(at: .window(right))
+        var near = 9.0, most = 0.0, isWhole = true, longest = 0.0, time = 0.0
+        let second = play(&focus) { now in
+            time += 1 / 120
+            let far = max(abs(now.rect.minX - right.minX), abs(now.rect.maxX - right.maxX))
+            if far < 24, near == 9 { near = time }
+            most = max(most, now.rect.maxX - right.maxX)
+            longest = max(longest, now.rect.width)
+            isWhole = isWhole && now.rect.width > 0 && now.rect.height > 0 && now.outside == 0.3 && now.inside == 0 && now.frame == 1
+        }
+        check("it glides to the next one, quickly", near < 0.3 && second < 0.7 && focus.rect == right, "near after \(near) s, still after \(second) s")
+        check("the edge in front leads, and goes only a little too far", longest > 530 && most > 0 && most < 30, "\(longest) wide on its way, \(most) too far")
+        check("nothing blinks on the way", isWhole)
+        // To another one before it is there.
+        focus.aim(at: .window(left))
+        for _ in 0..<8 { focus.go(1 / 120) }
+        let before = focus.rect
+        focus.aim(at: .window(right))
+        focus.go(1 / 1000)
+        check("somebody who changes the mind sees no jump", hypot(focus.rect.minX - before.minX, focus.rect.maxX - before.maxX) < 12)
+        _ = play(&focus)
+        focus.aim(at: .nothing)
+        _ = play(&focus)
+        check("and it goes away", focus.frame == 0 && focus.inside == 0.3 && focus.dashes == 0)
+        focus.aim(at: .window(left), atOnce: true)
+        check("less motion: it is there at once", focus.isResting && focus.rect == left && focus.frame == 1)
+    }
+
+    /// Which of the two pointers is there, and that none of it goes on afterwards.
+    private static func onePointer() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500), styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let view = SelectionOverlayView(frame: window.frame)
+        view.paintsPointer = false
+        window.contentView = view
+        func crosses() -> [CGRect] {
+            view.updateLayer()
+            return (view.layer?.sublayers?.first?.sublayers ?? []).filter { !$0.isHidden && $0.contents != nil && $0.frame.size == NSCursor.capture.image.size }.map(\.frame)
+        }
+        func move(_ x: CGFloat, _ y: CGFloat) {
+            NSEvent.mouseEvent(with: .mouseMoved, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0).map(view.mouseMoved)
+        }
+        move(300, 200)
+        check("until the bar is there, the cross is the one of macOS", crosses().isEmpty && view.testMouse == NSPoint(x: 300, y: 200))
+        view.takePointer()
+        check("then Captura paints it", crosses().count == 1)
+        view.externalDrag(.began, at: NSPoint(x: 700, y: 200), modifiers: [])
+        view.externalDrag(.moved, at: NSPoint(x: 900, y: 240), modifiers: [])
+        check("over the next screen it waits at the edge", crosses().count == 1 && crosses().allSatisfy { abs($0.midX - 800) < 1 && abs($0.midY - 240) < 1 }, "\(crosses())")
+        view.stop()
+        move(100, 100)
+        check("after Escape it does not follow any more", view.testMouse != NSPoint(x: 100, y: 100))
+        window.close()
+    }
+
+    /// The two lines and the cross between them are painted together.
+    private static func linesAndCrossAreOne() {
+        let layers = SelectionLayers()
+        for point in [CGPoint(x: 300, y: 200), CGPoint(x: 411.5, y: 99)] {
+            layers.update(.init(bounds: CGRect(x: 0, y: 0, width: 800, height: 500))) {
+                $0.reticle(.capture, at: point)
+                $0.crosshair(at: point)
+            }
+            let shown = (layers.root.sublayers ?? []).filter { !$0.isHidden }, cross = shown.first { $0.contents != nil }
+            let lines = shown.filter { $0.contents == nil }
+            check("the lines meet in the middle of the cross", cross.map { hypot($0.frame.midX - point.x, $0.frame.midY - point.y) < 0.5 } == true && !lines.isEmpty && lines.allSatisfy {
+                $0.frame.width < 1 ? abs($0.frame.midX - point.x) <= 0.5 : abs($0.frame.midY - point.y) <= 0.5
+            }, "\(String(describing: cross?.frame))")
         }
     }
 

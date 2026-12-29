@@ -306,7 +306,7 @@ final class RecordingEditor: ObservableObject {
     /// What a mark looks like on the line: as itself, so that its time is not taken
     /// for a cut, which is white. A dark color gets lighter, or nobody would see it.
     private static func color(_ mark: Annotation) -> NSColor {
-        guard !(mark is BlurAnnotation || mark is SpotlightAnnotation), let color = mark.color.withAlphaComponent(1).usingColorSpace(.sRGB) else { return NSColor(white: 0.62, alpha: 1) }
+        guard mark.takesColor, let color = mark.color.withAlphaComponent(1).usingColorSpace(.sRGB) else { return NSColor(white: 0.62, alpha: 1) }
         let light = 0.299 * color.redComponent + 0.587 * color.greenComponent + 0.114 * color.blueComponent
         return light < 0.35 ? color.blended(withFraction: 0.35 + (0.35 - light), of: .white) ?? color : color
     }

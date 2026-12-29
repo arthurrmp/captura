@@ -31,6 +31,7 @@ enum Gallery {
         if only.contains("real-keys") { return await realKeys(state) }
         if only.contains("real-clicks") { return await realClicks(state) }
         if only.contains("real-menu") { return await realMenu(state) }
+        if only.contains("real-lines") { return await realLines() }
         keepWindowsBehindTheDesktop()
         // Only by name, and then nothing else: the pictures of README.md.
         if only.contains("readme") {
@@ -103,6 +104,7 @@ enum Gallery {
         if wants("choose") { await choose(state) }
         if wants("modes") { await modes(state) }
         if wants("aim") { await aim() }
+        if wants("glide") { await glide() }
         if only.contains("freeze") { await freeze(state) }
         // Two halves that can run side by side.
         if wants("stage") {
@@ -111,10 +113,6 @@ enum Gallery {
                 let stage = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 574, height: 212), styleMask: .borderless, backing: .buffered, defer: false)
                 stage.contentView = view
                 await window("stage-\(name)", stage, settle: 1.3)
-                guard name == "window" else { continue }
-                state.preferences.showsPointer = true
-                await window("stage-pointer", stage, settle: 1)
-                state.preferences.showsPointer = false
             }
         }
         if wants("card-use") { await card(looks: false) }
@@ -132,6 +130,7 @@ enum Gallery {
         if only.contains("quit") || only.contains("quit-stuck") { await quit(state) }
         if wants("record") { await record(state) }
         if wants("lights") { await lights(state) }
+        if wants("pointer") { await pointer(state) }
         if wants("zoom") { await zoom(state) }
         if only.contains("record-use") { await recordingUse(state) }
         if wants("scroll") { await scroll() }
@@ -300,6 +299,70 @@ enum Gallery {
             await wait(0.4)
         }
         front?.activate()
+    }
+
+    /// The cross and its lines with the real mouse: macOS shows no pointer of its own, and
+    /// what is painted is where the mouse is. Only by name, and not while somebody uses the
+    /// Mac: it moves the pointer for a second, and puts it back.
+    private static func realLines() async {
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") { print("\(ok ? "PASS" : "FAIL") real lines: \(name) \(detail)") }
+        guard CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) >= 5 else { return print("SKIP real lines: someone is using the Mac") }
+        guard let screen = NSScreen.screens.first, let start = CGEvent(source: nil)?.location else { return }
+        SelectionOverlayView.isForReal = true
+        let service = CaptureService()
+        func open() {
+            service.selectPicture(freezes: false) { _ in }
+            CaptureModePicker.show(selected: .photo, canRecord: true, onSelect: { _ in }, onDrag: { _, _, _ in })
+        }
+        func move(_ place: CGPoint) { CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: place, mouseButton: .left)?.post(tap: .cghidEventTap) }
+        open()
+        func name(_ cursor: NSCursor?) -> String { cursor.map { "\($0.image.size) \($0.hotSpot)" } ?? "none" }
+        await wait(0.3)
+        check("no pointer before the first move", NSCursor.currentSystem?.image.size == NSCursor.nothing.image.size, name(NSCursor.currentSystem))
+        guard let view = NSApp.windows.lazy.compactMap({ $0.contentView as? SelectionOverlayView }).first(where: { $0.window?.frame == screen.frame }), let window = view.window else { return check("it is open", false) }
+        var far: [Double] = [], isHidden = true
+        for index in 0..<120 {
+            let place = CGPoint(x: 300 + Double(index) * 8, y: 300 + 150 * sin(Double(index) / 12))
+            move(place)
+            await wait(0.008)
+            let real = window.mouseLocationOutsideOfEventStream
+            if let painted = view.testMouse { far.append(hypot(painted.x - real.x, painted.y - real.y)) }
+            if index % 20 == 10 { isHidden = isHidden && NSCursor.currentSystem?.image.size == NSCursor.nothing.image.size }
+        }
+        let sorted = far.sorted()
+        check("no pointer while it moves", isHidden, name(NSCursor.currentSystem))
+        check("what is painted is where the mouse is", far.count > 100 && sorted[far.count / 2] < 9, "usual \(sorted.isEmpty ? -1 : sorted[far.count / 2]) points, worst \(sorted.last ?? -1), at 1000 points a second")
+        // With the pointer of macOS, if there is one.
+        let config = SCScreenshotConfiguration()
+        config.showsCursor = true
+        if let content = try? await SCShareableContent.current, let display = content.displays.first(where: { $0.displayID == screen.displayID }),
+           let shot = try? await SCScreenshotManager.captureScreenshot(contentFilter: SCContentFilter(display: display, excludingWindows: []), configuration: config).sdrImage {
+            let scale = Double(shot.width) / screen.frame.width, mouse = CGEvent(source: nil)!.location
+            if let piece = shot.cropping(to: CGRect(x: (mouse.x - 60) * scale, y: (mouse.y - 40) * scale, width: 120 * scale, height: 80 * scale)) {
+                try? NSBitmapImageRep(cgImage: piece).representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("real-lines.png"))
+            }
+        }
+        // Over the bar with the modes, also when another one was chosen there.
+        if let bar = NSApp.windows.first(where: CaptureModePicker.isBar)?.frame {
+            func isArrow() -> Bool { NSCursor.currentSystem?.image.size == NSCursor.arrow.image.size }
+            func painted() -> NSPoint? { NSApp.windows.lazy.compactMap { $0.contentView as? SelectionOverlayView }.first { $0.window?.frame == screen.frame }?.testMouse }
+            for step in 0...10 { move(CGPoint(x: bar.midX - 40 + Double(step) * 4, y: screen.frame.maxY - bar.midY)); await wait(0.02) }
+            check("over the bar there is the arrow, and no cross", isArrow() && painted() == nil, name(NSCursor.currentSystem))
+            service.dismissSelectionUI()
+            open()
+            await wait(0.4)
+            check("also after another mode was chosen", isArrow() && painted() == nil, name(NSCursor.currentSystem))
+            for step in 0...10 { move(CGPoint(x: bar.midX, y: screen.frame.maxY - bar.midY - Double(step) * 20)); await wait(0.02) }
+            check("beside it there is the cross again", NSCursor.currentSystem?.image.size == NSCursor.nothing.image.size && painted() != nil, name(NSCursor.currentSystem))
+        }
+        for step in 0..<10 { move(CGPoint(x: 500 + Double(step) * 5, y: 400)) }
+        service.dismissSelectionUI()
+        CaptureModePicker.hide()
+        for step in 10..<20 { move(CGPoint(x: 500 + Double(step) * 5, y: 400)) }
+        await wait(0.4)
+        check("the pointer is back", NSCursor.currentSystem?.image.size != NSCursor.nothing.image.size, name(NSCursor.currentSystem))
+        CGWarpMouseCursorPosition(start)
+        SelectionOverlayView.isForReal = false
     }
 
     /// How far the search sign is from the top of the menu.
@@ -1250,7 +1313,7 @@ enum Gallery {
             with: .mouseMoved, location: NSPoint(x: page.midX, y: page.minY + 90), modifierFlags: [], timestamp: 0,
             windowNumber: overlay.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0
         ).map(view.mouseMoved)
-        await wait(0.2)
+        await wait(0.7)
         await picture("choose-window", around: screen.frame)
         let top = screen.frame.height
         view.externalDrag(.began, at: NSPoint(x: 330, y: top - 230), modifiers: [])
@@ -1260,6 +1323,43 @@ enum Gallery {
         CaptureModePicker.hide()
         overlay.orderOut(nil)
         await wait(0.3)
+    }
+
+    /// The light on its way: out of nothing, to a window beside it, to a small one on
+    /// that, and away. One row for each, a picture every 50 ms.
+    private static func glide() async {
+        let size = CGSize(width: 900, height: 560), scale = 0.4, count = 8
+        let page = CGRect(x: 60, y: 90, width: 420, height: 330), note = CGRect(x: 560, y: 200, width: 280, height: 300), small = CGRect(x: 610, y: 260, width: 160, height: 120)
+        let still = wallpaper(size)
+        let sheet = SamplePicture.draw(NSSize(width: size.width * scale * Double(count), height: size.height * scale * 4)) { context in
+            var focus = SelectionFocus()
+            let layers = SelectionLayers()
+            for (row, target) in [SelectionFocus.Target.window(page), .window(note), .window(small), .nothing].enumerated() {
+                focus.aim(at: target)
+                for column in 0..<count {
+                    layers.update(.init(bounds: CGRect(origin: .zero, size: size))) {
+                        $0.dim(aroundWindow: focus.rect, inside: focus.inside, outside: focus.outside)
+                        $0.viewfinder(around: focus.rect.intersection(CGRect(origin: .zero, size: size).insetBy(dx: 6, dy: 6)), radius: SelectionLayers.windowRadius, share: focus.frame, dashShare: focus.dashes)
+                    }
+                    context.saveGState()
+                    context.scaleBy(x: scale, y: scale)
+                    context.translateBy(x: Double(column) * size.width, y: Double(3 - row) * size.height)
+                    still.draw(in: CGRect(origin: .zero, size: size))
+                    for window in [page, note, small] {
+                        NSColor.white.setFill()
+                        NSBezierPath(roundedRect: window, xRadius: 16, yRadius: 16).fill()
+                        NSColor.black.withAlphaComponent(0.15).setStroke()
+                        NSBezierPath(roundedRect: window, xRadius: 16, yRadius: 16).stroke()
+                    }
+                    layers.root.render(in: context)
+                    context.restoreGState()
+                    for _ in 0..<6 { focus.go(0.05 / 6) }
+                }
+                for _ in 0..<120 { focus.go(1 / 120) }
+            }
+        }
+        guard let image = sheet.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("glide.png"))
     }
 
     /// The arrow keys and their magnifier, before and during a drag.
@@ -3199,6 +3299,32 @@ enum Gallery {
             if let drawn = renderer.cgImage { try? ImageEncoder.losslessPNG(for: drawn, pointSize: CGSize(width: drawn.width / 2, height: drawn.height / 2))?.write(to: folder.appendingPathComponent("lights-bar\(isForVideo ? "-video" : "").png")) }
         }
         window.close()
+    }
+
+    /// "Click here", in the editor.
+    private static func pointer(_ state: AppState) async {
+        let editor = EditorWindowController(image: SamplePicture.page, ocrService: OCRService(), preferences: state.preferences, copiesOnOpen: false)
+        guard let window = editor.window else { return }
+        window.setContentSize(NSSize(width: 1080, height: 700))
+        editor.showWindow(nil)
+        await wait(0.8)
+        let canvas = editor.testCanvas, size = canvas.image.size
+        editor.testState.tool = .annotate(.pointer)
+        canvas.addAnnotations([
+            PointerAnnotation(tip: CGPoint(x: size.width * 0.3, y: size.height * 0.24), shape: .arrow, size: PointerAnnotation.usual * canvas.markScale),
+            PointerAnnotation(tip: CGPoint(x: size.width * 0.62, y: size.height * 0.5), shape: .hand, size: PointerAnnotation.usual * canvas.markScale),
+            PointerAnnotation(tip: CGPoint(x: size.width - 12, y: size.height * 0.8), shape: .arrow, size: PointerAnnotation.usual * canvas.markScale),
+            PointerAnnotation(tip: CGPoint(x: size.width * 0.8, y: size.height * 0.45), shape: .hand, size: 6 * canvas.markScale),
+        ])
+        await picture("pointer-editor", around: window.frame.insetBy(dx: -40, dy: -40))
+        canvas.annotations.last?.isSelected = true
+        canvas.onSelectionChanged?()
+        canvas.needsDisplay = true
+        await wait(0.4)
+        await picture("pointer-selected", around: window.frame.insetBy(dx: -40, dy: -40))
+        if let data = ImageEncoder.losslessPNG(for: canvas.renderFinalImage().cgImage(forProposedRect: nil, context: nil, hints: nil)!, pointSize: size) { try? data.write(to: folder.appendingPathComponent("pointer-file.png")) }
+        window.close()
+        for shape in PointerAnnotation.Shape.allCases { await self.window("pointer-popover-\(shape.rawValue)", panel(PointerPopover(selection: .constant(shape)), radius: 14)) }
     }
 
     private static func videoPerson(_ state: AppState) async {

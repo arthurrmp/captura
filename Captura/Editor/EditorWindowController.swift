@@ -943,8 +943,8 @@ final class EditorWindowController: NSWindowController {
         guard let reading = readForMarks() else { return }
         let request = Change(canvasView.image, words), picture = reading.page.picture, whole = canvasView.image.size
         let marks = canvasView.reachable.filter { !($0 is TranslationPatchAnnotation) }, names = marks.map { mark in
-            let isBlur = (mark as? BlurAnnotation)?.isSolid == false
-            return PictureAI.mark(isBlur ? "blur" : mark is BlurAnnotation ? "cover" : mark.tool?.rawValue ?? "mark", isBlur ? nil : .init(closestTo: mark.color),
+            let isBlur = (mark as? BlurAnnotation)?.isSolid == false, isHand = (mark as? PointerAnnotation)?.shape == .hand
+            return PictureAI.mark(isBlur ? "blur" : isHand ? "hand" : mark is BlurAnnotation ? "cover" : mark.tool?.rawValue ?? "mark", isBlur || !(mark is BlurAnnotation || mark.takesColor) ? nil : .init(closestTo: mark.color),
                                   at: CGPoint(x: mark.bounds.midX / whole.width, y: 1 - mark.bounds.midY / whole.height), isSelected: mark.isSelected)
         }
         // It may have failed, and then the next one reads again.

@@ -17,6 +17,7 @@ final class EditorCanvasView: NSView {
     var currentArrowHeadLength: CGFloat = 18
     /// `.clear` blurs, any other color is a solid cover.
     var currentCoverColor: NSColor = .clear
+    var currentPointer = PointerAnnotation.Shape.arrow
 
     /// Export background drawn live around the capture, so the editor matches
     /// what a copy/save produces. `.none` keeps the classic edge-to-edge view.
@@ -221,7 +222,10 @@ final class EditorCanvasView: NSView {
     private var dragOffset: CGSize = .zero
     private var tempAnnotation: Annotation?
     /// Number badge being placed; dragging pulls out its leader-line tail.
-    private var pendingNumber: NumberAnnotation?
+    /// A number or a pointer that is there since the button went down.
+    private var placed: Annotation?
+    /// Of the pointer whose corner is pulled.
+    private var sizeBefore: CGFloat = 1
     /// The mark under a press that is not yet a click or a drag.
     private var pressedMark: Annotation?
     /// Where the pen went. With Shift the line is straight from `straightFrom` on.
@@ -327,6 +331,7 @@ final class EditorCanvasView: NSView {
         ResizeHandle.unit = controlUnit
         // The tip of a pen covers what it is about to take hold of.
         ResizeHandle.reach = pen.isNear ? 1.6 : 1
+        ResizeHandle.room = isOverFilm ? imageRect : .infinite
     }
 
     private func hasHandles(_ mark: Annotation) -> Bool { mark.isSelected || focus.contains { $0 === mark } || !isOverFilm && !madeWithWords.contains(mark.id) }
@@ -349,14 +354,14 @@ final class EditorCanvasView: NSView {
             return true
         }
         guard dragStart != nil || cropDrag != nil else { return false }
-        if let number = pendingNumber {
-            annotations.removeAll { $0 === number }
+        if let placed {
+            annotations.removeAll { $0 === placed }
             undoActions.removeLast()
             onAnnotationsChanged?()
         }
         pendingGeometryRestore?()
         if cropDrag != nil { cropRect = cropRectBefore }
-        (tempAnnotation, pendingNumber, pressedMark, activeAnnotation, activeHandle) = (nil, nil, nil, nil, nil)
+        (tempAnnotation, placed, pressedMark, activeAnnotation, activeHandle) = (nil, nil, nil, nil, nil)
         (pendingGeometryRestore, dragStart, cropDrag, cropDragBaseRect) = (nil, nil, nil, nil)
         didDragSelection = false
         endStroke()
@@ -598,7 +603,7 @@ final class EditorCanvasView: NSView {
         let picture = pictureRect, scale = pixelScale
         var rect = picture
         for mark in annotations + (includeTemp ? [unfinished].compactMap { $0 } : [])
-        where !mark.staysInPicture && !isCut(mark) {
+        where !mark.endsAtEdge && !isCut(mark) {
             rect = rect.union(ink(of: mark))
         }
         guard rect != picture else { return picture }
@@ -1266,7 +1271,7 @@ final class EditorCanvasView: NSView {
     }
 
     private func paint(_ mark: Annotation, in ctx: CGContext) {
-        guard mark.staysInPicture else { return mark.draw(in: ctx, imageSize: image.size) }
+        guard mark.endsAtEdge else { return mark.draw(in: ctx, imageSize: image.size) }
         inPicture(ctx) {
             if let highlight = mark as? HighlightAnnotation { return highlight.draw(in: ctx, isOnDark: isOnDark(highlight)) }
             guard let glass = mark as? MagnifierAnnotation else { return mark.draw(in: ctx, imageSize: image.size) }
@@ -1972,7 +1977,9 @@ final class EditorCanvasView: NSView {
     /// it is larger than the room are left free (clamping would invert and
     /// force movement).
     private func clampedMoveDelta(_ delta: CGSize, for mark: Annotation) -> CGSize {
-        let rect = (mark as? MagnifierAnnotation)?.outline ?? mark.bounds, room = room(for: mark)
+        // Only the tip of a pointer has to be in the picture.
+        let tip = (mark as? PointerAnnotation).map { CGRect(origin: $0.tip, size: .zero) }
+        let rect = tip ?? (mark as? MagnifierAnnotation)?.outline ?? mark.bounds, room = tip?.union(imageRect) ?? room(for: mark)
         var dx = delta.width
         var dy = delta.height
         if rect.width <= room.width {
@@ -1989,6 +1996,12 @@ final class EditorCanvasView: NSView {
         let shift = modifiers.contains(.shift)
 
         if let handle = activeHandle {
+            if let pointer = annotation as? PointerAnnotation {
+                if !didDragSelection { sizeBefore = pointer.size }
+                pointer.pull(from: start, to: point, before: sizeBefore)
+                didDragSelection = true
+                return
+            }
             // Handles follow the cursor, but never past the edge.
             let room = room(for: annotation)
             let target = clamped(point, to: room)
@@ -2744,7 +2757,8 @@ final class EditorCanvasView: NSView {
         if grabAnnotation(at: point, onlySelected: drawsByDragging) { return }
 
         dragStart = point
-        pressedMark = drawsByDragging ? reachable.last { ($0 as? PenAnnotation).map { $0.hitTest(point) && (tool != .pen || $0.isOnInk(point)) } ?? $0.hitTest(point) } : nil
+        // A pointer is always put on something: only another one is meant by the click.
+        pressedMark = drawsByDragging ? reachable.last { (tool != .pointer || $0 is PointerAnnotation) && (($0 as? PenAnnotation).map { $0.hitTest(point) && (tool != .pen || $0.isOnInk(point)) } ?? $0.hitTest(point)) } : nil
         // A drag shows which of the two it is.
         guard pressedMark == nil else { return }
         // This click was for ending something: no new text, and no dot.
@@ -2779,7 +2793,14 @@ final class EditorCanvasView: NSView {
                 size: 28 * markScale
             )
             addAnnotation(annotation)
-            pendingNumber = annotation
+            placed = annotation
+            needsDisplay = true
+        case .pointer:
+            // As large as the last one in this picture.
+            let last = annotations.last { $0 is PointerAnnotation } as? PointerAnnotation
+            let annotation = PointerAnnotation(tip: clamped(point, to: imageRect), shape: currentPointer, size: last?.size ?? PointerAnnotation.usual * markScale)
+            addAnnotation(annotation)
+            placed = annotation
             needsDisplay = true
         case .pen:
             (penPoints, penForces) = ([point], [pen.force])
@@ -2852,9 +2873,11 @@ final class EditorCanvasView: NSView {
         case .number:
             // It always points at something: a circle on that place would hide
             // it, and a hand always moves a little while it clicks.
-            guard let number = pendingNumber, let target = number.tailPoint else { break }
+            guard let number = placed as? NumberAnnotation, let target = number.tailPoint else { break }
             let isAside = hypot(point.x - target.x, point.y - target.y) > max(number.badgeRect.width / 2 + 8 * markScale, 4 * screenPoint)
             number.moveBadge(to: isAside ? point : numberBadgeCenter(for: target, of: number))
+        case .pointer:
+            (placed as? PointerAnnotation)?.point(at: clamped(point, to: imageRect))
         case .text, .pen:
             break
         }
@@ -3100,7 +3123,7 @@ final class EditorCanvasView: NSView {
     }
 
     private func handleToolMouseUp(tool: AnnotationTool, at point: CGPoint) {
-        pendingNumber = nil
+        placed = nil
         if let pressedMark {
             self.pressedMark = nil
             deselectAll()
@@ -3451,6 +3474,7 @@ final class EditorCanvasView: NSView {
 
     /// Another color or size for marks that somebody named in words. One undo.
     func restyle(_ marks: [Annotation], color: NSColor?, by factor: CGFloat) -> Bool {
+        let marks = factor == 1 ? marks.filter { $0 is BlurAnnotation || $0.takesColor } : marks
         guard !marks.isEmpty, color != nil || factor != 1 else { return false }
         func looks() -> [() -> Void] {
             marks.map { mark in
@@ -3469,6 +3493,7 @@ final class EditorCanvasView: NSView {
                 text.updateSize()
                 text.bounds.origin.y = top - text.bounds.height
             case let badge as NumberAnnotation: badge.grow(by: factor)
+            case let pointer as PointerAnnotation: pointer.grow(by: factor)
             case let glass as MagnifierAnnotation:
                 glass.room = imageRect
                 glass.grow(by: factor)
@@ -3492,7 +3517,7 @@ final class EditorCanvasView: NSView {
             needsDisplay = true
             return
         }
-        restyle("color", selectedAnnotations.filter { !($0 is BlurAnnotation || $0 is SpotlightAnnotation) }, to: color,
+        restyle("color", selectedAnnotations.filter(\.takesColor), to: color,
                 get: { $0.color }, set: { $0.color = $1 })
     }
 
@@ -3500,6 +3525,11 @@ final class EditorCanvasView: NSView {
     func applyCoverToSelection(_ color: NSColor) {
         restyle("cover", selectedAnnotations.filter { $0 is BlurAnnotation }, to: color,
                 get: { $0.color }, set: { $0.color = $1 })
+    }
+
+    func applyPointerToSelection(_ shape: PointerAnnotation.Shape) {
+        restyle("pointer", selectedAnnotations.filter { $0 is PointerAnnotation }, to: shape,
+                get: { ($0 as? PointerAnnotation)?.shape ?? shape }, set: { ($0 as? PointerAnnotation)?.shape = $1 })
     }
 
     func applyStrokeWidthToSelection(_ width: CGFloat) {

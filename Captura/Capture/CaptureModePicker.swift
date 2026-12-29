@@ -75,6 +75,9 @@ final class CaptureModePicker {
         shortcut = nil
     }
 
+    /// The bar lies over what people choose from.
+    static func covers(_ point: NSPoint) -> Bool { current?.panel?.frame.contains(point) ?? false }
+
     /// The shortcut used last while choosing. Nil after the menu.
     static var shortcut: KeyPath<Preferences, HotkeyCombo?>?
 
@@ -174,6 +177,8 @@ final class CaptureModePicker {
     /// back to resting translucency when left alone.
     fileprivate static func setBarHovered(_ hovered: Bool) {
         current?.setPanelAlpha(hovered ? 1 : restingAlpha)
+        // Below it there is none: Captura paints a cross there.
+        if hovered, NSEvent.pressedMouseButtons == 0 { NSCursor.arrow.set() }
     }
 
     /// A drag that started on a bar segment: fade the bar while it lives and
@@ -340,10 +345,6 @@ private struct SegmentButton: View {
         )
         .onHover { inside in
             hovering = inside
-            // The overlay underneath pushed a crosshair cursor; give the
-            // picker a normal arrow while the pointer is over it (the
-            // overlay re-asserts its cursor on the next move outside).
-            if inside { NSCursor.arrow.set() }
         }
     }
 }

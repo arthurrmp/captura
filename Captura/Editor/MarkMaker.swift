@@ -68,6 +68,8 @@ struct MarkMaker {
             new = [PenAnnotation(points: path, color: look.color, strokeWidth: look.width)]
         } else if step.kind == .text, targets.isEmpty, let middle = path.first {
             new = text(step, around: middle)
+        } else if [.pointer, .hand].contains(step.kind), targets.isEmpty, let tip = path.first {
+            new = [pointer(step, at: tip)]
         } else {
             // It said where in another way.
             if targets.isEmpty, path.count > 1 {
@@ -96,6 +98,10 @@ struct MarkMaker {
         let look = look(step, step.kind == .arrow ? .arrow : .line, at: [CGRect(around: [start, end]).insetBy(dx: -2 * scale, dy: -2 * scale)])
         guard step.kind == .arrow else { return LineAnnotation(start: start, end: end, color: look.color, strokeWidth: look.width) }
         return ArrowAnnotation(start: start, end: end, color: look.color, strokeWidth: look.width, headLength: head(step))
+    }
+
+    private func pointer(_ step: MarkWords.Step, at tip: CGPoint, by factor: CGFloat = 1) -> PointerAnnotation {
+        PointerAnnotation(tip: tip, shape: step.kind == .hand ? .hand : .arrow, size: PointerAnnotation.usual * scale * factor * (step.size == .large ? 1.8 : step.size == .small ? 0.6 : 1))
     }
 
     private func head(_ step: MarkWords.Step) -> CGFloat { 18 * scale * (step.size == .large ? 1.5 : step.size == .small ? 0.75 : 1) }
@@ -201,6 +207,16 @@ struct MarkMaker {
             let look = look(step, .number, at: badges.map { CGRect(origin: $0.center, size: .zero).insetBy(dx: -$0.size / 2, dy: -$0.size / 2) })
             number += badges.count
             return badges.enumerated().map { NumberAnnotation(target: $1.target, badgeCenter: $1.center, number: first + $0, color: look.color, size: $1.size * larger) }
+        case .pointer, .hand:
+            let areas = things.map(\.area), usual = pointer(step, at: .zero).bounds.height
+            // In a tight list it would lie on the next row too.
+            let rows = areas.map(\.midY).sorted(), gap = zip(rows, rows.dropFirst()).map { $1 - $0 }.filter { $0 > scale }.min() ?? .infinity
+            return things.map { area, isButton -> Annotation in
+                // Beside the words, but on the button, and in the middle of a picture.
+                let isLarge = min(area.width, area.height) > 60 * scale, aside = min(area.width / 2, area.height * (isButton ? 0.5 : 0.15))
+                let tip = isLarge ? CGPoint(x: area.midX, y: area.midY) : CGPoint(x: area.maxX - aside, y: area.minY + area.height * (isButton ? 0.4 : 0.25))
+                return pointer(step, at: tip, by: min(1, max(0.6, 1.2 * gap / usual)))
+            }
         case .pen, .crop, .background, .cutout, .hide, .translate, .copy, .restyle, .delete, .picture:
             return []
         }

@@ -33,7 +33,6 @@ enum RegressionTests {
             }),
             ("ways-out", {
                 secondDisplay()
-                await pointer()
                 await waysOut(preferences)
                 await copyOnClose(preferences)
                 await together(preferences)
@@ -2234,9 +2233,89 @@ enum RegressionTests {
         remembering(preferences, open)
         await numbersAndText(open)
         await lights(open)
+        pointers(preferences, open)
         keysInTheEditor(open)
         spoken(open)
         check("less motion means only a fade", EditorState.Toast.slide(reducesMotion: true) == 0 && EditorState.Toast.slide(reducesMotion: false) != 0)
+        preferences.toolStyles = [:]
+    }
+
+    /// "Click here", with the pointer of a Mac.
+    private static func pointers(_ preferences: Preferences, _ open: (NSImage?, URL?) -> EditorWindowController) {
+        preferences.toolStyles = [:]
+        let editor = open(nil, nil), canvas = editor.testCanvas, state = editor.testState, picture = canvas.image.size
+        func all() -> [PointerAnnotation] { canvas.annotations.compactMap { $0 as? PointerAnnotation } }
+        let red = state.color
+        check("K is the pointer", editor.testKey(key("k", kVK_ANSI_K)) && state.tool == .annotate(.pointer) && state.showsPointer && state.pointer == .arrow && !state.showsCover)
+        draw(editor, [CGPoint(x: 150, y: 150)])
+        check("a click puts its tip there", all().map(\.tip) == [CGPoint(x: 150, y: 150)] && all()[0].size == PointerAnnotation.usual * canvas.markScale, "\(all().map(\.tip))")
+        let taken = pixels(cgImage(canvas.renderFinalImage())), wide = cgImage(canvas.renderFinalImage()).width, scale = CGFloat(wide) / picture.width
+        func dark(_ x: CGFloat, _ y: CGFloat) -> Bool { taken[(Int((picture.height - y) * scale) * wide + Int(x * scale)) * 4] < 40 }
+        check("it is black just beside the tip, and not on the other side of it", dark(152, 145) && !dark(144, 155))
+        canvas.performUndo()
+        draw(editor, [CGPoint(x: 150, y: 150), CGPoint(x: 170, y: 160), CGPoint(x: 210, y: 180)])
+        check("a drag carries it, and it is one step", all().map(\.tip) == [CGPoint(x: 210, y: 180)] && canvas.undoActions.count == 1)
+        draw(editor, [CGPoint(x: 214, y: 170)])
+        check("a click on it selects it", all().count == 1 && all()[0].isSelected && state.showsPointer)
+
+        // Its end, away from the tip.
+        let mark = all()[0], before = mark.bounds, spot = mark.handleSpots[0], end = CGPoint(x: spot.midX, y: spot.midY)
+        /// The hand on the way from the tip to the end, as many times as far.
+        func at(_ far: CGFloat) -> CGPoint { CGPoint(x: 210 + (end.x - 210) * far, y: 180 + (end.y - 180) * far) }
+        draw(editor, [end, at(0.5), at(0.01), at(0.02), at(1)])
+        check("past the smallest size and back, it is as before", abs(mark.bounds.width - before.width) < 0.01, "\(before) \(mark.bounds)")
+        canvas.performUndo()
+        draw(editor, [end, at(1.3), at(2)])
+        check("its end makes it larger, and the tip stays", mark.tip == CGPoint(x: 210, y: 180) && mark.bounds.width > before.width * 1.8 && abs(mark.bounds.width / mark.bounds.height - before.width / before.height) < 0.01, "\(before) \(mark.bounds)")
+        state.pointer = .hand
+        check("the hand is chosen for it", mark.shape == .hand && mark.tip == CGPoint(x: 210, y: 180))
+        canvas.performUndo()
+        check("undo brings the arrow back, and the bar shows it", mark.shape == .arrow && state.pointer == .arrow)
+        state.pointer = .hand
+        check("then the hand can be chosen again", mark.shape == .hand)
+        canvas.performUndo()
+        canvas.performRedo()
+        canvas.applyColorToSelection(.systemGreen)
+        check("it has no color", canvas.undoActions.count == 3)
+        canvas.deselectAll()
+        check("the colors of the other tools stay", state.color == red)
+
+        // In a film nobody can take hold of what is beside it.
+        let hanging = PointerAnnotation(tip: CGPoint(x: 470, y: 30), shape: .arrow, size: 5)
+        hanging.isSelected = true
+        ResizeHandle.room = CGRect(x: 0, y: 0, width: 500, height: 300)
+        let left = hanging.handleSpots[0], hold = CGPoint(x: left.midX, y: left.midY)
+        check("cut off by the edge of a film, its handle is still in the film", ResizeHandle.room.contains(left) && hanging.handleAtPoint(hold) != nil, "\(left)")
+        hanging.pull(from: hold, to: CGPoint(x: 470 + (hold.x - 470) * 2, y: 30 + (hold.y - 30) * 2), before: 5)
+        check("and it can be made larger", abs(hanging.size - 10) < 0.01 && hanging.tip == CGPoint(x: 470, y: 30), "\(hanging.size)")
+        ResizeHandle.room = .infinite
+
+        // On something that would be selected with another tool.
+        canvas.addAnnotation(HighlightAnnotation(bounds: CGRect(x: 300, y: 100, width: 100, height: 60), color: .systemYellow))
+        canvas.addAnnotation(EllipseAnnotation(bounds: CGRect(x: 300, y: 200, width: 100, height: 60), color: .systemRed, strokeWidth: 3))
+        draw(editor, [CGPoint(x: 340, y: 130)])
+        draw(editor, [CGPoint(x: 340, y: 230)])
+        check("it is put on a highlight and in a circle, as large as the last one", all().count == 3 && all().dropFirst().allSatisfy { $0.shape == .hand && $0.size == mark.size } && !canvas.hasSelection, "\(all().map(\.tip))")
+
+        // At the edge.
+        canvas.loadAnnotations([])
+        draw(editor, [CGPoint(x: picture.width - 2, y: 2)])
+        check("the edge cuts it off, and the picture stays as large", all().count == 1 && canvas.renderFinalImage().size == picture)
+        draw(editor, [CGPoint(x: picture.width - 30, y: 40), CGPoint(x: picture.width + 60, y: 40)])
+        check("it cannot leave the picture", all().last?.tip == CGPoint(x: picture.width, y: 40), "\(String(describing: all().last?.tip))")
+        canvas.deselectAll()
+        canvas.loadAnnotations([PointerAnnotation(tip: CGPoint(x: 100, y: 100), shape: .hand, size: 2)])
+        all()[0].isSelected = true
+        for _ in 0..<12 { canvas.nudgeSelection(dx: 10, dy: -10) }
+        check("the arrow keys bring the tip up to the edge", all()[0].tip.y == 0 && all()[0].tip.x == 220, "\(all()[0].tip)")
+        editor.window?.close()
+
+        let next = open(nil, nil)
+        next.testState.tool = .annotate(.pointer)
+        check("the hand is remembered", next.testState.pointer == .hand && next.testCanvas.currentPointer == .hand)
+        next.testState.tool = .annotate(.arrow)
+        check("and only shown for the pointer", !next.testState.showsPointer)
+        next.window?.close()
         preferences.toolStyles = [:]
     }
 
@@ -2343,51 +2422,6 @@ enum RegressionTests {
         check("and does not change the next one", preferences.backgroundPadding == 100)
         preferences.backgroundPadding = 48
         preferences.toolStyles = [:]
-    }
-
-    /// The mouse pointer in a screenshot. The still is one of our own.
-    private static func pointer() async {
-        guard let screen = NSScreen.screens.first else { return }
-        let now = ScreenPointer.now(at: CGPoint(x: screen.frame.minX + 200, y: screen.frame.minY + 300))
-        check("there is a pointer", now.map { $0.size.width > 8 && $0.image.width >= Int($0.size.width * screen.backingScaleFactor) && CGRect(origin: .zero, size: $0.size).contains($0.tip) } == true, "\(String(describing: now?.size))")
-        let red = canvas(20, 40, alpha: true) { context in
-            context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
-            context.fill(CGRect(x: 0, y: 0, width: 20, height: 40))
-        }
-        // 10 by 20 points, the tip 2 from the left and 3 from the top.
-        let place = CGPoint(x: screen.frame.minX + 200, y: screen.frame.minY + 300), mark = ScreenPointer(image: red, size: CGSize(width: 10, height: 20), tip: CGPoint(x: 2, y: 3), place: place)
-        let scale = screen.backingScaleFactor, still = canvas(Int(screen.frame.width * scale), Int(screen.frame.height * scale)) { context in
-            context.setFillColor(CGColor(gray: 1, alpha: 1))
-            context.fill(CGRect(x: 0, y: 0, width: 20_000, height: 20_000))
-        }
-        /// The first and the last red pixel, in points from the bottom left of the picture.
-        func found(_ image: NSImage?) -> CGRect? {
-            guard let image else { return nil }
-            let picture = cgImage(image), data = pixels(picture), scale = CGFloat(picture.width) / image.size.width
-            var box = CGRect.null
-            for y in 0..<picture.height {
-                for x in 0..<picture.width where data[(y * picture.width + x) * 4] > 200 && data[(y * picture.width + x) * 4 + 1] < 50 {
-                    box = box.union(CGRect(x: CGFloat(x) / scale, y: CGFloat(picture.height - 1 - y) / scale, width: 1 / scale, height: 1 / scale))
-                }
-            }
-            return box.isNull ? nil : box
-        }
-        let service = CaptureService(), area = SelectedRegion(localRect: NSRect(x: 150, y: 250, width: 200, height: 100), on: screen)
-        func take(_ target: CaptureTarget, _ isOn: Bool = true, _ pointer: ScreenPointer? = mark) async -> NSImage? {
-            await service.capture(CaptureChoice(target: target, still: still, pointer: pointer), showsPointer: isOn)?.image
-        }
-        let taken = await take(.region(area)), box = found(taken)
-        check("the pointer is where it was", box == CGRect(x: 48, y: 33, width: 10, height: 20) && taken?.size == CGSize(width: 200, height: 100), "\(String(describing: box))")
-        let whole = found(await take(.screen(screen.displayID)))
-        check("also on the whole screen", whole == CGRect(x: 198, y: 283, width: 10, height: 20), "\(String(describing: whole))")
-        let without = await take(.region(area), false), none = await take(.region(area), true, nil)
-        check("only when somebody wants it", found(without) == nil && without != nil && found(none) == nil && none != nil)
-        let far = await take(.region(SelectedRegion(localRect: NSRect(x: 400, y: 250, width: 200, height: 100), on: screen)))
-        check("and not when it was somewhere else", far != nil && found(far) == nil)
-        let kinds = [CaptureTarget.region(area), .window(1), .screen(screen.displayID)]
-        check("after choosing an area or a window there is none", kinds.map { CaptureChoice.hasPointer($0, wasChosen: true, delay: 0) } == [false, false, true])
-        check("after a delay, and for the same area again, there is", kinds.allSatisfy { CaptureChoice.hasPointer($0, wasChosen: true, delay: 3) && CaptureChoice.hasPointer($0, wasChosen: false, delay: 0) })
-        check("half of it at the edge", found(await take(.region(SelectedRegion(localRect: NSRect(x: 203, y: 250, width: 100, height: 100), on: screen)))) == CGRect(x: 0, y: 33, width: 5, height: 20))
     }
 
     /// The spotlight and the magnifier. Both are made of the picture itself.

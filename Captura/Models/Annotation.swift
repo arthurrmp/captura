@@ -16,6 +16,8 @@ enum ResizeHandle: CaseIterable {
     nonisolated(unsafe) static var unit: CGFloat = 1
     /// How much further than it looks it can be taken hold of. For a pen.
     nonisolated(unsafe) static var reach: CGFloat = 1
+    /// Where it can be taken hold of. There is nothing beside a film.
+    nonisolated(unsafe) static var room = CGRect.infinite
     static func spot(_ center: CGPoint) -> CGRect { CGRect(x: center.x - 4 * unit, y: center.y - 4 * unit, width: 8 * unit, height: 8 * unit) }
 
     /// Case names describe rect coordinates (minY = "top"), but the canvas is
@@ -39,7 +41,7 @@ enum ResizeHandle: CaseIterable {
 }
 
 enum AnnotationTool: String, CaseIterable, Identifiable {
-    case arrow, line, rectangle, ellipse, pen, text, blur, highlight, spotlight, magnifier, number
+    case arrow, line, rectangle, ellipse, pen, text, blur, highlight, spotlight, magnifier, number, pointer
 
     /// A video has the zoom for details.
     static let forVideo = allCases.filter { $0 != .magnifier }
@@ -59,6 +61,7 @@ enum AnnotationTool: String, CaseIterable, Identifiable {
         case .spotlight: String(localized: "Spotlight")
         case .magnifier: String(localized: "Magnifier")
         case .number: String(localized: "Number")
+        case .pointer: String(localized: "Pointer")
         }
     }
 
@@ -75,6 +78,7 @@ enum AnnotationTool: String, CaseIterable, Identifiable {
         case .spotlight: return "circle.square.fill"
         case .magnifier: return "plus.magnifyingglass"
         case .number: return "1.circle"
+        case .pointer: return "cursorarrow.click"
         }
     }
 }
@@ -144,6 +148,7 @@ extension Annotation {
         case is SpotlightAnnotation: .spotlight
         case is MagnifierAnnotation: .magnifier
         case is NumberAnnotation: .number
+        case is PointerAnnotation: .pointer
         default: nil
         }
     }
@@ -151,6 +156,13 @@ extension Annotation {
     /// Covers, highlights and lights belong to what is in the picture: they end at
     /// its edge and never make it larger.
     var staysInPicture: Bool { self is BlurAnnotation || self is HighlightAnnotation || self is SpotlightAnnotation || self is MagnifierAnnotation }
+
+    /// The edge of the picture cuts it off, and it never makes the picture larger. A
+    /// pointer too, as on a screen.
+    var endsAtEdge: Bool { staysInPicture || self is PointerAnnotation }
+
+    /// Covers have a choice of their own, a light and a pointer have none.
+    var takesColor: Bool { !(self is BlurAnnotation || self is SpotlightAnnotation || self is PointerAnnotation) }
 
     /// Painted as a part of the picture, and not on it.
     var isInPaper: Bool { self is BlurAnnotation || self is TranslationPatchAnnotation || self is SpotlightAnnotation }

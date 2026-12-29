@@ -99,6 +99,9 @@ final class EditorState: ObservableObject {
     @Published var selectionIsCover: Bool?
     /// The dot in the palette is about covers, not about the color of marks.
     var showsCover: Bool { selectionIsCover ?? (tool == .annotate(.blur)) }
+    /// How the pointer looks, and whether the dot in the palette is about it.
+    @Published var pointer = PointerAnnotation.Shape.arrow
+    @Published var showsPointer = false
     /// A spotlight has no color.
     @Published var isColorless = false
     var hasNoColor: Bool { isColorless || tool == .erase }
@@ -384,10 +387,12 @@ struct ToolPalette: View {
                 // A crop and a spotlight have no color. Its place stays, or the tools would jump.
                 if isForVideo, state.tool == .crop || state.hasNoColor { Color.clear.frame(width: 44, height: 44) } else {
                 HStack(spacing: 2) {
-                    PaletteAccessoryButton(help: state.showsCover ? "Blur or a solid color" : "Color of arrows and text") {
+                    PaletteAccessoryButton(help: state.showsPointer ? "Arrow or hand" : state.showsCover ? "Blur or a solid color" : "Color of arrows and text") {
                         colorPopoverShown.toggle()
                     } label: {
-                        if state.showsCover, state.coverColor == nil {
+                        if state.showsPointer {
+                            PointerIcon(shape: state.pointer).frame(width: 20, height: 20)
+                        } else if state.showsCover, state.coverColor == nil {
                             BlurSpot().frame(width: 20, height: 20)
                         } else {
                             Circle()
@@ -399,7 +404,9 @@ struct ToolPalette: View {
                     .disabled(state.hasNoColor)
                     .opacity(state.hasNoColor ? 0.5 : 1)
                     .popover(isPresented: $colorPopoverShown, arrowEdge: .top) {
-                        if state.showsCover {
+                        if state.showsPointer {
+                            PointerPopover(selection: $state.pointer)
+                        } else if state.showsCover {
                             CoverSwatchPopover(selection: $state.coverColor, isForVideo: isForVideo)
                         } else {
                             ColorSwatchPopover(selection: $state.color)
@@ -445,6 +452,49 @@ struct BlurSpot: View {
             .fill(Design.fillHover)
             .overlay { Image(systemName: AnnotationTool.blur.icon).font(.system(size: 13, weight: .medium)).foregroundStyle(Design.ink) }
             .overlay(Circle().strokeBorder(Design.ink.opacity(0.22), lineWidth: 1))
+    }
+}
+
+/// The pointer as it will be in the picture.
+struct PointerIcon: View {
+    let shape: PointerAnnotation.Shape
+
+    var body: some View {
+        Canvas { context, size in
+            let own = PointerShape.of(shape), factor = min(size.width / own.box.width, size.height / own.box.height)
+            context.withCGContext { ctx in
+                ctx.translateBy(x: size.width / 2 - own.box.midX * factor, y: size.height / 2 - own.box.midY * factor)
+                ctx.scaleBy(x: factor, y: factor)
+                own.draw(in: ctx)
+            }
+        }
+    }
+}
+
+struct PointerPopover: View {
+    @Binding var selection: PointerAnnotation.Shape
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(PointerAnnotation.Shape.allCases, id: \.self) { shape in
+                Button {
+                    selection = shape
+                    dismiss()
+                } label: {
+                    PointerIcon(shape: shape)
+                        .frame(width: 28, height: 28)
+                        .frame(width: 48, height: 48)
+                        .overlay { if selection == shape { RoundedRectangle.item.strokeBorder(Design.ink, lineWidth: 2) } }
+                        .contentShape(.item)
+                }
+                .buttonStyle(.plain)
+                .hint(shape.name)
+                .accessibilityLabel(Text(shape.name))
+                .accessibilityAddTraits(selection == shape ? .isSelected : [])
+            }
+        }
+        .padding(10)
     }
 }
 
@@ -1214,6 +1264,7 @@ extension AnnotationTool {
         case .spotlight: return "S"
         case .magnifier: return "M"
         case .number: return "N"
+        case .pointer: return "K"
         }
     }
 
@@ -1230,6 +1281,7 @@ extension AnnotationTool {
         case "s": return .spotlight
         case "m": return .magnifier
         case "n": return .number
+        case "k": return .pointer
         default: return nil
         }
     }

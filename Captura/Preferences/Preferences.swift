@@ -68,6 +68,8 @@ struct ToolStyle: Codable, Equatable {
     /// color means a solid cover.
     var color: [Double]?
     var strokeWidth: Double?
+    /// Only of the pointer. Nil: the arrow.
+    var shape: PointerAnnotation.Shape?
 }
 
 final class Preferences: ObservableObject {
@@ -188,10 +190,6 @@ final class Preferences: ObservableObject {
     }
 
     @Published var includeWindowShadow: Bool {
-        didSet { save() }
-    }
-    /// The mouse pointer is in screenshots. For videos it is `recordCursor`.
-    @Published var showsPointer: Bool {
         didSet { save() }
     }
     @Published var roundedAreaCorners: Bool {
@@ -342,7 +340,6 @@ final class Preferences: ObservableObject {
 
         self.imageFormat = ImageFormat(rawValue: defaults.string(forKey: "imageFormat") ?? "") ?? .png
         self.includeWindowShadow = defaults.object(forKey: "includeWindowShadow") as? Bool ?? true
-        self.showsPointer = defaults.bool(forKey: "showsPointer")
         self.roundedAreaCorners = defaults.object(forKey: "roundedAreaCorners") as? Bool ?? false
         self.copyToClipboardAfterCapture = defaults.object(forKey: "copyToClipboardAfterCapture") as? Bool ?? true
         self.autoSaveToFolder = defaults.object(forKey: "autoSaveToFolder") as? Bool ?? false
@@ -441,7 +438,6 @@ final class Preferences: ObservableObject {
         defaults.set(saveDirectory.absoluteString, forKey: "saveDirectory")
         defaults.set(imageFormat.rawValue, forKey: "imageFormat")
         defaults.set(includeWindowShadow, forKey: "includeWindowShadow")
-        defaults.set(showsPointer, forKey: "showsPointer")
         defaults.set(roundedAreaCorners, forKey: "roundedAreaCorners")
         defaults.set(copyToClipboardAfterCapture, forKey: "copyToClipboardAfterCapture")
         defaults.set(autoSaveToFolder, forKey: "autoSaveToFolder")

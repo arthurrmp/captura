@@ -7,7 +7,7 @@ enum MarkWords {
     /// Everything in the two bars of the editor, and what a click on a mark can
     /// do. A tool that is missing here is replaced by the wrong one.
     enum Kind: String, CaseIterable, Sendable {
-        case arrow, line, underline, cross, box, circle, pen, text, highlight, blur, spotlight, magnifier, number
+        case arrow, line, underline, cross, box, circle, pen, text, highlight, blur, spotlight, magnifier, number, pointer, hand
         case crop, background, cutout, hide, translate, copy
         case restyle, delete
         /// Only this one needs a new picture.
@@ -27,6 +27,7 @@ enum MarkWords {
             case .spotlight: String(localized: "\(count) spotlights")
             case .magnifier: String(localized: "\(count) magnifiers")
             case .number: String(localized: "\(count) numbers")
+            case .pointer, .hand: String(localized: "\(count) pointers")
             default: nil
             }
         }
@@ -146,7 +147,7 @@ enum MarkWords {
         var all: [(kind: Kind, count: Int)] = [], covers = 0
         for (kind, count) in added where count > 0 {
             guard kind.counted(count) != nil else { covers += count; continue }
-            let kind = kind == .cross ? .line : kind
+            let kind: Kind = kind == .cross ? .line : kind == .hand ? .pointer : kind
             if let same = all.firstIndex(where: { $0.kind == kind }) {
                 // Nobody counts the strokes.
                 if kind != .pen { all[same].count += count }

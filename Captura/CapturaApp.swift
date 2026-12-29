@@ -90,7 +90,6 @@ final class AppState: ObservableObject {
         let isPreview = TestRun.isActive
 
         captureService.hidesDesktopFiles = { [weak self] in self?.preferences.hidesDesktopFiles ?? false }
-        captureService.showsPointer = { [weak self] in self?.preferences.showsPointer ?? false }
         captureService.onScreensChanged = { [weak self] in self?.chooseAgain(displaysChanged: $0) }
 
         AppPresence.staysOutOfDock = isPreview
@@ -541,7 +540,6 @@ final class AppState: ObservableObject {
             start(mode)
         }, onDrag: { [weak self] phase, point, modifiers in
             // Pressing the bar and dragging out draws an area right away.
-            if phase == .began { NSCursor.capture.set() }
             self?.captureService.driveSelectionDrag(phase, at: point, modifiers: modifiers)
         })
     }
@@ -549,17 +547,16 @@ final class AppState: ObservableObject {
     /// The shared end of every photo: remember the area for "repeat last",
     /// wait for the timer, capture, and hand off. No picture is a real failure
     /// here, the selection already happened.
-    private func take(_ choice: CaptureChoice, wasChosen: Bool = false) {
+    private func take(_ choice: CaptureChoice) {
         if case .region(let region) = choice.target { captureService.lastRegion = region }
-        let showsPointer = preferences.showsPointer && CaptureChoice.hasPointer(choice.target, wasChosen: wasChosen, delay: captureDelay)
         withDelay { [weak self] in
-            Task { await self?.takeNow(choice, showsPointer: showsPointer) }
+            Task { await self?.takeNow(choice) }
         }
     }
 
-    private func takeNow(_ choice: CaptureChoice, showsPointer: Bool) async {
+    private func takeNow(_ choice: CaptureChoice) async {
         if let capture = await captureService.capture(
-            choice, roundedCorners: preferences.roundedAreaCorners, shadow: preferences.includeWindowShadow, showsPointer: showsPointer
+            choice, roundedCorners: preferences.roundedAreaCorners, shadow: preferences.includeWindowShadow
         ) {
             handleCapture(capture)
         } else {
@@ -578,7 +575,7 @@ final class AppState: ObservableObject {
             captureService.selectPicture(freezes: captureDelay == 0, again: again) { [weak self] choice in
                 CaptureModePicker.hide()
                 guard let self, let choice else { return }
-                take(choice, wasChosen: true)
+                take(choice)
             }
             showModePicker(current: .photo)
         }
@@ -591,7 +588,7 @@ final class AppState: ObservableObject {
                 // The screen under the pointer, now.
                 let mouse = NSEvent.mouseLocation
                 guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main else { return }
-                Task { await self?.takeNow(CaptureChoice(target: .screen(screen.displayID)), showsPointer: self?.preferences.showsPointer == true) }
+                Task { await self?.takeNow(CaptureChoice(target: .screen(screen.displayID))) }
             }
         }
     }

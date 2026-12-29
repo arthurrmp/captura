@@ -164,6 +164,8 @@ enum PictureAI {
             spotlight: makes everything darker, only what they name stays bright.
             magnifier: a glass on the screenshot that shows something small larger.
             number: puts 1, 2, 3 on things.
+            pointer: the arrow of a mouse with its tip on something, to show where to click. Or its tip is the one point of path.
+            hand: the same as a hand with a finger. Only when they say hand or finger.
             crop: keeps one part of the screenshot and cuts off the rest. things is one box around all that stays.
             background: a border of color behind the whole screenshot, to show it to others. say is Twilight (violet), Sunset (orange and pink), Ocean (blue), Forest (green), Dusk (dark violet), Graphite (dark gray), Paper (light gray), none (takes it away), or empty when they do not say which.
             cutout: removes the background, so that only the people or things in front of it stay.
@@ -185,7 +187,7 @@ enum PictureAI {
             Every step has all of these. What a tool does not need is empty, or usual:
             texts: one line for each thing that is meant. Take the words as people mean them, not letter for letter. In a list or a table each row is one thing, and its mark goes on its name, not on its kind, size, date or state, unless they ask for those. The whole row is all of its texts. In a list of files, "each file" is every row, folders too. "Each", "every" and "all" mean all of them: look at the picture, go through every row to the last, and leave none out. Leave out what is around it, like titles, menus and sidebars. words is empty, or only that part of the line that is meant, letter for letter.
             things: what they mean that has no line of text, like each face, photo, picture, icon or empty place. box is [top, left, bottom, right], 0 to 1000, close around it. When they mean the photos beside the names, only the photos are here, and texts is empty. When they mean the names, only texts.
-            path: points, x from the left and y from the top, 0 to 1000. Two for a line or an arrow from one place to another, one for a text in a free place, and as many as a drawing needs. Otherwise none.
+            path: points, x from the left and y from the top, 0 to 1000. Two for a line or an arrow from one place to another, one for a text or a pointer in a free place, and as many as a drawing needs. Otherwise none.
             marks: only for restyle and delete, their numbers.
             color: usual, unless they say one.
             size: usual, unless they want it thin or small, or thick or large.

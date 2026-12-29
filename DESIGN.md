@@ -92,10 +92,15 @@ Never put squarish corners on a one-row glass bar.
 - **The screen stands still for a photo and for text.** The picture on the screen
   is the picture in the file. Only a clicked window is taken live and by itself,
   because something may cover it. Video and Scroll are live.
-- **Nothing on the still screen looks like a second mouse.** People press the shortcut while
-  they move, so where the pointer was then means nothing. It is only in a picture where it
-  stands for something (`CaptureChoice.hasPointer`): the whole screen, the same area again,
-  and after a delay. Captura draws it (`ScreenPointer`): macOS would add the cross.
+- **No mouse in a screenshot.** People press the shortcut while they move, so where the
+  pointer was then means nothing. Who wants to show where to click puts a pointer there in
+  the editor, exactly on the place (`PointerAnnotation`).
+- **Nothing trails behind the mouse.** macOS moves its own pointer before any app can draw, so
+  lines around it always came late. While choosing, Captura hides that one and paints the
+  cross itself, in the same moment as its lines.
+- **The light glides from one window to the next** (`SelectionFocus`). The side in front goes
+  first and the other one follows, so people see where it came from. The dashes come when it
+  rests. With less motion it is there at once.
 - **The magnifier comes only with the arrow keys**, and the long crosshair lines
   leave while it is there. One thing replaces another.
 - **Under 4 points is a shaking hand, not a move.**
@@ -200,6 +205,9 @@ Never put squarish corners on a one-row glass bar.
   A magnifier shows the covered picture, pixel by pixel (`detail(of:)`): made larger from the
   bare one, the edge of a cover would show a little of what is under it. A video has no
   magnifier, it has the zoom.
+- **A pointer points.** Its tip is on the place of the click and stays there when it gets
+  larger. The edge of the picture cuts it off, as on a screen. It is put on other marks and
+  does not select them, and it is black and white, as people know it.
 - **A highlight can be seen on every page, and letters stay as they are.** On paper it takes
   light away. Where most of the page under it is dark, it gives light. Pictures (`isOnDark`)
   and videos (the `shade` shader) follow the same rule.

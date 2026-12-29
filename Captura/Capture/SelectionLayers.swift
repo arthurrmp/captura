@@ -11,6 +11,8 @@ import QuartzCore
 final class SelectionLayers {
     let root = CALayer()
 
+    /// What is left of the dark in the light, while that comes and goes.
+    private let shade = CALayer()
     /// Around the clear part, or one over everything.
     private let dims = (0..<4).map { _ in CALayer() }
     private let window = CALayer()
@@ -21,10 +23,13 @@ final class SelectionLayers {
     /// Two for each line: most places are between two pixels.
     private let cross = (0..<4).map { _ in CALayer() }
     private let label = CALayer()
+    /// Our own cross. macOS moves its pointer before anybody can draw something beside it,
+    /// so the lines would always come a little later.
+    private let reticle = CALayer()
     private let light = CALayer()
     private let ring = CALayer()
     /// Back to front.
-    private lazy var pieces = dims + [window] + guides + [outline, frame] + dashes + cross + [label, light, ring]
+    private lazy var pieces = [shade] + dims + [window] + guides + [outline, frame] + dashes + cross + [label, reticle, light, ring]
 
     static let dark: CGFloat = 0.3
     static let windowRadius: CGFloat = 16
@@ -63,7 +68,7 @@ final class SelectionLayers {
             layer.isHidden = true
             root.addSublayer(layer)
         }
-        for layer in dims { layer.backgroundColor = .black }
+        for layer in dims + [shade] { layer.backgroundColor = .black }
         for layer in cross { layer.backgroundColor = .white }
         for layer in guides + dashes { layer.magnificationFilter = .nearest }
         outline.borderColor = .white
@@ -86,6 +91,7 @@ final class SelectionLayers {
             dashSize = nil
             labelKey = nil
             window.contents = nil
+            reticleImage = nil
         }
         root.frame = bounds
         shown.removeAll(keepingCapacity: true)
@@ -113,10 +119,19 @@ final class SelectionLayers {
         show(dims[3], CGRect(x: hole.maxX, y: hole.minY, width: bounds.maxX - hole.maxX, height: hole.height))
     }
 
-    /// Dark everywhere but in a window with round corners.
-    func dim(aroundWindow rect: CGRect) {
+    /// Dark everywhere but in a window with round corners. `inside`: how dark it still is
+    /// there, on its way.
+    func dim(aroundWindow rect: CGRect, inside: CGFloat = 0, outside: CGFloat = dark) {
+        if inside > 0 {
+            shade.opacity = Float(inside)
+            show(shade, bounds)
+        }
+        // Together with the shade it is as dark as wanted.
+        let rest = 1 - (1 - outside) / (1 - inside)
+        guard rest > 0.001 else { return }
         let rect = whole(rect), radius = Self.windowRadius
-        dim(Self.dark, around: rect)
+        dim(rest, around: rect)
+        window.opacity = Float(rest / Self.dark)
         if window.contents == nil {
             // The corners, and one pixel between them that gets as large as it has to.
             let size = CGSize(width: radius * 2 + pixel, height: radius * 2 + pixel)
@@ -132,6 +147,25 @@ final class SelectionLayers {
         }
         show(window, rect)
     }
+
+    /// The cross that people aim with, as sharp as the one of macOS.
+    func reticle(_ cursor: NSCursor, at point: CGPoint) {
+        if reticleImage != cursor.image {
+            reticleImage = cursor.image
+            // Some people have a larger pointer.
+            larger = CGFloat(max(1, min(4, UserDefaults(suiteName: "com.apple.universalaccess")?.double(forKey: "mouseDriverCursorSize") ?? 1)))
+        }
+        let size = CGSize(width: cursor.image.size.width * larger, height: cursor.image.size.height * larger)
+        if reticle.bounds.size != size || reticle.contents == nil {
+            reticle.contents = screen.picture(size) { cursor.image.draw(in: NSRect(origin: .zero, size: size)) }
+            reticle.contentsScale = scale
+        }
+        // The hot spot is counted from the top.
+        let corner = CGPoint(x: point.x - cursor.hotSpot.x * larger, y: point.y - size.height + cursor.hotSpot.y * larger)
+        show(reticle, CGRect(x: (corner.x * scale).rounded() / scale, y: (corner.y * scale).rounded() / scale, width: size.width, height: size.height))
+    }
+    private var reticleImage: NSImage? { didSet { reticle.contents = nil } }
+    private var larger: CGFloat = 1
 
     func crosshair(at point: CGPoint) {
         // Half a point wide. Where that ends inside a pixel, the pixel gets
@@ -208,9 +242,11 @@ final class SelectionLayers {
     private var dashSize: CGSize?
 
     /// The viewfinder just outside `rect`, as `OverlayLabel.frame` draws it.
-    func viewfinder(around rect: CGRect, radius: CGFloat = Viewfinder.radius) {
+    /// `share` and `dashShare`: how much there is of it, and of its dashes.
+    func viewfinder(around rect: CGRect, radius: CGFloat = Viewfinder.radius, share: CGFloat = 1, dashShare: CGFloat = 1) {
         let rect = whole(rect)
-        guard !rect.isNull, !rect.isEmpty else { return }
+        guard !rect.isNull, !rect.isEmpty, share > 0 else { return }
+        frame.opacity = Float(share)
         // Room for the thick corners.
         let room: CGFloat = 6
         // The corners do not change above this size: only the lines between
@@ -227,6 +263,8 @@ final class SelectionLayers {
         }
         show(frame, rect.insetBy(dx: -room, dy: -room))
 
+        guard dashShare > 0 else { return }
+        for layer in dashes { layer.opacity = Float(dashShare) }
         let outer = rect.insetBy(dx: -2, dy: -2)
         if dashSize != outer.size {
             dashSize = outer.size

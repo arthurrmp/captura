@@ -627,7 +627,7 @@ enum AITests {
         let ask = (sent["input"] as? [[String: Any]])?.last?["text"] as? String ?? ""
         check("the service gets the words and what can be read", Line.asked == 1 && ask.contains("put an arrow on each name") && ask.contains("0 (450, 210): Name") && sent["model"] as? String == "gemini-3-flash" && sent["store"] as? Bool == false, String(ask.prefix(700)))
 
-        for (kind, message) in [(MarkWords.Kind.box, "2 boxes added"), (.circle, "2 circles added"), (.underline, "2 underlines added"), (.highlight, "2 highlights added"), (.blur, "2 covered. Please check the rest."), (.spotlight, "2 spotlights added"), (.magnifier, "2 magnifiers added"), (.number, "2 numbers added")] {
+        for (kind, message) in [(MarkWords.Kind.box, "2 boxes added"), (.circle, "2 circles added"), (.underline, "2 underlines added"), (.highlight, "2 highlights added"), (.blur, "2 covered. Please check the rest."), (.spotlight, "2 spotlights added"), (.magnifier, "2 magnifiers added"), (.pointer, "2 pointers added"), (.hand, "2 pointers added"), (.number, "2 numbers added")] {
             plan(kind, [0, 2])
             editor.ask("something")
             await wait { canvas.annotations.count == 2 }
@@ -647,6 +647,8 @@ enum AITests {
                     glass.detail.contains(place) && glass.bounds.width > place.width * 1.2 && CGRect(origin: .zero, size: canvas.image.size).contains(glass.bounds)
                         && !wanted.contains { glass.bounds.intersects($0) }
                 } == true
+                // On the name, and beside its letters.
+                case .pointer, .hand: (mark as? PointerAnnotation).map { place.contains($0.tip) && $0.tip.x > place.midX && $0.tip.y < place.midY && $0.shape == (kind == .hand ? .hand : .arrow) } == true
                 default: (mark as? NumberAnnotation).map { !$0.badgeRect.intersects(place) && $0.bounds.insetBy(dx: -4, dy: -4).intersects(place) } == true
                 }
             }
@@ -783,7 +785,7 @@ enum AITests {
     private static func tools(_ preferences: Preferences) async {
         preferences.toolStyles = [:]
         // The bars and the words must not drift apart.
-        let known: [AnnotationTool: MarkWords.Kind] = [.arrow: .arrow, .line: .line, .rectangle: .box, .ellipse: .circle, .pen: .pen, .text: .text, .blur: .blur, .highlight: .highlight, .spotlight: .spotlight, .magnifier: .magnifier, .number: .number]
+        let known: [AnnotationTool: MarkWords.Kind] = [.arrow: .arrow, .line: .line, .rectangle: .box, .ellipse: .circle, .pen: .pen, .text: .text, .blur: .blur, .highlight: .highlight, .spotlight: .spotlight, .magnifier: .magnifier, .number: .number, .pointer: .pointer]
         check("every tool of the bar has a word", AnnotationTool.allCases.allSatisfy { known[$0] != nil })
         check("and is explained to the service", MarkWords.Kind.allCases.allSatisfy { PictureAI.question(for: "", [], .zero).contains("\n\($0.rawValue): ") })
 

@@ -68,6 +68,7 @@ final class SelectionOverlayWindow {
 
             let overlayView = SelectionOverlayView(frame: NSRect(origin: .zero, size: screen.frame.size))
             overlayView.cursor = cursor
+            overlayView.paintsPointer = old != nil
             overlayView.onSelection = { [weak self] rect in
                 let region = SelectedRegion(localRect: rect, on: screen)
                 self?.choose(.region(region), on: id, source: ScreenWindow.app(over: region, in: candidates))
@@ -85,7 +86,7 @@ final class SelectionOverlayWindow {
                 overlayView.onWindow = { [weak self] picked, flipsShadow in
                     // Always live and by itself: in the still, other windows
                     // can cover it.
-                    self?.end(CaptureChoice(target: .window(picked), source: candidates.first { $0.id == picked }?.app, flipsShadow: flipsShadow, pointer: self?.frozen?.pointer))
+                    self?.end(CaptureChoice(target: .window(picked), source: candidates.first { $0.id == picked }?.app, flipsShadow: flipsShadow))
                 }
                 overlayView.onWholeScreen = { [weak self] in self?.choose(.screen(id), on: id) }
             }
@@ -103,7 +104,7 @@ final class SelectionOverlayWindow {
             panes.append(pane)
         }
         previous?.close()
-        cursor.push()
+        (CaptureModePicker.covers(NSEvent.mouseLocation) ? .arrow : previous == nil ? cursor : .nothing).push()
         // On the screen now, not after the bar with the modes is made.
         for pane in panes { pane.window.displayIfNeeded() }
         CATransaction.flush()
@@ -111,6 +112,8 @@ final class SelectionOverlayWindow {
         for (id, still) in frozen?.stills ?? [:] { freeze(id, still) }
         frozen?.onStill = { [weak self] in self?.freeze($0, $1) }
         observeScreens()
+        // When the bar with the modes is there too.
+        DispatchQueue.main.async { [weak self] in self?.panes.forEach { $0.view.takePointer() } }
     }
 
     static func makeWindow(_ screen: NSScreen) -> NSWindow {
@@ -157,7 +160,7 @@ final class SelectionOverlayWindow {
     }
 
     private func choose(_ target: CaptureTarget, on id: CGDirectDisplayID, source: String? = nil) {
-        end(CaptureChoice(target: target, still: frozen?.stills[id], source: source, pointer: target.isWholeScreen ? frozen?.pointer : nil))
+        end(CaptureChoice(target: target, still: frozen?.stills[id], source: source))
     }
 
     private func end(_ choice: CaptureChoice?) { completion(choice) }
@@ -205,7 +208,7 @@ final class SelectionOverlayWindow {
     /// live.
     var frozenScreen: CaptureChoice? {
         guard let id = (paneUnderPointer ?? panes.first)?.displayID, let still = frozen?.stills[id] else { return nil }
-        return CaptureChoice(target: .screen(id), still: still, pointer: frozen?.pointer)
+        return CaptureChoice(target: .screen(id), still: still)
     }
 
     /// `count` pixels on each side around `point`, for the magnifier: from the
@@ -248,6 +251,7 @@ final class SelectionOverlayWindow {
     /// Closes the overlay. With `afterFlash`, the windows linger briefly so the
     /// capture flash can play (the capture itself excludes Captura's windows).
     func close(afterFlash: Bool = false) {
+        for pane in panes { pane.view.stop() }
         NSCursor.pop()
         for (center, observer) in observers { center.removeObserver(observer) }
         observers.removeAll()
@@ -282,6 +286,9 @@ enum SelectionDragPhase {
 }
 
 extension NSCursor {
+    /// For a place where Captura draws the pointer itself.
+    static let nothing = NSCursor(image: NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in true }, hotSpot: .zero)
+
     /// Hairline reticle, Apple-style: black core with a soft white halo
     /// (never blends with the white selection border), open center, and a
     /// pinpoint center dot. The OCR variant adds a small "T" badge.

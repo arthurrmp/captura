@@ -94,6 +94,16 @@ final class EditorTools {
             }
             .store(in: &cancellables)
 
+        state.$pointer
+            .sink { [weak self] shape in
+                guard let self else { return }
+                canvas.currentPointer = shape
+                guard !isShowingSelection else { return }
+                canvas.applyPointerToSelection(shape)
+                remember(.pointer) { $0.shape = shape }
+            }
+            .store(in: &cancellables)
+
         state.$strokeWidth
             .sink { [weak self] width in
                 guard let self else { return }
@@ -121,6 +131,7 @@ final class EditorTools {
     /// selected, all of them took the first one's color.
     private var isShowingSelection = false
 
+    /// How the covers and the pointers look that are selected, also after an undo.
     func showSelectedCover() {
         let wasShowing = isShowingSelection
         isShowingSelection = true
@@ -131,6 +142,9 @@ final class EditorTools {
         let shown = isCover == true ? canvas.selectedAnnotations.first as? BlurAnnotation : nil
         let cover = shown.map { $0.isSolid ? Color(nsColor: $0.color) : nil } ?? chosenCover
         if state.coverColor != cover { state.coverColor = cover }
+        let pointers = canvas.selectedAnnotations.compactMap { $0 as? PointerAnnotation }
+        show(canvas.hasSelection ? pointers.count == canvas.selectedAnnotations.count : styledTool == .pointer, \.showsPointer)
+        show(pointers.first?.shape ?? style(of: .pointer).shape ?? .arrow, \.pointer)
     }
 
     /// One fixed, opaque value: nothing may shine through.
@@ -147,7 +161,7 @@ final class EditorTools {
         showSelectedCover()
         guard let selected = canvas.selectedAnnotations.first else { return showStyle() }
         show(canvas.selectedAnnotations.allSatisfy { $0 is SpotlightAnnotation }, \.isColorless)
-        if !(selected is BlurAnnotation || selected is SpotlightAnnotation) { show(Color(nsColor: selected.color), \.color) }
+        if selected.takesColor { show(Color(nsColor: selected.color), \.color) }
         if selected.supportsStrokeControl { show(Double(selected.strokeWidth), \.strokeWidth) }
         if let arrow = selected as? ArrowAnnotation { show(Double(arrow.headLength), \.arrowHeadLength) }
     }
@@ -199,7 +213,8 @@ final class EditorTools {
         defer { isShowingSelection = wasShowing }
         let look = look(of: styledTool)
         show(styledTool == .spotlight, \.isColorless)
-        if styledTool != .blur { show(Color(nsColor: look.color), \.color) }
+        showSelectedCover()
+        if ![.blur, .pointer].contains(styledTool) { show(Color(nsColor: look.color), \.color) }
         show(Double(look.width), \.strokeWidth)
         show(18 * Double(canvas.markScale), \.arrowHeadLength)
     }

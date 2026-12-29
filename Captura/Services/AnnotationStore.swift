@@ -34,7 +34,7 @@ struct AnnotationDocument: Codable {
 /// interpreted per `kind`; unknown kinds are skipped on load.
 struct CodableAnnotation: Codable, Equatable, Sendable {
     enum Kind: String, Codable, Sendable {
-        case arrow, line, rectangle, ellipse, pen, text, blur, highlight, spotlight, magnifier, number
+        case arrow, line, rectangle, ellipse, pen, text, blur, highlight, spotlight, magnifier, number, pointer
     }
 
     var kind: Kind
@@ -53,8 +53,10 @@ struct CodableAnnotation: Codable, Equatable, Sendable {
     var filled: Bool?
     var number: Int?
     /// Width of the circle of a number. Nil in files of older versions. For a spotlight
-    /// how round it is.
+    /// how round it is, and for a pointer how many times as large as on a screen.
     var size: Double?
+    /// Of a pointer.
+    var shape: String?
     /// What a magnifier shows.
     var detail: [Double]?
     /// Of a line drawn by hand: x, y, x, y, ...
@@ -156,6 +158,8 @@ enum AnnotationStore {
                 badgeCenter: point(CGPoint(x: n.badgeRect.midX, y: n.badgeRect.midY)),
                 number: n.number, size: Double(n.badgeRect.width)
             )
+        case let p as PointerAnnotation:
+            return CodableAnnotation(kind: .pointer, target: point(p.tip), size: Double(p.size), shape: p.shape.rawValue)
         default:
             return nil // translation patches and any future generated types
         }
@@ -208,6 +212,9 @@ enum AnnotationStore {
             let badge = cgPoint(item.badgeCenter) ?? CGPoint(x: 100, y: 100)
             let target = cgPoint(item.target) ?? CGPoint(x: badge.x, y: badge.y - 32)
             return NumberAnnotation(target: target, badgeCenter: badge, number: item.number ?? 1, color: color(item.color), size: item.size.map { CGFloat($0) } ?? 28)
+        case .pointer:
+            guard let tip = cgPoint(item.target) else { return nil }
+            return PointerAnnotation(tip: tip, shape: item.shape.flatMap(PointerAnnotation.Shape.init) ?? .arrow, size: item.size.map { CGFloat($0) } ?? PointerAnnotation.usual)
         }
     }
 

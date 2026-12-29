@@ -50,7 +50,7 @@ Missed the card? The menu keeps your screenshots for a month. To keep one longer
 
 ## Draw on it
 
-Arrows that bend, a pen, a marker, text, shapes and numbers. A spotlight makes the rest darker, and a magnifier shows a small thing large. Everything can be moved and changed later, even days later from the menu.
+Arrows that bend, a pen, a marker, text, shapes, numbers, and a mouse pointer to show where to click. A spotlight makes the rest darker, and a magnifier shows a small thing large. Everything can be moved and changed later, even days later from the menu.
 
 With an iPad beside your Mac (Sidecar), draw with Apple Pencil. Press harder for a thicker line, and hold still at the end to turn a rough circle, box or arrow into a clean one.
 

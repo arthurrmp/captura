@@ -18,8 +18,9 @@ enum PersistenceTests {
         let number = NumberAnnotation(target: CGPoint(x: 300, y: 200), badgeCenter: CGPoint(x: 260, y: 250), number: 3, color: .systemPink)
 
         let pen = PenAnnotation(points: [CGPoint(x: 10, y: 10), CGPoint(x: 40, y: 30), CGPoint(x: 60, y: 10)], color: .systemRed, strokeWidth: 6, widths: [0.5, 1.25, 0.75])
+        let pointer = PointerAnnotation(tip: CGPoint(x: 77, y: 88), shape: .hand, size: 2.5)
 
-        let originals: [Annotation] = [arrow, line, rect, ellipse, text, blur, highlight, number, pen]
+        let originals: [Annotation] = [arrow, line, rect, ellipse, text, blur, highlight, number, pen, pointer]
         let background = CaptureBackground.presets.first { $0.id == "Ocean" } ?? .none
         let padding = 72.0
 
@@ -53,6 +54,10 @@ enum PersistenceTests {
             check("arrow stroke", abs(a.strokeWidth - 4) < 0.01)
             check("arrow color", sameColor(a.color, .systemBlue))
         } else { check("arrow type", false) }
+
+        if let p = restored[safe: 9] as? PointerAnnotation {
+            check("pointer", close(p.tip, CGPoint(x: 77, y: 88)) && p.shape == .hand && abs(p.size - 2.5) < 0.01)
+        } else { check("pointer type", false) }
 
         if let r = restored[safe: 2] as? RectangleAnnotation {
             check("rect bounds", close(r.bounds.origin, CGPoint(x: 30, y: 40)) && abs(r.bounds.width - 150) < 0.01)

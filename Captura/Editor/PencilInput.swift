@@ -145,7 +145,7 @@ struct PenPalette: View {
 
     /// A color is for drawing, so it ends what has none.
     private func draw(_ change: () -> Void) {
-        if state.showsCover || state.hasNoColor { state.pick(.annotate(.pen)) }
+        if state.showsCover || state.showsPointer || state.hasNoColor { state.pick(.annotate(.pen)) }
         change()
         close()
     }

@@ -13,10 +13,6 @@ final class FrozenScreens {
     nonisolated static let patience = 0.5
 
     private(set) var stills: [CGDirectDisplayID: CGImage] = [:]
-    /// The mouse pointer at that moment, for a picture of the whole screen. The stills are
-    /// without it: people already move on when they appear, and it would lie there like a
-    /// second mouse.
-    let pointer: ScreenPointer?
     var onStill: ((CGDirectDisplayID, CGImage) -> Void)?
     private var isReleased = false
 
@@ -25,8 +21,7 @@ final class FrozenScreens {
     static var testStill: CGImage?
     #endif
 
-    init(hidesDesktopFiles: Bool, pointer: ScreenPointer? = nil) {
-        self.pointer = pointer
+    init(hidesDesktopFiles: Bool) {
         let started = CACurrentMediaTime(), documents = CaptureService.documentWindows()
         #if DEBUG
         if let still = Self.testStill {
