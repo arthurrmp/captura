@@ -185,6 +185,8 @@ Never put squarish corners on a one-row glass bar.
 
 ## The editor
 
+- **What people take hold of has one size on the screen**, however far away the picture is
+  (`ResizeHandle.unit`). A dot that shrinks with a large picture cannot be found.
 - **A drag draws, a click selects.** Only what is selected, and the small handles,
   can be dragged.
 - **A picture that fits stays in the middle.** Only a larger one scrolls, and it stops
@@ -206,9 +208,9 @@ Never put squarish corners on a one-row glass bar.
   bare one, the edge of a cover would show a little of what is under it. A video has no
   magnifier, it has the zoom.
 - **A pointer points.** Its tip is on the place of the click and stays there when it gets
-  larger. It starts as large as on the screen in a picture of one button, and larger in larger
-  pictures, which are seen from further away. The edge of the picture cuts it off, as on a
-  screen. It is put on other marks and does not select them, and it is black and white, as
+  larger. It starts about as large as on the screen, in every picture: next to words and buttons
+  that people know, any other size looks wrong. The edge of the picture cuts it off, as on
+  a screen. It is put on other marks and does not select them, and it is black and white, as
   people know it.
 - **A highlight can be seen on every page, and letters stay as they are.** On paper it takes
   light away. Where most of the page under it is dark, it gives light. Pictures (`isOnDark`)

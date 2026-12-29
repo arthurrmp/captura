@@ -214,7 +214,7 @@ enum AnnotationStore {
             return NumberAnnotation(target: target, badgeCenter: badge, number: item.number ?? 1, color: color(item.color), size: item.size.map { CGFloat($0) } ?? 28)
         case .pointer:
             guard let tip = cgPoint(item.target) else { return nil }
-            return PointerAnnotation(tip: tip, shape: item.shape.flatMap(PointerAnnotation.Shape.init) ?? .arrow, size: item.size.map { CGFloat($0) } ?? 2)
+            return PointerAnnotation(tip: tip, shape: item.shape.flatMap(PointerAnnotation.Shape.init) ?? .arrow, size: item.size.map { CGFloat($0) } ?? PointerAnnotation.usual)
         }
     }
 

@@ -328,7 +328,7 @@ final class EditorCanvasView: NSView {
     /// A point of the screen for what people take hold of, over a film.
     private var controlUnit: CGFloat { isOverFilm ? screenPoint : 1 }
     private func askHandles() {
-        ResizeHandle.unit = controlUnit
+        ResizeHandle.unit = screenPoint
         // The tip of a pen covers what it is about to take hold of.
         ResizeHandle.reach = pen.isNear ? 1.6 : 1
         ResizeHandle.room = isOverFilm ? imageRect : .infinite
@@ -907,7 +907,7 @@ final class EditorCanvasView: NSView {
         let held = holdScale(scale)
         heldZoom = held / density
         defer { heldZoom = nil }
-        ResizeHandle.unit = controlUnit
+        ResizeHandle.unit = screenPoint
         prepare()
 
         CATransaction.begin()
@@ -1151,7 +1151,7 @@ final class EditorCanvasView: NSView {
     /// All of it at once, for whoever asks for a drawing of the window.
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        ResizeHandle.unit = controlUnit
+        ResizeHandle.unit = screenPoint
         prepare()
         let content = expandedContentRect(includeTemp: true)
         if !isOverFilm { paint(content, in: ctx, temp: unfinished, squares: true) }
@@ -2798,7 +2798,7 @@ final class EditorCanvasView: NSView {
         case .pointer:
             // As large as the last one in this picture.
             let last = annotations.last { $0 is PointerAnnotation } as? PointerAnnotation
-            let annotation = PointerAnnotation(tip: clamped(point, to: imageRect), shape: currentPointer, size: last?.size ?? PointerAnnotation.first(in: image.size))
+            let annotation = PointerAnnotation(tip: clamped(point, to: imageRect), shape: currentPointer, size: last?.size ?? PointerAnnotation.usual)
             addAnnotation(annotation)
             placed = annotation
             needsDisplay = true

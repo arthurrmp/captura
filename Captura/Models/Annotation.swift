@@ -10,15 +10,17 @@ enum ResizeHandle: CaseIterable {
     /// What a magnifier shows. Drag it to show something else.
     case detail
 
-    /// One point of a handle on the canvas. A film is shown smaller than it is, and
-    /// what people take hold of must not shrink with it. The canvas sets it before
-    /// it draws or asks.
+    /// One point of a handle on the canvas. Pictures and films are shown smaller than they
+    /// are, and what people take hold of must not shrink with them. The canvas sets it
+    /// before it draws or asks.
     nonisolated(unsafe) static var unit: CGFloat = 1
     /// How much further than it looks it can be taken hold of. For a pen.
     nonisolated(unsafe) static var reach: CGFloat = 1
     /// Where it can be taken hold of. There is nothing beside a film.
     nonisolated(unsafe) static var room = CGRect.infinite
-    static func spot(_ center: CGPoint) -> CGRect { CGRect(x: center.x - 4 * unit, y: center.y - 4 * unit, width: 8 * unit, height: 8 * unit) }
+    /// How large one is.
+    static let dot: CGFloat = 10
+    static func spot(_ center: CGPoint) -> CGRect { CGRect(x: center.x - dot / 2 * unit, y: center.y - dot / 2 * unit, width: dot * unit, height: dot * unit) }
 
     /// Case names describe rect coordinates (minY = "top"), but the canvas is
     /// unflipped, so minY is visually the BOTTOM, cursors map to what the
@@ -198,7 +200,7 @@ extension Annotation {
     func handleAtPoint(_ point: CGPoint) -> ResizeHandle? {
         guard isSelected else { return nil }
         if strokeControlHit(point) { return .strokeControl }
-        let handles = handleRects(handleSize: 8 * ResizeHandle.unit * ResizeHandle.reach)
+        let handles = handleRects(handleSize: ResizeHandle.dot * ResizeHandle.unit * ResizeHandle.reach)
         for (handle, rect) in handles {
             if rect.contains(point) { return handle }
         }
@@ -220,14 +222,14 @@ extension Annotation {
         ]
     }
 
-    var handleSpots: [CGRect] { isSelected ? handleRects(handleSize: 8 * ResizeHandle.unit).map(\.1) + strokeControlSpot : [] }
+    var handleSpots: [CGRect] { isSelected ? handleRects(handleSize: ResizeHandle.dot * ResizeHandle.unit).map(\.1) + strokeControlSpot : [] }
 
     /// The dot for the width, when it is there.
     var strokeControlSpot: [CGRect] { isSelected && supportsStrokeControl ? [ResizeHandle.spot(strokeControlPoint)] : [] }
 
     func drawHandles(in ctx: CGContext) {
         guard isSelected else { return }
-        let handleSize = 8 * ResizeHandle.unit
+        let handleSize = ResizeHandle.dot * ResizeHandle.unit
         ctx.setFillColor(NSColor.white.cgColor)
         ctx.setStrokeColor(Design.handle)
         ctx.setLineWidth(1.5 * ResizeHandle.unit)
