@@ -2248,7 +2248,15 @@ enum RegressionTests {
         let red = state.color
         check("K is the pointer", editor.testKey(key("k", kVK_ANSI_K)) && state.tool == .annotate(.pointer) && state.showsPointer && state.pointer == .arrow && !state.showsCover)
         draw(editor, [CGPoint(x: 150, y: 150)])
-        check("a click puts its tip there", all().map(\.tip) == [CGPoint(x: 150, y: 150)] && all()[0].size == PointerAnnotation.usual * canvas.markScale, "\(all().map(\.tip))")
+        check("a click puts its tip there", all().map(\.tip) == [CGPoint(x: 150, y: 150)] && all()[0].size == PointerAnnotation.first(in: picture), "\(all().map(\.tip))")
+        for (size, part) in [(CGSize(width: 180, height: 70), 0.2...0.35), (CGSize(width: 800, height: 500), 0.06...0.09), (CGSize(width: 1512, height: 982), 0.045...0.065), (CGSize(width: 3840, height: 2160), 0.04...0.06)] as [(CGSize, ClosedRange<CGFloat>)] {
+            let other = open(NSImage(cgImage: Self.canvas(Int(size.width), Int(size.height)) { $0.setFillColor(.white); $0.fill(CGRect(origin: .zero, size: size)) }, size: size), nil)
+            other.testState.tool = .annotate(.pointer)
+            draw(other, [CGPoint(x: size.width / 2, y: size.height / 2)])
+            let tall = (other.testCanvas.annotations.last as? PointerAnnotation)?.bounds.height ?? 0
+            check("its first size fits a picture of \(Int(size.width)) by \(Int(size.height))", part.contains(tall / size.height) && tall >= 17, "\(tall)")
+            other.window?.close()
+        }
         let taken = pixels(cgImage(canvas.renderFinalImage())), wide = cgImage(canvas.renderFinalImage()).width, scale = CGFloat(wide) / picture.width
         func dark(_ x: CGFloat, _ y: CGFloat) -> Bool { taken[(Int((picture.height - y) * scale) * wide + Int(x * scale)) * 4] < 40 }
         check("it is black just beside the tip, and not on the other side of it", dark(152, 145) && !dark(144, 155))

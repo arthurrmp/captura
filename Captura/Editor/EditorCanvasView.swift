@@ -2798,7 +2798,7 @@ final class EditorCanvasView: NSView {
         case .pointer:
             // As large as the last one in this picture.
             let last = annotations.last { $0 is PointerAnnotation } as? PointerAnnotation
-            let annotation = PointerAnnotation(tip: clamped(point, to: imageRect), shape: currentPointer, size: last?.size ?? PointerAnnotation.usual * markScale)
+            let annotation = PointerAnnotation(tip: clamped(point, to: imageRect), shape: currentPointer, size: last?.size ?? PointerAnnotation.first(in: image.size))
             addAnnotation(annotation)
             placed = annotation
             needsDisplay = true

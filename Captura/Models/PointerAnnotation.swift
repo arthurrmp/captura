@@ -21,8 +21,9 @@ final class PointerAnnotation: Annotation {
     var isSelected = false
     var time: ClosedRange<Double>?
 
-    /// At first. As small as on a screen, nobody finds it in a picture.
-    static let usual: CGFloat = 2.4
+    /// At first. A small picture shows a button or two, and there it is as large as on
+    /// the screen. A large one is seen from further away, and nobody would find it.
+    static func first(in picture: CGSize) -> CGFloat { 1 + min(picture.width, picture.height) / 450 }
     private static let sizes: ClosedRange<CGFloat> = 0.8...40
 
     init(tip: CGPoint, shape: Shape, size: CGFloat) {

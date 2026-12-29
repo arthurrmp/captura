@@ -101,7 +101,7 @@ struct MarkMaker {
     }
 
     private func pointer(_ step: MarkWords.Step, at tip: CGPoint, by factor: CGFloat = 1) -> PointerAnnotation {
-        PointerAnnotation(tip: tip, shape: step.kind == .hand ? .hand : .arrow, size: PointerAnnotation.usual * scale * factor * (step.size == .large ? 1.8 : step.size == .small ? 0.6 : 1))
+        PointerAnnotation(tip: tip, shape: step.kind == .hand ? .hand : .arrow, size: PointerAnnotation.first(in: size) * factor * (step.size == .large ? 1.8 : step.size == .small ? 0.6 : 1))
     }
 
     private func head(_ step: MarkWords.Step) -> CGFloat { 18 * scale * (step.size == .large ? 1.5 : step.size == .small ? 0.75 : 1) }

@@ -131,6 +131,7 @@ enum Gallery {
         if wants("record") { await record(state) }
         if wants("lights") { await lights(state) }
         if wants("pointer") { await pointer(state) }
+        if wants("pointer-sizes") { await pointerSizes(state) }
         if wants("zoom") { await zoom(state) }
         if only.contains("record-use") { await recordingUse(state) }
         if wants("scroll") { await scroll() }
@@ -3301,6 +3302,44 @@ enum Gallery {
         window.close()
     }
 
+    /// The pointer as it comes, in pictures from one button to a large screen.
+    private static func pointerSizes(_ state: AppState) async {
+        let page = SamplePicture.page
+        func drawn(_ width: CGFloat, _ height: CGFloat, _ draw: @escaping () -> Void) -> NSImage {
+            let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(width * 2), pixelsHigh: Int(height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            bitmap.size = NSSize(width: width, height: height)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+            NSColor(srgbRed: 0.36, green: 0.56, blue: 0.64, alpha: 1).setFill()
+            NSRect(x: 0, y: 0, width: width, height: height).fill()
+            draw()
+            NSGraphicsContext.restoreGraphicsState()
+            return NSImage(cgImage: bitmap.cgImage!, size: bitmap.size)
+        }
+        // The button of the page is 140 by 40 points, from (600, 142).
+        func shown(_ width: CGFloat, _ height: CGFloat, by zoom: CGFloat = 1, at start: CGPoint) -> (NSImage, CGPoint) {
+            (drawn(width, height) { page.draw(in: NSRect(x: start.x, y: start.y, width: 800 * zoom, height: 500 * zoom)) }, CGPoint(x: start.x + 715 * zoom, y: start.y + 156 * zoom))
+        }
+        let pictures: [(String, (NSImage, CGPoint))] = [
+            ("button", shown(180, 70, at: CGPoint(x: -580, y: -127))), ("part", shown(380, 260, at: CGPoint(x: -400, y: -80))), ("window", shown(800, 500, at: .zero)),
+            ("screen", shown(1512, 982, at: CGPoint(x: 356, y: 241))), ("large", shown(2560, 1440, at: CGPoint(x: 900, y: 500))),
+            ("phone", shown(1170, 2532, by: 2.4, at: CGPoint(x: -800, y: 700))), ("tall", shown(800, 4000, at: CGPoint(x: 0, y: 3300))), ("strip", shown(1500, 90, at: CGPoint(x: 300, y: -117))),
+        ]
+        for (name, (image, tip)) in pictures {
+            let editor = EditorWindowController(image: image, ocrService: OCRService(), preferences: state.preferences, copiesOnOpen: false)
+            guard let window = editor.window else { continue }
+            editor.showWindow(nil)
+            await wait(0.7)
+            editor.testState.tool = .annotate(.pointer)
+            for (index, shape) in PointerAnnotation.Shape.allCases.enumerated() {
+                editor.testCanvas.addAnnotations([PointerAnnotation(tip: CGPoint(x: tip.x - CGFloat(index) * 75 * (name == "phone" ? 2.4 : 1), y: tip.y), shape: shape, size: PointerAnnotation.first(in: image.size))])
+            }
+            await wait(0.3)
+            await picture("pointer-in-\(name)", around: window.frame)
+            window.close()
+        }
+    }
+
     /// "Click here", in the editor.
     private static func pointer(_ state: AppState) async {
         let editor = EditorWindowController(image: SamplePicture.page, ocrService: OCRService(), preferences: state.preferences, copiesOnOpen: false)
@@ -3311,9 +3350,9 @@ enum Gallery {
         let canvas = editor.testCanvas, size = canvas.image.size
         editor.testState.tool = .annotate(.pointer)
         canvas.addAnnotations([
-            PointerAnnotation(tip: CGPoint(x: size.width * 0.3, y: size.height * 0.24), shape: .arrow, size: PointerAnnotation.usual * canvas.markScale),
-            PointerAnnotation(tip: CGPoint(x: size.width * 0.62, y: size.height * 0.5), shape: .hand, size: PointerAnnotation.usual * canvas.markScale),
-            PointerAnnotation(tip: CGPoint(x: size.width - 12, y: size.height * 0.8), shape: .arrow, size: PointerAnnotation.usual * canvas.markScale),
+            PointerAnnotation(tip: CGPoint(x: size.width * 0.3, y: size.height * 0.24), shape: .arrow, size: PointerAnnotation.first(in: size)),
+            PointerAnnotation(tip: CGPoint(x: size.width * 0.62, y: size.height * 0.5), shape: .hand, size: PointerAnnotation.first(in: size)),
+            PointerAnnotation(tip: CGPoint(x: size.width - 12, y: size.height * 0.8), shape: .arrow, size: PointerAnnotation.first(in: size)),
             PointerAnnotation(tip: CGPoint(x: size.width * 0.8, y: size.height * 0.45), shape: .hand, size: 6 * canvas.markScale),
         ])
         await picture("pointer-editor", around: window.frame.insetBy(dx: -40, dy: -40))
