@@ -5,8 +5,10 @@ import AppKit
 /// nothing jumps or changes when the typing is done.
 final class TypingView: NSTextView {
     var onChange: () -> Void = {}
-    /// Return, or something else was clicked.
+    /// Return was pressed.
     var onFinish: () -> Void = {}
+    /// Focus moved somewhere else (such as a click on the canvas).
+    var onResign: () -> Void = {}
     /// Nobody else keeps it.
     private let storage: NSTextStorage
     /// Undo for typing. The marks have their own.
@@ -66,7 +68,7 @@ final class TypingView: NSTextView {
 
     override func resignFirstResponder() -> Bool {
         let resigns = super.resignFirstResponder()
-        if resigns { onFinish() }
+        if resigns { onResign() }
         return resigns
     }
 }

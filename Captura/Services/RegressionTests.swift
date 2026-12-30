@@ -2734,6 +2734,51 @@ enum RegressionTests {
         let steps = canvas.undoActions.count
         draw(editor, [CGPoint(x: 600, y: 300)])
         check("a click elsewhere finishes", !canvas.isEditingText && canvas.annotations.last === done && canvas.undoActions.count == steps)
+        // Through the window, where AppKit changes firstResponder before mouseDown.
+        func clickThroughWindow(_ point: CGPoint, clicks: Int = 1) {
+            guard let window = editor.window, let content = window.contentView else { return }
+            let place = canvas.convert(point, to: nil)
+            // In a real key window, NSWindow.sendEvent calls makeFirstResponder on the
+            // hit view before calling mouseDown(with:).
+            let hit = content.hitTest((content.superview ?? content).convert(place, from: nil))
+            if let hit, hit.acceptsFirstResponder, window.firstResponder !== hit {
+                window.makeFirstResponder(hit)
+            }
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                if let event = NSEvent.mouseEvent(
+                    with: type, location: place, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1
+                ) {
+                    if type == .leftMouseDown { canvas.mouseDown(with: event) } else { canvas.mouseUp(with: event) }
+                }
+            }
+        }
+        clickThroughWindow(CGPoint(x: 450, y: 180))
+        canvas.testTyping?.insertText("Hello", replacementRange: NSRange(location: 0, length: 0))
+        clickThroughWindow(CGPoint(x: 600, y: 120))
+        let hello = canvas.annotations.last as? TextAnnotation
+        check("clicking away through the window finishes text without starting another", !canvas.isEditingText && hello?.text == "Hello" && editor.window?.firstResponder === canvas)
+        // Empty text box dismissed on click away.
+        clickThroughWindow(CGPoint(x: 600, y: 120))
+        let startedEmpty = canvas.isEditingText
+        clickThroughWindow(CGPoint(x: 600, y: 200))
+        check("clicking away from an empty text box dismisses it", startedEmpty && !canvas.isEditingText && canvas.annotations.last === hello)
+        // Clicking away from a selected mark only deselects it for every click-placing tool.
+        for tool in [AnnotationTool.text, .number, .pointer, .pen] {
+            editor.testState.tool = .annotate(tool)
+            canvas.select(hello!)
+            let count = canvas.annotations.count
+            clickThroughWindow(CGPoint(x: 600, y: 120))
+            check("\(tool.rawValue): clicking away from a selection only deselects it", !canvas.hasSelection && !canvas.isEditingText && canvas.annotations.count == count)
+            // Double-clicking text while another tool is active, then clicking away, only finishes editing.
+            if tool != .text {
+                clickThroughWindow(CGPoint(x: hello!.bounds.midX, y: hello!.bounds.midY), clicks: 2)
+                let wasEditing = canvas.isEditingText
+                clickThroughWindow(CGPoint(x: 600, y: 120))
+                check("\(tool.rawValue): clicking away from edited text does not place a mark", wasEditing && !canvas.isEditingText && canvas.annotations.count == count)
+            }
+        }
+        editor.testState.tool = .annotate(.text)
         draw(editor, [CGPoint(x: 600, y: 300)])
         canvas.testTyping?.insertText("A\n\n", replacementRange: NSRange(location: 0, length: 0))
         editor.testState.color = Color(nsColor: .systemGreen)

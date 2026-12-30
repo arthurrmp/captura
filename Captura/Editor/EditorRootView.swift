@@ -1014,6 +1014,15 @@ final class FittingScrollView: NSScrollView {
         curtain?.isHidden = true
     }
 
+    override func mouseDown(with event: NSEvent) {
+        if let canvas = documentView as? EditorCanvasView {
+            canvas.commitTextEditing()
+            canvas.deselectAll()
+            canvas.needsDisplay = true
+        }
+        super.mouseDown(with: event)
+    }
+
     override func magnify(with event: NSEvent) {
         // The hand beside the pen.
         if (documentView as? EditorCanvasView)?.isHeldByPen(at: event.timestamp) == true { return }
@@ -1078,7 +1087,7 @@ final class FittingScrollView: NSScrollView {
 
         /// Beside the film there is nothing to draw on.
         override func hitTest(_ point: NSPoint) -> NSView? { isHidden || hole.contains(convert(point, from: superview)) ? nil : self }
-        override func mouseDown(with event: NSEvent) {}
+        override func mouseDown(with event: NSEvent) { (superview as? FittingScrollView)?.mouseDown(with: event) }
         override func resetCursorRects() { addCursorRect(bounds, cursor: .arrow) }
 
         /// `hole` counts from the lower left.

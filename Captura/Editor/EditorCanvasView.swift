@@ -257,6 +257,9 @@ final class EditorCanvasView: NSView {
     private var typedText: TextAnnotation?
     private var typedTop: CGFloat = 0
     private var editingTextAnnotation: TextAnnotation?
+    /// True during the mouse-down that took focus away from `typingView`, because
+    /// AppKit calls `resignFirstResponder` before `mouseDown`.
+    private var justEndedTyping = false
 
     /// See `CanvasAccessibility`.
     var markElements: [UUID: PaintedElement] = [:]
@@ -1751,7 +1754,8 @@ final class EditorCanvasView: NSView {
     override func mouseDown(with event: NSEvent) {
         guard touches(event) else { return }
         var point = convert(event.locationInWindow, from: nil)
-        let wasTyping = isEditingText
+        let wasTyping = isEditingText || justEndedTyping
+        justEndedTyping = false
         askHandles()
         onPress?()
         commitTextEditing()
@@ -2761,10 +2765,24 @@ final class EditorCanvasView: NSView {
         pressedMark = drawsByDragging ? reachable.last { (tool != .pointer || $0 is PointerAnnotation) && (($0 as? PenAnnotation).map { $0.hitTest(point) && (tool != .pen || $0.isOnInk(point)) } ?? $0.hitTest(point)) } : nil
         // A drag shows which of the two it is.
         guard pressedMark == nil else { return }
-        // This click was for ending something: no new text, and no dot.
-        if endsTyping, tool == .text { return }
-        if hasSelection, tool == .pen { isDotUnwanted = true }
-        deselectAll()
+        // This click was for ending something: no new mark from a plain click.
+        if endsTyping || hasSelection {
+            switch tool {
+            case .text, .number, .pointer:
+                deselectAll()
+                needsDisplay = true
+                dragStart = nil
+                return
+            case .pen:
+                isDotUnwanted = true
+            default:
+                break
+            }
+        }
+        if hasSelection {
+            deselectAll()
+            needsDisplay = true
+        }
         beginDrawing(tool, at: point)
     }
 
@@ -3181,6 +3199,7 @@ final class EditorCanvasView: NSView {
         let view = TypingView(text: typed.text, fontSize: typed.fontSize, caret: typed.color)
         view.onChange = { [weak self] in self?.showTyping() }
         view.onFinish = { [weak self] in self?.commitTextEditing() }
+        view.onResign = { [weak self] in self?.resignTextEditing() }
         typedText = typed
         typingView = view
         if let existing {
@@ -3215,13 +3234,22 @@ final class EditorCanvasView: NSView {
         typed.bounds.origin.y = typedTop - TextAnnotation.size(of: typed.text, fontSize: typed.fontSize).height
     }
 
+    /// Focus left the typing box: commit what was written, and remember it for
+    /// the click that is on its way to `mouseDown`.
+    private func resignTextEditing() {
+        guard isEditingText else { return }
+        commitTextEditing(restoreFocus: false)
+        justEndedTyping = true
+        DispatchQueue.main.async { [weak self] in self?.justEndedTyping = false }
+    }
+
     /// The keys go back to the canvas.
-    private func endTyping() {
+    private func endTyping(restoreFocus: Bool = true) {
         guard let view = typingView else { return }
         typingView = nil
         typedText = nil
         editingTextAnnotation = nil
-        if window?.firstResponder === view { window?.makeFirstResponder(self) }
+        if restoreFocus, window?.firstResponder === view { window?.makeFirstResponder(self) }
         // It may be in the middle of telling us that it is done.
         view.isHidden = true
         DispatchQueue.main.async { view.removeFromSuperview() }
@@ -3230,15 +3258,15 @@ final class EditorCanvasView: NSView {
         onSelectionChanged?()
     }
 
-    func commitTextEditing() {
+    func commitTextEditing(restoreFocus: Bool = true) {
         guard let view = typingView, let typed = typedText else { return }
         let editing = editingTextAnnotation
         // Empty lines at the end are not seen.
         typed.text = view.string.replacingOccurrences(of: "\\n+$", with: "", options: .regularExpression)
         place(typed)
         let isEmpty = typed.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if let editing, typed.text == editing.text, typed.color == editing.color { return cancelTextEditing() }
-        endTyping()
+        if let editing, typed.text == editing.text, typed.color == editing.color { return cancelTextEditing(restoreFocus: restoreFocus) }
+        endTyping(restoreFocus: restoreFocus)
         if let editing, !isEmpty {
             // Re-edit is ONE undo step: revert swaps the new text back
             // out for the original, instead of remove+add (which took
@@ -3265,11 +3293,11 @@ final class EditorCanvasView: NSView {
         }
     }
 
-    func cancelTextEditing() {
+    func cancelTextEditing(restoreFocus: Bool = true) {
         // If we were re-editing an existing annotation, restore it untouched.
         // beginTextEditing left history alone, so there's nothing to unwind.
         let editing = editingTextAnnotation
-        endTyping()
+        endTyping(restoreFocus: restoreFocus)
         guard let editing else { return }
         annotations.append(editing)
         onAnnotationsChanged?()
